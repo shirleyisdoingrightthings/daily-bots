@@ -60,6 +60,15 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore
 
+# Windows 默认控制台编码常为 cp1252/gbk，打印中文与 Emoji 时易抛 UnicodeEncodeError；
+# 仅在非 UTF-8 终端上安全切为 UTF-8 + replace，保证三端零乱码零崩。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if hasattr(_stream, "reconfigure") and getattr(_stream, "encoding", "").lower().replace("-", "") != "utf8":
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 import requests
 import feedparser
 

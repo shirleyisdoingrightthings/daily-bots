@@ -34,6 +34,13 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if hasattr(_stream, "reconfigure") and getattr(_stream, "encoding", "").lower().replace("-", "") != "utf8":
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 REPO_ROOT = Path(__file__).resolve().parent
 SHARED_DIR = REPO_ROOT / "shared"
 
@@ -238,6 +245,7 @@ def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *
         return 1
 
     env = build_bot_env(bot_dir, spec["bot_id"], repo_root=repo_root)
+    env.setdefault("PYTHONUTF8", "1")
     py_exe = env.get("BOT_PYTHON", "").strip() or sys.executable
     forwarded = _normalize_bot_extra_args(bot_key, mode, extra_args or [])
     cmd = [py_exe, str(script_path), "--mode", mode, *forwarded]
