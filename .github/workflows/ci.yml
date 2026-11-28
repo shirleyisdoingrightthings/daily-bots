@@ -9,14 +9,18 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -24,23 +28,19 @@ jobs:
       - name: Syntax check all Python modules
         run: |
           python3 -m py_compile \
+            run.py \
             shared/bot_utils.py \
             shared/notion_archive.py \
             shared/notion_reconcile.py \
             "AI Daily News Bot/daily_report.py" \
-            x-hotspot-bot/sources.py \
-            x-hotspot-bot/x_report.py \
             ai-builder-bot/builder_report.py \
             github-hn-bot/sources.py \
             github-hn-bot/github_hn_report.py \
             "us stock bot/stock_report.py" \
             a-share-bot/a_share_report.py
 
-      - name: Syntax check all shell scripts
-        run: |
-          for f in shared/*.sh */claude_report.sh */health_check.sh */auto_repair.sh; do
-            bash -n "$f"
-          done
+      - name: Verify unified CLI entrypoint
+        run: python3 run.py list
 
       - name: Run offline unit tests
         run: python3 -m unittest discover -s shared/tests -v

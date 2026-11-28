@@ -841,14 +841,16 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
         out_lines = []
         if overview:
             out_lines.append(f"{_circled(len(out_lines))} {overview}")
-        if topics:
-            out_lines.append(f"{_circled(len(out_lines))} 本期焦点：" + " ｜ ".join(topics))
+        for t in topics[:6]:
+            clean_t = re.sub(r"^\d+\.\s+", "", t).strip()
+            if clean_t:
+                out_lines.append(f"{_circled(len(out_lines))} {clean_t}")
         if out_lines:
             res = "\n".join(out_lines)
             if len(res) > 1500:
                 cut = res[:1500]
-                sep_idx = max(cut.rfind(" ｜ "), cut.rfind("。"), cut.rfind("\n"))
-                res = cut[:sep_idx].rstrip(" ｜") if sep_idx >= 300 else cut
+                sep_idx = max(cut.rfind("\n"), cut.rfind("。"))
+                res = cut[:sep_idx].rstrip() if sep_idx >= 300 else cut
             return add_cjk_spacing(res)
 
     # 4. 兜底：取完整句子，不超过 600 字符，严禁半句截断

@@ -1,24 +1,24 @@
 ---
 name: morning-catchup-daily-bots
-description: 每周一至周六早 09:00 严格串行运行：第 1 棒《美股收盘 & 加密行情日报》→ 第 2 棒《🇨🇳 A股开盘前瞻》（务必在 09:30 前完成）
+description: 每周一至周六早 09:05 严格串行运行：第 1 棒《美股收盘 & 加密行情日报》→ 第 2 棒《🇨🇳 A股开盘前瞻》（务必在 09:30 前完成）
 ---
 
-目标：每周一至周六 **09:00**，在**同一个主控会话内严格串行执行**早间跨市场行情流水线，并在 **09:30 A 股开盘前**完成全部写稿、推送与 Notion 归档：
-1. **第 1 棒（09:00 立刻启动）**：`us stock bot`（美股收盘 & 加密行情日报，周二至周六出稿；周一无美股新收盘场次时自动 `SKIP_NO_NEW_SESSION` 跳过）。
-2. **第 2 棒（紧接第 1 棒完成后立刻启动，务必在 09:30 前完成）**：`a-share-bot` `premarket`（🇨🇳 A 股开盘前瞻，已彻底移除港股；周一至周五出稿，自动读取第 1 棒刚生成的美股日报正稿 + 前一日 A 股收盘复盘 + 盘后至盘前宏观政策电报；周六非交易日自动 `SKIP_NON_TRADING_DAY` 跳过）。
+目标：每周一至周六 **09:05**，在**同一个主控会话内严格串行执行**早间跨市场行情流水线，并在 **09:30 A 股开盘前**完成全部写稿、推送与 Notion 归档：
+1. **第 1 棒（09:05 立刻启动）**：`us stock bot`（美股收盘 & 加密行情日报，周二至周六出稿；周一无美股新收盘场次时自动 `SKIP_NO_NEW_SESSION` 跳过）。
+2. **第 2 棒（紧接第 1 棒完成后立刻启动，务必在 09:30 前完成）**：`a-share-bot` `premarket`（🇨🇳 A 股开盘前瞻；周一至周五出稿，自动读取第 1 棒刚生成的美股日报正稿 + 前一日 A 股收盘复盘 + 盘后至盘前宏观政策电报；周六非交易日自动 `SKIP_NON_TRADING_DAY` 跳过）。
 
 > **执行与模型调度原则**：
-> - 本任务对 **09:00 → 09:30 时效窗口**要求极高，建议由当前主控模型直接高效完成两棒串行写稿与核校（减少不必要的子代理来回上下文损耗）；所有写稿口径、星级标准与排版细则**一律以各 bot 目录下的 `prompt_*.md` 为唯一真相源**，避免本文件重复描述导致规则漂移。
+> - 本任务对 **09:05 → 09:30 时效窗口**要求极高，建议由当前主控模型直接高效完成两棒串行写稿与核校；所有写稿口径、星级标准与排版细则**一律以各 bot 目录下的 `prompt_*.md` 为唯一真相源**。
 > - **防截断**：执行 `fetch` 后直接使用 `read_file` 读取 `logs/last_context.txt`，严禁重跑 `fetch`。
 > - **防 `$` 吞字**：写稿落盘一律使用 `write_file`（`Overwrite: true`），严禁 `cat <<EOF` 或 `echo`。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## 第一棒（09:00）：美股收盘 & 加密行情日报（`us stock bot`）
+## 第一棒（09:05）：美股收盘 & 加密行情日报（`us stock bot`）
 
 ### 步骤 1 — 抓取
 执行命令（遇沙盒拦截网络/本地代理 `127.0.0.1:1082` 时使用 `BypassSandbox: true`）：
 ```bash
-bash "us stock bot/claude_report.sh" fetch
+python3 run.py us-stock fetch
 ```
 按 stdout 标记决定：
 - `=== SKIP_ALREADY_RAN ===`：今天已推送过 → 记「已跳过」，**立即进入第二棒（A 股开盘前瞻）**。
@@ -32,7 +32,7 @@ bash "us stock bot/claude_report.sh" fetch
 
 ### 步骤 3 — 发送与核对
 ```bash
-bash "us stock bot/claude_report.sh" send
+python3 run.py us-stock send
 ```
 执行 `tail -1 "us stock bot/logs/run.log"` 确认 `[OK]`，随即**立即进入第二棒**（此时 `us stock bot/logs/report_market.txt` 与 `report_news.txt` 已落盘就绪，供 A 股开盘前瞻直接承接）。
 
@@ -42,7 +42,7 @@ bash "us stock bot/claude_report.sh" send
 ### 步骤 1 — 抓取（自动承接第一棒美股日报 + 前日 A 股收盘 + 盘后至盘前电报）
 执行命令（遇沙盒拦截网络时使用 `BypassSandbox: true`）：
 ```bash
-bash "a-share-bot/claude_report.sh" fetch premarket
+python3 run.py a-share fetch premarket
 ```
 按 stdout 标记决定：
 - `=== SKIP_ALREADY_RAN ===`：今日盘前已推送 → 记「已跳过」，进入汇报。
@@ -60,7 +60,7 @@ bash "a-share-bot/claude_report.sh" fetch premarket
 
 ### 步骤 3 — 发送与核对
 ```bash
-bash "a-share-bot/claude_report.sh" send premarket
+python3 run.py a-share send premarket
 ```
 执行 `tail -1 "a-share-bot/logs/run.log"` 确认 `[OK]`。
 
@@ -68,7 +68,7 @@ bash "a-share-bot/claude_report.sh" send premarket
 ## 汇报格式
 
 ```text
-早间行情串行流水线（09:00 美股 & 加密 → 09:30 前 A 股开盘前瞻）
+早间行情串行流水线（09:05 美股 & 加密 → 09:30 前 A 股开盘前瞻）
   · 1. 美股收盘 & 加密行情日报：{状态}
   · 2. 🇨🇳 A股开盘前瞻：{状态}
 ```

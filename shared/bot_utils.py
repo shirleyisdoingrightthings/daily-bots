@@ -1,5 +1,5 @@
 """
-bot_utils.py — Daily Bots Monorepo（6 个自动化日报 Bot）共用的共享运行时工具库。
+bot_utils.py — Daily Bots Monorepo（5 个现役自动化日报 Bot）共用的共享运行时工具库。
 
 各 bot 通过 `sys.path.insert(Path(__file__).resolve().parent.parent / "shared")`
 从脚本自身位置推导本目录，因此整个仓库搬到任何位置都不需要改路径。
@@ -38,15 +38,27 @@ from __future__ import annotations
 import os
 import re
 import sys
+import hmac
 import html
 import json
 import time
-import fcntl
+import base64
+import hashlib
 import tempfile
 import functools
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+try:
+    import fcntl  # type: ignore
+except ImportError:  # Windows 原生环境无 fcntl
+    fcntl = None  # type: ignore
+
+try:
+    import msvcrt  # type: ignore
+except ImportError:
+    msvcrt = None  # type: ignore
 
 import requests
 import feedparser
@@ -70,7 +82,13 @@ def atomic_json_update(path, mutator, *, indent=None):
     p.parent.mkdir(parents=True, exist_ok=True)
     lock_path = p.parent / f".{p.name}.lock"
     with open(lock_path, "a+", encoding="utf-8") as lock_fh:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            try:
+                msvcrt.locking(lock_fh.fileno(), msvcrt.LK_LOCK, 1)
+            except OSError:
+                pass
         try:
             try:
                 data = json.loads(p.read_text(encoding="utf-8"))
@@ -93,7 +111,14 @@ def atomic_json_update(path, mutator, *, indent=None):
                 raise
             return new_data
         finally:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                try:
+                    lock_fh.seek(0)
+                    msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
 
 
 # ───────────────────────────────────────────────
@@ -744,11 +769,31 @@ def html_to_lark_md(text: str) -> list:
     return lines
 
 
-def _card_payload(md: str) -> dict:
-    return {"msg_type": "interactive",
-            "card": {"schema": "2.0",
-                     "config": {"update_multi": True},
-                     "body": {"elements": [{"tag": "markdown", "content": md}]}}}
+FEISHU_SECRET_ENV = "FEISHU_SECRET"
+
+
+def _feishu_sign(secret: str, timestamp: str | None = None) -> tuple[str, str]:
+    """按飞书自定义机器人加签规范生成 (timestamp, base64(HMAC-SHA256(f'{ts}\\n{secret}', b'')))。"""
+    ts = timestamp if timestamp is not None else str(int(time.time()))
+    string_to_sign = f"{ts}\n{secret}".encode("utf-8")
+    digest = hmac.new(string_to_sign, digestmod=hashlib.sha256).digest()
+    return ts, base64.b64encode(digest).decode("utf-8")
+
+
+def _card_payload(md: str, secret: str = "", timestamp: str | None = None) -> dict:
+    payload: dict = {
+        "msg_type": "interactive",
+        "card": {
+            "schema": "2.0",
+            "config": {"update_multi": True},
+            "body": {"elements": [{"tag": "markdown", "content": md}]},
+        },
+    }
+    if secret:
+        ts, sign = _feishu_sign(secret, timestamp=timestamp)
+        payload["timestamp"] = ts
+        payload["sign"] = sign
+    return payload
 
 
 def _payload_bytes(md: str) -> int:
@@ -824,10 +869,10 @@ _FEISHU_SESSION.proxies = {}
 
 
 @with_retry(max_retries=3, base_delay=5, exceptions=(requests.RequestException,))
-def _feishu_send_card(webhook: str, md: str) -> None:
+def _feishu_send_card(webhook: str, md: str, secret: str = "") -> None:
     # 手动序列化：ensure_ascii=False 让汉字按 UTF-8 占 3 字节而不是 \uXXXX 的 6 字节，
     # 与分页的字节预算保持同一口径
-    body = json.dumps(_card_payload(md), ensure_ascii=False).encode("utf-8")
+    body = json.dumps(_card_payload(md, secret=secret), ensure_ascii=False).encode("utf-8")
     try:
         resp = _FEISHU_SESSION.post(
             webhook, data=body,
@@ -853,12 +898,12 @@ def _feishu_send_card(webhook: str, md: str) -> None:
         raise ValueError(f"飞书返回错误 code={code}：{msg}")
 
 
-def send_feishu(text: str, webhook: str = "") -> int:
+def send_feishu(text: str, webhook: str = "", secret: str = "") -> int:
     """把一份（已 sanitize_html 的）稿件推送到飞书自定义机器人，返回实际发出的条数。
 
-    webhook 缺省从环境变量 FEISHU_WEBHOOK 读取。
+    webhook 缺省从环境变量 FEISHU_WEBHOOK 读取；secret 缺省从 FEISHU_SECRET 读取（启用加签校验时自动附带 timestamp/sign）。
     没配 webhook 直接抛错、绝不静默吞掉——静默成功会让 health_check 也看不出问题。"""
-    # 空稿直接返回：三个 bot 的 run_send 都已挡过一道，这里是兜底——
+    # 空稿直接返回：各 bot 的 run_send 都已挡过一道，这里是兜底——
     # 宁可不发，也不要推一条空白消息出去。
     if not (text or "").strip():
         return 0
@@ -869,11 +914,12 @@ def send_feishu(text: str, webhook: str = "") -> int:
             f"未配置飞书 webhook（环境变量 {FEISHU_WEBHOOK_ENV}）——"
             "请在飞书群「设置 → 群机器人 → 添加机器人 → 自定义机器人」里取得地址")
 
+    sign_secret = (secret or os.getenv(FEISHU_SECRET_ENV, "")).strip()
     pages = paginate_feishu(html_to_lark_md(text))
     for i, md in enumerate(pages):
         if i:
             time.sleep(_FEISHU_PAGE_GAP_S)
-        _feishu_send_card(hook, md)
+        _feishu_send_card(hook, md, secret=sign_secret)
     return len(pages)
 
 
@@ -1335,7 +1381,7 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
 # ───────────────────────────────────────────────
 # 14) 跨 Bot 当日去重账本 (daily_topic_ledger.json)
 # ───────────────────────────────────────────────
-# 服务于 09:00 四合一串行流水线（1. AI 产业日报 → 2. X & Reddit → 3. AI Builder → 4. GitHub & HN）：
+# 服务于 09:00 三合一串行流水线（1. AI 产业日报 → 2. X 热点 & AI Builder → 3. GitHub & HN）：
 # 前序 Bot 在 send / archive-only 成功后将当日已播标题、外链 URL、x.com status ID
 # 原子加锁写入 shared/logs/daily_topic_ledger.json；后序 Bot 在 fetch 阶段自动读取，
 # 实现 URL/推文级硬过滤与标题级上下文提醒。
@@ -1423,11 +1469,12 @@ def record_daily_ledger(
 def load_daily_ledger(
     date_str: str | None = None,
     *,
+    days: int = 1,
     exclude_bot: str | None = None,
     exclude_bots: set[str] | tuple[str, ...] | None = None,
     ledger_path: Path = DAILY_LEDGER_FILE,
 ) -> dict:
-    """读取指定日期（默认今天或 REPORT_DATE）前序 Bot 已播出的 URL 集合、X status ID 集合与标题明细。"""
+    """读取指定日期（默认今天或 REPORT_DATE，可通过 days>1 扩展至近 N 天）前序 Bot 已播出的 URL 集合、X status ID 集合与标题明细。"""
     doc_date = date_str or os.getenv("REPORT_DATE") or datetime.now().strftime("%Y-%m-%d")
     empty = {"date": doc_date, "urls": set(), "x_status_ids": set(), "entries": []}
     if not ledger_path.exists():
@@ -1438,9 +1485,13 @@ def load_daily_ledger(
         return empty
     if not isinstance(data, dict):
         return empty
-    day_bucket = data.get(doc_date)
-    if not isinstance(day_bucket, dict):
-        return empty
+
+    lookback = max(1, int(days))
+    try:
+        base_dt = datetime.strptime(doc_date, "%Y-%m-%d")
+        target_dates = [(base_dt - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(lookback)]
+    except ValueError:
+        target_dates = [doc_date]
 
     excluded = set(exclude_bots or ())
     if exclude_bot:
@@ -1449,23 +1500,28 @@ def load_daily_ledger(
     urls: set[str] = set()
     x_ids: set[str] = set()
     entries: list[dict] = []
-    for bot_name, info in day_bucket.items():
-        if bot_name in excluded:
+    for d in target_dates:
+        day_bucket = data.get(d)
+        if not isinstance(day_bucket, dict):
             continue
-        if not isinstance(info, dict):
-            continue
-        b_urls = [url_key(u) for u in (info.get("urls") or []) if isinstance(u, str) and url_key(u)]
-        b_xids = [x for x in (info.get("x_status_ids") or []) if isinstance(x, str)]
-        b_heads = [h for h in (info.get("headlines") or []) if isinstance(h, str)]
-        urls.update(b_urls)
-        x_ids.update(b_xids)
-        entries.append({
-            "bot": bot_name,
-            "ts": info.get("ts", ""),
-            "headlines": b_heads,
-            "urls": b_urls,
-            "x_status_ids": b_xids,
-        })
+        for bot_name, info in day_bucket.items():
+            if bot_name in excluded:
+                continue
+            if not isinstance(info, dict):
+                continue
+            b_urls = [url_key(u) for u in (info.get("urls") or []) if isinstance(u, str) and url_key(u)]
+            b_xids = [x for x in (info.get("x_status_ids") or []) if isinstance(x, str)]
+            b_heads = [h for h in (info.get("headlines") or []) if isinstance(h, str)]
+            urls.update(b_urls)
+            x_ids.update(b_xids)
+            if d == doc_date:
+                entries.append({
+                    "bot": bot_name,
+                    "ts": info.get("ts", ""),
+                    "headlines": b_heads,
+                    "urls": b_urls,
+                    "x_status_ids": b_xids,
+                })
     return {"date": doc_date, "urls": urls, "x_status_ids": x_ids, "entries": entries}
 
 

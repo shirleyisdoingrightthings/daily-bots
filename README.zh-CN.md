@@ -93,11 +93,12 @@ flowchart LR
 daily-bots/
 ├── README.md                      # English Homepage
 ├── README.zh-CN.md                # 当前页面（简体中文主页）
+├── run.py                         # 统一跨平台 CLI 入口（Windows / macOS / Linux 通用，零 Shell 脚本）
 ├── LICENSE                        # MIT 开源协议
 ├── CONTRIBUTING.md                # 架构规范与 PR 自检清单
 ├── requirements.txt               # 统一 Python 依赖
 ├── .env.example                   # 环境变量配置模板
-├── .github/workflows/ci.yml       # GitHub Actions 语法检查与离线单测 CI
+├── .github/workflows/ci.yml       # Python 3.9 + 3.11 自动语法检查与离线单测 CI
 ├── docs/
 │   ├── tv-dashboard.html          # Notion 嵌入式 TradingView 交互看板
 │   └── launchd-env.plist.example  # 可选 macOS LaunchAgent 配置模板
@@ -106,12 +107,12 @@ daily-bots/
 ├── github-hn-bot/                 # 09:00 第 3 棒：GitHub Trending + HN Top 8
 ├── us stock bot/                  # 09:05 第 1 棒：美股收盘 + 24h 加密 + 自选股
 ├── a-share-bot/                   # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-└── shared/                        # 共享工具库、Notion 归档、Shell 底座、SKILL.md 与单测
+└── shared/                        # 共享工具库、Notion 归档引擎、SKILL.md 规范与单测
 ```
 
 ---
 
-## 5 分钟快速上手
+## 5 分钟快速上手（Windows / macOS / Linux 通用）
 
 ### 第 1 步：克隆仓库并安装 Python 依赖
 
@@ -128,22 +129,43 @@ cp .env.example .env
 # 打开 .env，至少填入你的 FEISHU_WEBHOOK（如 A 股单独建群可另填 FEISHU_WEBHOOK_CN）
 ```
 
-> **小提示**：如果你想把不同日报推到不同的飞书群，只需要在对应 Bot 文件夹里单独放一个 `.env`（例如 `github-hn-bot/.env`），它会自动覆盖根目录的 `.env`。
+> - **多飞书群分流**：想把不同日报推到不同飞书群？在对应 Bot 文件夹里单独放一个 `.env`（如 `github-hn-bot/.env`），它会自动覆盖根目录的 `.env`。
+> - **前置说明（提前避坑）**：除 `ai-builder` 依赖付费第三方接口 [twitterapi.io](https://twitterapi.io/) 外，其余 4 个 Bot 全部免费数据源直跑；国内网络访问海外源时在 `.env` 配置本地 `HTTP_PROXY` / `HTTPS_PROXY` 即可。
 
 ### 第 3 步：试跑一条日报（以 AI 产业日报为例）
 
 ```bash
-# 1. 抓取今日素材 -> 自动落盘到 logs/last_context.txt
-bash "AI Daily News Bot/claude_report.sh" fetch
+# 查看全部 5 个 Bot 别名与定时节奏
+python3 run.py list
 
-# 2. 让你的 AI Agent 读取 `AI Daily News Bot/prompt.md` 和 `logs/last_context.txt`
+# 1. 抓取今日素材 -> 自动落盘到 logs/last_context.txt
+python3 run.py ai-news fetch
+
+# 2. 让任意 AI Agent / 编程 CLI 读取 `AI Daily News Bot/prompt.md` + `logs/last_context.txt`
 #    把生成的中文日报保存到 `AI Daily News Bot/logs/report_draft.txt`
 
-# 3. 校验格式、推送飞书、归档 Notion 并更新去重记录
-bash "AI Daily News Bot/claude_report.sh" send
+# 3. 校验格式、推送飞书（自动支持加签校验）、归档 Notion 并更新去重账本
+python3 run.py ai-news send
 ```
 
-想配成全自动每日定时运行？直接把你的 AI 定时调度器指向 [`shared/scheduled-tasks/`](./shared/scheduled-tasks/README.md) 里现成的三份 `SKILL.md` 即可。
+#### 不用 Antigravity 也能跑？（通用对接方式）
+- **使用 Antigravity 等 `SKILL.md` 定时调度器**：直接指向 [`shared/scheduled-tasks/`](./shared/scheduled-tasks/README.md) 里的三份规范即可全自动运行。
+- **使用 Claude Code / Codex / Gemini CLI / Cursor / crontab / GitHub Actions**：只需按三步串起命令——先跑 `python3 run.py <bot> fetch`，再把 `prompt.md` 和 `logs/last_context.txt` 喂给你的大模型 CLI 或 20 行 API 脚本生成 `logs/report_draft.txt`，最后执行 `python3 run.py <bot> send`。
+
+---
+
+## 可选：Notion 数据库建表清单（6 个必填字段）
+
+如果你开启了 `NOTION_ARCHIVE_API_KEY` 和 `NOTION_ARCHIVE_DATABASE_ID`，请先在 Notion 新建一个数据库并**严格按以下 6 个中文字段名与属性类型建表**（再把该数据库 Share 给你的 Integration），即可零报错首次归档：
+
+| 字段名（精确匹配） | Notion 属性类型 | 示例值 |
+| :--- | :--- | :--- |
+| `标题` | **Title（标题）** | `2026-11-28 AI 产业日报` |
+| `日期` | **Date（日期）** | `2026-11-28` |
+| `周次` | **Select（单选）** | `2026-W48`（首次写入自动创建） |
+| `信源` | **Select（单选）** | `🤖 AI 产业日报` / `🛠️ AI Builder` / `🐙 GitHub & HN` / `🗽 美股与加密` / `🇨🇳 A股` |
+| `类型` | **Select（单选）** | `日报` / `周盘点` / `开盘前瞻` / `收盘复盘` |
+| `30秒速览` | **Text（文本）** | 自动提炼的 ①②③ 极简速览 |
 
 ---
 
@@ -152,11 +174,11 @@ bash "AI Daily News Bot/claude_report.sh" send
 | 变量名 | 适用模块 | 用途说明 |
 | :--- | :--- | :--- |
 | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | 全部模块 / A 股 | 飞书自定义机器人 Webhook 地址 |
-| `FEISHU_SECRET` | 可选（全部） | 飞书机器人加签密钥 |
-| `TWITTERAPI_IO_KEY` | X 热点 & AI Builder | [twitterapi.io](https://twitterapi.io/) API Key，用于免登拉取公开 X List |
+| `FEISHU_SECRET` | 可选（全部） | 飞书机器人加签密钥（填后自动计算 HMAC-SHA256 `timestamp` + `sign`） |
+| `TWITTERAPI_IO_KEY` | X 热点 & AI Builder | [twitterapi.io](https://twitterapi.io/) 付费 API Key，用于免登拉取公开 X List |
 | `X_LIST_ID` | X 热点 & AI Builder | 你在 X 创建的公开 List ID 或完整链接 |
 | `NOTION_ARCHIVE_API_KEY` | 可选（全部） | Notion 内部集成 Token（开启每日自动归档） |
-| `NOTION_ARCHIVE_DATABASE_ID` | 可选（全部） | 目标 Notion 数据库 ID |
+| `NOTION_ARCHIVE_DATABASE_ID` | 可选（全部） | 目标 Notion 数据库 ID（按上方 6 字段建表） |
 | `WATCHLIST_FILE` | 可选（美股） | 私有分层自选股 `watchlist.json` 路径 |
 | `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | 可选（股票 Bot） | 设 `ENABLE_EXA_ENRICH=1` 开启未覆盖异动股 Exa 事实核查 |
 | `COINGECKO_API_KEY` / `CMC_API_KEY` | 可选（美股） | 提升加密行情与恐贪指数接口限额（不填也可走免费兜底） |
@@ -174,10 +196,10 @@ bash "AI Daily News Bot/claude_report.sh" send
 python3 -m unittest discover -s shared/tests -v
 
 # 检查本地有哪些历史归档漏同步到了 Notion（仅预览，不写入）
-python3 shared/notion_reconcile.py --dry-run
+python3 run.py reconcile --dry-run
 
-# 一键巡检早间 09:00 AI 三合一流水线运行状态
-bash shared/ai_chain_health.sh
+# 一键跨平台巡检早间 09:00 AI 三合一流水线运行状态
+python3 run.py chain-health
 ```
 
 ---

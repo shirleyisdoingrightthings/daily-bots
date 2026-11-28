@@ -32,7 +32,6 @@ BOT_SPECS: dict[str, dict[str, str]] = {
     "a-share-bot": {"source": "🇨🇳 A股"},
     "cn-hk-stock-bot": {"source": "📈 A股与港股"},
     "AI Daily News Bot": {"source": "🤖 AI 产业日报"},
-    "x-hotspot-bot": {"source": "🐦 X 热点播报"},
     "ai-builder-bot": {"source": "🛠️ AI Builder"},
 }
 
@@ -77,8 +76,10 @@ def _resolve_github_hn_report_type(date_str: str, text: str, rows: list[dict]) -
         row_date = str(row.get("notion_date") or str(row.get("ts") or "")[:10])
         if row_date == date_str and row.get("since") in ("daily", "weekly"):
             return "周盘点" if row["since"] == "weekly" else "日报"
-    if any(tok in text for tok in ("本周趋势榜", "GitHub Weekly", "since=weekly", "持续霸榜")):
+    if any(tok in text for tok in ("本周趋势榜", "GitHub Weekly", "since=weekly", "🔥 持续霸榜")):
         return "周盘点"
+    if any(tok in text for tok in ("Daily 新面孔", "每日新星", "since=daily")):
+        return "日报"
     try:
         if datetime.strptime(date_str, "%Y-%m-%d").weekday() == 6:
             return "周盘点"

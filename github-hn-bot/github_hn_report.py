@@ -2,8 +2,8 @@
 """
 GitHub Trending & Hacker News 早报
 
-作为每日 09:00 `ai-daily` 四合一串行流水线的第 4 棒（1. AI 产业日报 → 2. X & Reddit → 3. AI Builder → 4. GitHub & HN）运行，
-自动读取前序 3 棒已播账本做跨 Bot 去重，由 AI 写稿后推送飞书并同步归档至 Notion。
+作为每日 09:00 `ai-daily` 三合一串行流水线的第 3 棒（1. AI 产业日报 → 2. X 热点 & AI Builder → 3. GitHub & HN）运行，
+自动读取近 4 天跨 Bot 共享账本做去重，由 AI 写稿后推送飞书并同步归档至 Notion。
 - 周一至周六（或 --since daily）：抓取 GitHub Daily 飙升榜（新星优先 + 熟面孔折叠）+ Hacker News 24h 热榜 Top 8，输出 === FETCH_OK ===
 - 周日（或 --since weekly）：抓取 GitHub Weekly 周趋势榜 + Hacker News 24h 热榜 Top 8，输出 === WEEKLY_OK ===
 
@@ -154,7 +154,7 @@ def run_fetch(since_override: str | None = None) -> int:
         since = "weekly" if is_sunday else "daily"
 
     seen = load_seen_history(SEEN_HISTORY)
-    ledger = load_daily_ledger(exclude_bot="🐙 GitHub & HN")
+    ledger = load_daily_ledger(days=4, exclude_bot="🐙 GitHub & HN")
     today_ledger_urls = ledger["urls"]
     today_ledger_x_ids = ledger["x_status_ids"]
     gh_limit = 10 if since == "daily" else 12

@@ -169,100 +169,111 @@ class TestNotionReconcile(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
 
 
-class TestHealthCheckBaseNotionWarn(unittest.TestCase):
+class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
+    def test_daily_github_draft_with_recurring_toggle_not_misclassified_as_weekly(self):
+        daily_txt = (
+            "<b>🐙 GitHub Trending & Hacker News 早报 · 2026年11月28日</b>\n\n"
+            "<b>🚀 一、GitHub 今日新星榜（Daily 新面孔）</b>\n"
+            "<b>🔁 持续霸榜熟面孔</b>\n· repo"
+        )
+        # 2026-11-28 is Saturday -> MUST resolve to 日报, NOT 周盘点!
+        self.assertEqual(
+            notion_reconcile._resolve_github_hn_report_type("2026-11-28", daily_txt, []),
+            "日报",
+        )
+        weekly_txt = "<b>🐙 GitHub Weekly 本周趋势榜</b>\n<b>🔥 持续霸榜</b>"
+        self.assertEqual(
+            notion_reconcile._resolve_github_hn_report_type("2026-11-28", weekly_txt, []),
+            "周盘点",
+        )
+
     def test_health_check_warns_on_notion_ok_false_and_exits_zero(self):
-        health_base = SHARED_DIR / "health_check_base.sh"
+        import io
+        from contextlib import redirect_stdout
+        repo_root = SHARED_DIR.parent
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import run as runner
+
         today = datetime.now().strftime("%Y-%m-%d")
         with tempfile.TemporaryDirectory() as tmp:
-            bot_dir = Path(tmp)
+            fake_root = Path(tmp)
+            bot_dir = fake_root / "AI Daily News Bot"
             logs_dir = bot_dir / "logs"
             logs_dir.mkdir(parents=True)
-            (logs_dir / "run.log").write_text(f"{today} 15:05  [OK]  AI写稿 → 飞书推送成功 | Notion ⚠️\n", encoding="utf-8")
+            (logs_dir / "run.log").write_text(f"{today} 09:05  [OK]  AI写稿 → 飞书推送成功 | Notion ⚠️\n", encoding="utf-8")
             (logs_dir / "run.jsonl").write_text(
-                json.dumps(
-                    {
-                        "ts": f"{today} 15:05",
-                        "status": "OK",
-                        "notion_ok": False,
-                        "notion_err": "HTTP 503",
-                    },
-                    ensure_ascii=False,
-                )
-                + "\n",
+                json.dumps({"ts": f"{today} 09:05", "status": "OK", "notion_ok": False, "notion_err": "HTTP 503"}, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
-            wrapper = bot_dir / "health_check.sh"
-            wrapper.write_text(
-                f"""#!/bin/bash
-DIR="{bot_dir}"
-BOT_NAME="TestBot"
-NO_NEWS_PATTERN="NO_NEWS_NEVER"
-NO_NEWS_MSG="none"
-MISSED_LOOKBACK=0
-source "{health_base}"
-""",
-                encoding="utf-8",
-            )
-            proc = subprocess.run(["/bin/bash", str(wrapper)], text=True, capture_output=True)
-            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            self.assertIn("[health_check] WARN: notion_ok=False (HTTP 503)", proc.stdout)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = runner.run_health_check("ai-news", missed_lookback=0, missing_wait_sec=0, repo_root=fake_root)
+            self.assertEqual(rc, 0)
+            self.assertIn("[health_check] WARN: notion_ok=False (HTTP 503)", buf.getvalue())
 
-            # Once a subsequent OK with notion_ok=True lands for the same session, warning clears
             with open(logs_dir / "run.jsonl", "a", encoding="utf-8") as f:
-                f.write(
-                    json.dumps(
-                        {"ts": f"{today} 15:10", "status": "OK", "notion_ok": True},
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-            proc2 = subprocess.run(["/bin/bash", str(wrapper)], text=True, capture_output=True)
-            self.assertEqual(proc2.returncode, 0)
-            self.assertNotIn("notion_ok=False", proc2.stdout)
+                f.write(json.dumps({"ts": f"{today} 09:10", "status": "OK", "notion_ok": True}, ensure_ascii=False) + "\n")
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc2 = runner.run_health_check("ai-news", missed_lookback=0, missing_wait_sec=0, repo_root=fake_root)
+            self.assertEqual(rc2, 0)
+            self.assertNotIn("notion_ok=False", buf2.getvalue())
 
-    def test_cn_hk_session_filter_prevents_morning_ok_masking_and_matches_ere(self):
-        health_base = SHARED_DIR / "health_check_base.sh"
-        today = datetime.now().strftime("%Y-%m-%d")
+    def test_a_share_session_filter_prevents_morning_ok_masking_and_matches_no_news(self):
+        import io
+        from contextlib import redirect_stdout
+        repo_root = SHARED_DIR.parent
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import run as runner
+
+        now_dt = datetime(2026, 11, 27, 17, 0)
+        today = now_dt.strftime("%Y-%m-%d")
         with tempfile.TemporaryDirectory() as tmp:
-            bot_dir = Path(tmp)
+            fake_root = Path(tmp)
+            bot_dir = fake_root / "a-share-bot"
             logs_dir = bot_dir / "logs"
             logs_dir.mkdir(parents=True)
-            # 早盘 premarket [OK] 不得掩盖晚盘 close 缺跑或失败
             (logs_dir / "run.log").write_text(
-                f"{today} 09:05  [OK]  A股(1500字) + 港股(1400字) 飞书双机器人推送成功 (premarket)\n",
+                f"{today} 09:15  [OK]  A股开盘前瞻飞书推送成功 (premarket)\n",
                 encoding="utf-8",
             )
-            wrapper = bot_dir / "health_check.sh"
-            wrapper.write_text(
-                f"""#!/bin/bash
-DIR="{bot_dir}"
-BOT_NAME="CN-HK-Test"
-CATCHUP_FROM=0
-CATCHUP_UNTIL=24
-MISSING_WAIT_SEC=0
-SESSION_FILTER="close"
-NO_NEWS_PATTERN="休市|非交易日|自动跳过"
-NO_NEWS_MSG="今日休市"
-ENABLE_CLAUDE_REPAIR=0
-MISSED_LOOKBACK=0
-source "{health_base}"
-""",
-                encoding="utf-8",
-            )
-            proc = subprocess.run(["/bin/bash", str(wrapper)], text=True, capture_output=True)
-            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            self.assertEqual(proc.stderr, "")
-            self.assertIn(f"[health_check] WARN: 今天（{today}）无运行记录", proc.stdout)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = runner.run_health_check("a-share", session_filter="close", now_dt=now_dt, missed_lookback=0, missing_wait_sec=0, repo_root=fake_root)
+            self.assertEqual(rc, 0)
+            self.assertIn(f"[health_check] WARN: 今天（{today}）无运行记录", buf.getvalue())
 
-            # 非交易日休市 ERE WARN（含 | 分隔符）应判定为 NO_NEWS 而非 MISSING
             (logs_dir / "run.log").write_text(
-                f"{today} 16:15  [WARN]  沪深港今日均休市（close；A股最近 20261113），未出稿\n",
+                f"{today} 16:15  [WARN]  今日休市（close），未出稿\n",
                 encoding="utf-8",
             )
-            proc2 = subprocess.run(["/bin/bash", str(wrapper)], text=True, capture_output=True)
-            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr)
-            self.assertEqual(proc2.stderr, "")
-            self.assertIn(f"[health_check] NO_NEWS: 今天（{today}）今日休市", proc2.stdout)
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc2 = runner.run_health_check("a-share", session_filter="close", now_dt=now_dt, missed_lookback=0, missing_wait_sec=0, repo_root=fake_root)
+            self.assertEqual(rc2, 0)
+            self.assertIn(f"[health_check] NO_NEWS: 今天（{today}）", buf2.getvalue())
+
+    def test_build_bot_env_priority_order(self):
+        repo_root = SHARED_DIR.parent
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import run as runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            (fake_root / "shared").mkdir()
+            bot_dir = fake_root / "AI Daily News Bot"
+            bot_dir.mkdir()
+            (fake_root / ".env").write_text("A=root\nB=root\nC=root\n", encoding="utf-8")
+            (fake_root / "shared" / ".env").write_text("B=shared\nC=shared\n", encoding="utf-8")
+            (bot_dir / ".env").write_text("C=bot\n", encoding="utf-8")
+            env = runner.build_bot_env(bot_dir, "ai-daily-news-bot", base_env={"D": "shell"}, repo_root=fake_root)
+            self.assertEqual(env["A"], "root")
+            self.assertEqual(env["B"], "shared")
+            self.assertEqual(env["C"], "bot")
+            self.assertEqual(env["D"], "shell")
 
 
 if __name__ == "__main__":

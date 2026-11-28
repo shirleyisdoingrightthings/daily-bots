@@ -92,11 +92,12 @@ Two dedicated market bots chained around actual trading hours:
 daily-bots/
 ├── README.md                      # You are here (English)
 ├── README.zh-CN.md                # 简体中文主页
+├── run.py                         # Unified cross-platform CLI (Windows/macOS/Linux, zero shell scripts)
 ├── LICENSE                        # MIT License
 ├── CONTRIBUTING.md                # Architecture rules & PR checklist
 ├── requirements.txt               # Unified Python dependencies
 ├── .env.example                   # Environment configuration template
-├── .github/workflows/ci.yml       # Automated syntax + offline unit test CI
+├── .github/workflows/ci.yml       # Python 3.9 + 3.11 CI & offline unit tests
 ├── docs/
 │   ├── tv-dashboard.html          # Interactive TradingView Notion widget
 │   └── launchd-env.plist.example  # Optional macOS LaunchAgent template
@@ -105,12 +106,12 @@ daily-bots/
 ├── github-hn-bot/                 # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/                  # 09:05 Stage 1: US Equities Close + 24h Crypto
 ├── a-share-bot/                   # 09:05 Stage 2 & 16:15: China A-Share Premarket & Close
-└── shared/                        # Core runtime, Notion archive, shell bases, SKILL.md & tests
+└── shared/                        # Core runtime, Notion archive, SKILL.md specs & tests
 ```
 
 ---
 
-## Quickstart (5 Minutes)
+## Quickstart (5 Minutes · Windows / macOS / Linux)
 
 ### 1. Clone & Install
 
@@ -127,22 +128,45 @@ cp .env.example .env
 # Fill in at least FEISHU_WEBHOOK (and FEISHU_WEBHOOK_CN for a-share-bot if using a separate chat)
 ```
 
-> Need separate Feishu group webhooks per bot? Place a `.env` inside any bot folder (e.g., `github-hn-bot/.env`); bot-local `.env` overrides the root `.env`.
+> - **Per-bot Feishu webhooks**: Place a `.env` inside any bot folder (e.g., `github-hn-bot/.env`); bot-local `.env` overrides the root `.env`.
+> - **Prerequisites note**: `ai-builder` uses [twitterapi.io](https://twitterapi.io/) (a paid third-party X API; all other 4 bots work with free public feeds). If direct access to GitHub/X/US feeds is restricted in your network, set `HTTP_PROXY` / `HTTPS_PROXY` in `.env`.
 
 ### 3. Run a Single Bot End-to-End
 
 ```bash
+# List all 5 bots and schedules
+python3 run.py list
+
 # Step 1: Fetch deterministic source context -> logs/last_context.txt
-bash "AI Daily News Bot/claude_report.sh" fetch
+python3 run.py ai-news fetch
 
-# Step 2: Let your AI agent draft against `AI Daily News Bot/prompt.md`
-#         and save to `AI Daily News Bot/logs/report_draft.txt`
+# Step 2: Let ANY AI agent / coding CLI / LLM script read `AI Daily News Bot/prompt.md`
+#         + `AI Daily News Bot/logs/last_context.txt` and save the draft to
+#         `AI Daily News Bot/logs/report_draft.txt`
 
-# Step 3: Validate, deliver to Feishu, archive to Notion, update dedup state
-bash "AI Daily News Bot/claude_report.sh" send
+# Step 3: Validate, deliver to Feishu (with optional HMAC sign), archive to Notion, update ledger
+python3 run.py ai-news send
 ```
 
-For automated scheduling, point your AI agent scheduler to [`shared/scheduled-tasks/`](./shared/scheduled-tasks/README.md).
+#### Works With Any AI Agent or Scheduler (No Antigravity Required)
+
+- **Antigravity / SKILL.md schedulers**: Point your scheduler directly at [`shared/scheduled-tasks/`](./shared/scheduled-tasks/README.md).
+- **Claude Code / Codex / Gemini CLI / Cursor / cron**: Run `python3 run.py <bot> fetch`, pipe `prompt.md` + `logs/last_context.txt` through your preferred CLI or LLM API script to write `logs/report_draft.txt`, then run `python3 run.py <bot> send`.
+
+---
+
+## Optional: Notion Database Setup (6 Required Properties)
+
+If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create a Notion database with these **exact 6 property names and types** (and share the database with your Notion Integration) so first-time archiving succeeds with zero HTTP 400 errors:
+
+| Property Name | Notion Type | Example Value |
+| :--- | :--- | :--- |
+| `标题` | **Title** | `2026-11-28 AI 产业日报` |
+| `日期` | **Date** | `2026-11-28` |
+| `周次` | **Select** | `2026-W48` (auto-created by Notion) |
+| `信源` | **Select** | `🤖 AI 产业日报` / `🛠️ AI Builder` / `🐙 GitHub & HN` / `🗽 美股与加密` / `🇨🇳 A股` |
+| `类型` | **Select** | `日报` / `周盘点` / `开盘前瞻` / `收盘复盘` |
+| `30秒速览` | **Text** (`rich_text`) | Auto-extracted circled-number executive summary |
 
 ---
 
@@ -151,11 +175,11 @@ For automated scheduling, point your AI agent scheduler to [`shared/scheduled-ta
 | Variable | Used By | Description |
 | :--- | :--- | :--- |
 | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | All bots / A-Share | Feishu (Lark) custom bot webhook URL |
-| `FEISHU_SECRET` | Optional (all bots) | Feishu webhook HMAC signing secret |
-| `TWITTERAPI_IO_KEY` | X Hotspots & AI Builder | API key from [twitterapi.io](https://twitterapi.io/) for public X List fetching |
+| `FEISHU_SECRET` | Optional (all bots) | Feishu webhook HMAC-SHA256 signing secret (automatically signs `timestamp` + `sign`) |
+| `TWITTERAPI_IO_KEY` | X Hotspots & AI Builder | Paid API key from [twitterapi.io](https://twitterapi.io/) for public X List fetching |
 | `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
 | `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
-| `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID |
+| `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
 | `WATCHLIST_FILE` | Optional (US Stock) | Custom path to private stratified `watchlist.json` |
 | `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | Optional (Stock bots) | Set `ENABLE_EXA_ENRICH=1` to verify uncovered stock catalysts via Exa |
 | `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` (default) / `high` |
@@ -174,10 +198,10 @@ All unit tests run completely offline with zero external network calls:
 python3 -m unittest discover -s shared/tests -v
 
 # Preview locally archived reports missing from Notion (dry-run)
-python3 shared/notion_reconcile.py --dry-run
+python3 run.py reconcile --dry-run
 
-# Run sequential health audit for the 09:00 AI 3-in-1 chain
-bash shared/ai_chain_health.sh
+# Run sequential cross-platform health audit for the 09:00 AI 3-in-1 chain
+python3 run.py chain-health
 ```
 
 ---

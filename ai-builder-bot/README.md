@@ -10,15 +10,15 @@
 
 ```mermaid
 flowchart TD
-    A["Trigger: Daily 09:00 CST<br/>(Stage 3/3 · After X Hotspot)"] --> B["claude_report.sh fetch<br/>builder_report.py --mode fetch"]
-    B --> C["Load Stage 1 &amp; 2 daily_topic_ledger.json<br/>+ 7-day sent_urls.json"]
-    C --> D["twitterapi.io /twitter/list/tweets<br/>24h window · Drop RTs &amp; non-self replies<br/>Cap per builder: PER_BUILDER_CAP=4"]
-    D --> E["Deep Content Enrichment<br/>1. /twitter/article for X Articles<br/>2. Concurrent fetch_article_text for external blogs"]
+    A["Trigger: Daily 09:00 CST<br/>(Stage 2/3 · After AI Daily News)"] --> B["python3 run.py ai-builder fetch<br/>builder_report.py --mode fetch"]
+    B --> C["Load Stage 1 daily_topic_ledger.json<br/>+ 7-day sent_urls.json + 5-day self headlines"]
+    C --> D["twitterapi.io /twitter/list/tweets<br/>24h window · HN-Style Discussion Heat Score<br/>Cap per builder: PER_BUILDER_CAP=4"]
+    D --> E["Deep Content Enrichment<br/>1. Ad-filtered /twitter/tweet/replies/v2 (author self-reply <= 1)<br/>2. /twitter/article + concurrent fetch_article_text"]
     E --> F{"Kept tweets &gt; 0?"}
     F -- "No" --> Y["Emit === NO_TWEETS ==="]
     F -- "Yes" --> G["Write logs/last_context.txt<br/>Emit === FETCH_OK ==="]
-    G --> H["AI Agent Drafts 5-6 Deep Items<br/>1 Builder + 1 Project/Essay per item<br/>-&gt; logs/report_draft.txt"]
-    H --> I["claude_report.sh send<br/>bot_utils.send_x_linked_report"]
+    G --> H["AI Agent Drafts 5-7 HN-Style Threads<br/>Title links main tweet + Top Replies + ⚡ Radar<br/>-&gt; logs/report_draft.txt"]
+    H --> I["python3 run.py ai-builder send<br/>bot_utils.send_x_linked_report"]
     I --> J["Validate x.com status link gate<br/>-&gt; Feishu Card 2.0 + Notion (🛠️ AI Builder)<br/>-&gt; Update sent_urls &amp; daily_topic_ledger"]
 ```
 
@@ -27,10 +27,10 @@ flowchart TD
 ## Data Pipeline & Enrichment
 
 - **Primary Source**: `https://api.twitterapi.io/twitter/list/tweets` querying your public `X_LIST_ID` (no X cookies or headless browsers).
-- **Noise Controls**:
-  - Filters out retweets and replies to other users (preserves self-threads & quote tweets).
-  - Caps each builder at `BUILDER_PER_ACCOUNT_CAP=4` tweets per run so high-volume accounts do not crowd out quiet builders.
-  - Code-level deduplication against `shared/logs/daily_topic_ledger.json` (`urls` and `x_status_ids`) plus 7-day `logs/sent_urls.json`.
+- **HN-Style Discussion Scoring & Noise Controls**:
+  - Ranks posts by `likes + replies×12 + retweets×3 + quotes×8` (+180 for X Articles; 0.25x penalty on `ICYMI`/reposted external URLs).
+  - Concurrently fetches ad-filtered Relevance top replies via `/twitter/tweet/replies/v2` (requires `isReply` & matching `conversationId`, caps author self-replies at 1 so external community voices always surface).
+  - Caps each builder at `BUILDER_PER_ACCOUNT_CAP=4` tweets per run and deduplicates against `daily_topic_ledger.json` + 7-day `logs/sent_urls.json`.
 - **Full-Text Enrichment**:
   - Automatically detects X Articles and fetches complete article bodies via `/twitter/article`.
   - Concurrently fetches external engineering blog posts / docs referenced in tweets via `shared/bot_utils.fetch_article_text`.
@@ -41,28 +41,28 @@ flowchart TD
 
 ```bash
 # Read-only connectivity test (verifies TWITTERAPI_IO_KEY & X_LIST_ID without touching logs)
-bash ai-builder-bot/claude_report.sh test-list
+python3 run.py ai-builder test-list
 
-# 1. Fetch past 24h tweets + X Articles + external blog excerpts
-bash ai-builder-bot/claude_report.sh fetch
+# 1. Fetch past 24h tweets + top replies + X Articles + external blog excerpts
+python3 run.py ai-builder fetch
 
 # 2. (AI Agent drafts logs/report_draft.txt following prompt.md)
 
 # 3. Push to Feishu, archive to Notion, record dedup ledger
-bash ai-builder-bot/claude_report.sh send
+python3 run.py ai-builder send
 
 # Archive an existing draft to Notion & update dedup without re-sending Feishu
-bash ai-builder-bot/claude_report.sh archive-only
+python3 run.py ai-builder archive-only
 
-# Health check (runs at 10:00 via shared/ai_chain_health.sh)
-bash ai-builder-bot/health_check.sh
+# Health check (runs at 10:00 via python3 run.py chain-health)
+python3 run.py health ai-builder
 ```
 
 ---
 
 ## Key Files & Environment Variables
 
-- `builder_report.py` — `twitterapi.io` client, X Article & external blog enrichment, CLI (`fetch` / `send` / `test-list` / `archive-only`)
-- `prompt.md` — Editorial spec (one builder + one concrete project per item, no duplicate links between inline body and footer `原推：`)
+- `builder_report.py` — `twitterapi.io` client, HN-style heat ranking, ad-filtered replies, X Article & external blog enrichment, CLI (`fetch` / `send` / `test-list` / `archive-only`)
+- `prompt.md` — Editorial spec (HN-style high-like/high-reply threads, title links directly to primary tweet, comment debates + optional `⚡ 短讯雷达`)
 - **Required Env Vars**: `TWITTERAPI_IO_KEY`, `X_LIST_ID`, `FEISHU_WEBHOOK`
-- **Optional Env Vars**: `BUILDER_WINDOW_H` (`24`), `BUILDER_PER_ACCOUNT_CAP` (`4`), `BUILDER_LIST_SCAN_LIMIT` (`200`), `BUILDER_INCLUDE_REPLIES` (`0`), `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.
+- **Optional Env Vars**: `BUILDER_WINDOW_H` (`24`), `BUILDER_PER_ACCOUNT_CAP` (`4`), `BUILDER_LIST_SCAN_LIMIT` (`300`), `BUILDER_INCLUDE_REPLIES` (`0`), `FEISHU_SECRET`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.

@@ -27,11 +27,6 @@ import bot_utils as bu
 import daily_report as dr
 import builder_report as br
 
-x_sources = _load_mod("x_hotspot_sources_test", REPO_ROOT / "x-hotspot-bot" / "sources.py")
-sys.modules["sources"] = x_sources
-xr = _load_mod("x_hotspot_report_test", REPO_ROOT / "x-hotspot-bot" / "x_report.py")
-sys.modules.pop("sources", None)
-
 
 class TestBotUtilsCoreUpgrades(unittest.TestCase):
     def test_redact_secrets_masks_feishu_webhook_token(self):
@@ -142,7 +137,7 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
             self.assertEqual(led["entries"], [])
 
 
-class TestAIDailyAndXHotspotUpgrades(unittest.TestCase):
+class TestAIDailyAndCrossPlatformUpgrades(unittest.TestCase):
     def test_strip_tldr_read_time_and_clean_link(self):
         self.assertEqual(
             dr._strip_tldr_read_time("Using peers' work to gain access (13 minute read)"),
@@ -157,36 +152,43 @@ class TestAIDailyAndXHotspotUpgrades(unittest.TestCase):
             "https://news.ycombinator.com/item?id=12345",
         )
 
-    def test_x_sources_engagement_and_no_split_anchor_double_count(self):
-        html_sec = """
-        <p>Check <a href="https://x.com/_arohan_/status/2126389028975165465">@</a><a href="https://x.com/_arohan_/status/2126389028975165465">arohan</a>
-        and <a href="https://x.com/jakozloski/status/2126281598517576049">@jakozloski</a>.</p>
-        <h3>Top tweets (by engagement)</h3>
-        <p><a href="https://x.com/jakozloski/status/2126281598517576049">@jakozloski: audit</a> — 26.3k</p>
-        """
-        ranked = x_sources._rank_posts(html_sec, max_posts=10, ctx_chars=120)
-        by_handle = {p["handle"]: p for p in ranked}
-        self.assertEqual(by_handle["_arohan_"]["mentions"], 1)
-        self.assertEqual(by_handle["jakozloski"]["engagement"], "26.3k")
-        self.assertEqual(ranked[0]["handle"], "jakozloski")
+    def test_feishu_secret_hmac_signing_attached_when_configured(self):
+        p_unsigned = bu._card_payload("hello")
+        self.assertNotIn("sign", p_unsigned)
+        p_signed = bu._card_payload("hello", secret="my-secret", timestamp="1700000000")
+        self.assertEqual(p_signed["timestamp"], "1700000000")
+        self.assertTrue(len(p_signed["sign"]) > 20)
+        # Verify send_feishu forwards FEISHU_SECRET from env
+        captured = []
+        with patch.object(bu, "_feishu_send_card", lambda hook, md, secret="": captured.append((hook, secret))), \
+             patch.dict(os.environ, {"FEISHU_SECRET": "env-secret-123"}):
+            n = bu.send_feishu("<b>测试</b>", webhook="https://open.feishu.cn/open-apis/bot/v2/hook/test")
+        self.assertEqual(n, 1)
+        self.assertEqual(captured[0][1], "env-secret-123")
 
-    def test_x_report_zero_streak_runs_before_no_topics_return(self):
+    def test_atomic_json_update_works_without_fcntl_windows_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tdir = Path(tmp)
-            zs = tdir / ".zero_streak.json"
-            zs.write_text(json.dumps({"ainews": 2}), encoding="utf-8")
-            logs = []
-            with patch.object(xr, "already_ran_today", return_value=False), \
-                 patch.object(xr, "_proxy_ok", return_value=True), \
-                 patch.object(xr, "gather", return_value=("", {"ainews_fresh": 0}, ["ainews"])), \
-                 patch.object(xr, "ZERO_STREAK", zs), \
-                 patch.object(xr, "LAST_CONTEXT", tdir / "last_context.txt"), \
-                 patch.object(xr, "write_log", lambda s, m, **kw: logs.append((s, m))):
-                rc = xr.run_fetch()
-                self.assertEqual(rc, 0)
-                ctx = (tdir / "last_context.txt").read_text(encoding="utf-8")
-                self.assertIn("=== SOURCE_ALERT ===", ctx)
-                self.assertIn("ainews 已连续 3 天零产", ctx)
+            target = Path(tmp) / "state.json"
+            with patch.object(bu, "fcntl", None):
+                out = bu.atomic_json_update(target, lambda d: {**d, "ok": True}, indent=2)
+            self.assertEqual(out, {"ok": True})
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": True})
+
+    def test_load_daily_ledger_multiday_catches_recent_cross_bot_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_p = Path(tmp) / "ledger.json"
+            bu.record_daily_ledger(
+                "🤖 AI 产业日报",
+                '<b>📋 AI 产业日报 · 2026-11-25</b>\n<a href="https://research.google/blog/dca/"><b>Google DCA</b></a>',
+                date_str="2026-11-25",
+                ledger_path=ledger_p,
+            )
+            # Single-day lookup on 11-28 misses 11-25
+            one_day = bu.load_daily_ledger(date_str="2026-11-28", days=1, exclude_bot="🐙 GitHub & HN", ledger_path=ledger_p)
+            self.assertEqual(one_day["urls"], set())
+            # 4-day lookup catches 11-25 URL cleanly!
+            four_day = bu.load_daily_ledger(date_str="2026-11-28", days=4, exclude_bot="🐙 GitHub & HN", ledger_path=ledger_p)
+            self.assertIn("https://research.google/blog/dca", four_day["urls"])
 
 
 class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
@@ -243,6 +245,11 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
         summary = na.extract_summary(draft, source="🛠️ AI Builder")
         self.assertNotIn("2026-11-27 12:42", summary)
         self.assertIn("聚焦沙盒与蒸馏", summary)
+        self.assertNotIn("本期焦点：", summary)
+        summary_lines = summary.splitlines()
+        self.assertGreaterEqual(len(summary_lines), 3)
+        self.assertTrue(summary_lines[1].startswith("② Hugging Face"))
+        self.assertTrue(summary_lines[2].startswith("③ 不用装新 App"))
 
 
 if __name__ == "__main__":

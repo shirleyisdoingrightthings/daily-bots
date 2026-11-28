@@ -504,7 +504,7 @@ class TestExtractSummaryBySource(unittest.TestCase):
 正文。
 """
         b_sum = na.extract_summary(builder_doc, source="🛠️ AI Builder")
-        self.assertIn("② 本期焦点：1. 硅谷 CEO 联署", b_sum)
+        self.assertIn("② 硅谷 CEO 联署", b_sum)
         self.assertIn("今天主要讨论 Agent 基建", b_sum)
         self.assertNotIn("这批推文来自", b_sum)
 

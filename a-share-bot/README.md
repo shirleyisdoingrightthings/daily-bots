@@ -11,8 +11,9 @@ A 股买方量化与策略决策机器人（已剥离港股），严格按双场
 
 ## 手动调试
 ```bash
-bash "a-share-bot/claude_report.sh" fetch premarket
-bash "a-share-bot/claude_report.sh" send premarket
-bash "a-share-bot/claude_report.sh" fetch close
-bash "a-share-bot/claude_report.sh" send close
+python3 run.py a-share fetch premarket
+python3 run.py a-share send premarket
+python3 run.py a-share fetch close
+python3 run.py a-share send close
+python3 run.py health a-share --session close
 ```

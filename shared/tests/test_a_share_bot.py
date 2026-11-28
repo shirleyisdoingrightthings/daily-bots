@@ -308,12 +308,14 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         self.assertAlmostEqual(hist["2026-11-26"], 13173.7, places=1)
         self.assertAlmostEqual(hist["2026-11-27"], 19998.0, places=1)
 
-    def test_shell_scripts_syntax_and_auto_repair_session_filter(self):
-        for sh in ("claude_report.sh", "health_check.sh", "auto_repair.sh"):
-            r = subprocess.run(["bash", "-n", str(REPO_ROOT / "a-share-bot" / sh)], capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, msg=r.stderr)
-        r_base = subprocess.run(["bash", "-n", str(REPO_ROOT / "shared" / "auto_repair_base.sh")], capture_output=True, text=True)
-        self.assertEqual(r_base.returncode, 0, msg=r_base.stderr)
+    def test_unified_run_cli_lists_a_share_and_normalizes_session_args(self):
+        sys.path.insert(0, str(REPO_ROOT))
+        import run as runner
+        key, spec = runner.resolve_bot("a-share-bot")
+        self.assertEqual(key, "a-share")
+        self.assertEqual(spec["script"], "a_share_report.py")
+        self.assertEqual(runner._normalize_bot_extra_args("a-share", "fetch", ["premarket"]), ["--session", "premarket"])
+        self.assertEqual(runner._normalize_bot_extra_args("a-share", "fetch", []), ["--session", "close"])
 
 
 if __name__ == "__main__":
