@@ -8,11 +8,12 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.11"]
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,11 +24,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
       - name: Syntax check all Python modules
+        shell: bash
         run: |
-          python3 -m py_compile \
+          python -m py_compile \
             run.py \
             shared/bot_utils.py \
             shared/notion_archive.py \
@@ -40,7 +42,7 @@ jobs:
             a-share-bot/a_share_report.py
 
       - name: Verify unified CLI entrypoint
-        run: python3 run.py list
+        run: python run.py list
 
       - name: Run offline unit tests
-        run: python3 -m unittest discover -s shared/tests -v
+        run: python -m unittest discover -s shared/tests -v
