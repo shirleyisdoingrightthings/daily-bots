@@ -8,6 +8,7 @@ A 股买方量化与策略决策机器人（已剥离港股），严格按双场
 - `FEISHU_WEBHOOK_CN`（必填）：A 股群飞书 Webhook URL（不会静默回退至其他群）
 - `EXA_API_KEY` / `ENABLE_EXA_ENRICH=1`（可选）：收盘异动股权威公告与宏观日程补盲
 - `NOTION_ARCHIVE_API_KEY` / `NOTION_ARCHIVE_DATABASE_ID`（可选）：同步归档至 Notion 数据库
+- `A_SHARE_NOTION_EMBED_URL`（可选）：嵌入 Notion 页面顶部折叠 Toggle 的交互式 A 股行情看板（配套静态页位于 [`docs/cn-dashboard.html`](../docs/cn-dashboard.html)）
 
 ## 手动调试
 ```bash

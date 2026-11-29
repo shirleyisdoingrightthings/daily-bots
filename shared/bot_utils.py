@@ -503,18 +503,10 @@ def extract_hrefs(html_text: str) -> list[str]:
 
 # 原帖链接的唯一权威定义：只认 x.com / twitter.com 的 /<user>/status/<id>。
 # 必须是完整帖子链接——x.com/home、x.com/explore 这类导航页，以及路径里恰好
-# 含 "x.com/" 的第三方 URL 都不算。x-hotspot-bot 与 ai-builder-bot 的出稿硬
-# 闸门共用它：一份没有原帖直链的播报等于二手转述，宁可不发。
-# 2026-09-05 从 x-hotspot-bot/sources.py 提上来——此前 ai-builder-bot 用的是
-# 子串匹配 `"x.com/" in u`，比这里松，会把导航页当原帖放行。
+# 含 "x.com/" 的第三方 URL 都不算。ai-builder-bot 的出稿硬闸门使用它：
+# 一份没有原帖直链的播报等于二手转述，宁可不发。
 X_POST_RE = re.compile(
     r"https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/(\d+)")
-
-# Reddit 原帖链接定义：仅认标准 /r/<subreddit>/comments/<id> 帖子直链
-REDDIT_POST_RE = re.compile(
-    r"https?://(?:www\.|old\.)?reddit\.com/r/([A-Za-z0-9_]+)/comments/([A-Za-z0-9]+)(?:/[^\s\"'<>)]*)?",
-    re.I,
-)
 
 
 # ───────────────────────────────────────────────
@@ -1135,15 +1127,11 @@ def emit_fetch_output(lines, save_to=None) -> str:
 
 
 # ───────────────────────────────────────────────
-# 13) 单条稿件 + 原帖闸门的通用 send
+# 13) 单条稿件 + 原帖闸门的通用 send（服务 ai-builder-bot）
 # ───────────────────────────────────────────────
-# x-hotspot-bot 与 ai-builder-bot 的 send 流程本来是两份 ~47 行的复制粘贴，
-# 结构 91% 相同，差异只有措辞。它们各自演化的结果是**闸门实现不一致**：
-# x-hotspot 用 X_POST_RE，builder 用子串 `"x.com/" in u`，后者会把 x.com/home
-# 这类导航页当原帖放行。2026-09-05 合并到这里，闸门统一走 X_POST_RE。
-#
-# 只服务「一条消息 + 必须带原帖直链」这一种形态。crypto/美股/AI 日报是多条消息、
-# 没有原帖闸门，不要硬套过来。
+# 统一使用 X_POST_RE 校验 x.com/<user>/status/<id> 原帖直链闸门，
+# 拒绝把 x.com/home 这类导航页当原帖放行。
+# 仅服务「一条消息 + 必须带原帖直链」这一种形态。
 
 def extract_report_date(report_text: str, default: str | None = None) -> str | None:
     """从稿件标题/开头提取 YYYY-MM-DD 业务日期（跳过 AI Builder 正文 UTC 范围行）"""
@@ -1354,7 +1342,7 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
     )
 
     # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并保留本地日期归档
-    resolved_source = source_name or ("🐦 X 热点播报" if link_label == "原帖" else "🔥 X 热点 & AI Builder")
+    resolved_source = source_name or "🔥 X 热点 & AI Builder"
     notion_meta = archive_and_sync_notion(
         report,
         resolved_source,
@@ -1364,25 +1352,22 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
     )
     notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
 
-    # 把 x.com 原帖、reddit.com 原帖、主源期刊链接（issue_urls）以及可选的全部正文外链
-    # 一并记入去重档案（record_all_hrefs=True 供 AI Builder 拦截同外链 ICYMI 二次转发）。
-    reddit_links = [u for u in hrefs if REDDIT_POST_RE.search(u)]
+    # 把 x.com 原帖与可选的全部正文外链一并记入去重档案
+    # （record_all_hrefs=True 供 ai-builder-bot 拦截同外链 ICYMI 二次转发）。
     issue_urls = meta.get("metrics", {}).get("issue_urls", []) or []
-    urls_to_record = (list(hrefs) if record_all_hrefs else (x_links + reddit_links)) + list(issue_urls)
+    urls_to_record = (list(hrefs) if record_all_hrefs else list(x_links)) + list(issue_urls)
     total = record_sent_urls(sent_urls, urls_to_record)
     record_daily_ledger(resolved_source, report, hrefs, date_str=doc_date)
     print(f"  ✓ 已归档 {len(x_links)} 条{link_label}链接"
-          f"{f' + {len(reddit_links)} 条 Reddit 链接' if reddit_links else ''}"
           f"{f' + {len(issue_urls)} 条期刊链接' if issue_urls else ''}用于跨天去重（档案共 {total} 条）",
           file=sys.stderr)
     duration = round(time.time() - t0, 1)
-    reddit_log = f" / {len(reddit_links)} 条 Reddit" if reddit_links else ""
     write_log("OK",
               f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功"
-              f"（{sent} 条 / {len(report)}字 / {len(x_links)} 条{link_label}{reddit_log}）{notion_tag}",
+              f"（{sent} 条 / {len(report)}字 / {len(x_links)} 条{link_label}）{notion_tag}",
               metrics={**meta.get("metrics", {}), **notion_meta, "ai_calls": 0,
                        "duration_s": duration, "report_chars": len(report),
-                       "x_links": len(x_links), "reddit_links": len(reddit_links),
+                       "x_links": len(x_links),
                        "source": "antigravity"})
     return 0
 

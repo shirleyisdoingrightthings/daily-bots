@@ -30,7 +30,6 @@ BOT_SPECS: dict[str, dict[str, str]] = {
     "github-hn-bot": {"source": "🐙 GitHub & HN"},
     "us stock bot": {"source": "🗽 美股与加密"},
     "a-share-bot": {"source": "🇨🇳 A股"},
-    "cn-hk-stock-bot": {"source": "📈 A股与港股"},
     "AI Daily News Bot": {"source": "🤖 AI 产业日报"},
     "ai-builder-bot": {"source": "🔥 X 热点 & AI Builder"},
 }
@@ -103,11 +102,11 @@ def resolve_archive_task(bot_name: str, archive_path: Path, jsonl_rows: list[dic
     title_override: str | None = None
     report_type = "日报"
 
-    if bot_name in ("cn-hk-stock-bot", "a-share-bot"):
-        m_cn = re.match(r"^(\d{4}-\d{2}-\d{2})_(premarket|midday|close)$", stem)
+    if bot_name == "a-share-bot":
+        m_cn = re.match(r"^(\d{4}-\d{2}-\d{2})_(premarket|close)$", stem)
         if m_cn:
             date_str, session = m_cn.group(1), m_cn.group(2)
-            report_type = {"premarket": "开盘前瞻", "midday": "午间复盘", "close": "收盘复盘"}[session]
+            report_type = {"premarket": "开盘前瞻", "close": "收盘复盘"}[session]
         else:
             m_d = re.match(r"^(\d{4}-\d{2}-\d{2})$", stem)
             date_str = m_d.group(1) if m_d else (extract_report_date(text) or "")
@@ -115,8 +114,6 @@ def resolve_archive_task(bot_name: str, archive_path: Path, jsonl_rows: list[dic
                 return None
             if "开盘前瞻" in text:
                 report_type, session = "开盘前瞻", "premarket"
-            elif "早盘总结" in text or "午间复盘" in text:
-                report_type, session = "午间复盘", "midday"
             else:
                 report_type, session = "收盘复盘", "close"
         title_override = None

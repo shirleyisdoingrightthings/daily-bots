@@ -69,19 +69,19 @@ Runs strictly in sequence inside a single session so later stages read the share
 Two dedicated market bots chained around actual trading hours:
 
 1. **🗽 US Stock & Crypto Close** ([`us stock bot/`](./us%20stock%20bot/) · [Docs](./us%20stock%20bot/README.md)) — *Tue–Sat `09:05` (auto-skips Mon)*
-   - Buy-side quant US market dashboard (intraday CLV/RVOL, US2Y/10Y/2s10s, VIX/VIX3M/VRP, balanced 30-stock breadth, HYG-IEI credit spread, 220d MA50/MA200/HV20/Z-score) + 24h Crypto (BTC/ETH/SOL/BNB/XRP/HYPE, perp funding & OI) + custom stratified watchlist + high-signal US news & optional Exa catalyst verification + collapsible TradingView embed in Notion.
+   - Buy-side quant US market dashboard (intraday CLV/RVOL, US2Y/10Y/2s10s, VIX/VIX3M/VRP, balanced 30-stock breadth, HYG-IEI credit spread, 220d MA50/MA200/HV20/Z-score) + 24h Crypto (BTC/ETH/SOL/BNB/XRP/HYPE, perp funding & OI) + custom stratified watchlist + high-signal US news & optional Exa catalyst verification + collapsible interactive chart embed (`docs/tv-dashboard.html`) in Notion.
 2. **🇨🇳 China A-Share Premarket & Close** ([`a-share-bot/`](./a-share-bot/) · [Docs](./a-share-bot/README.md)) — *Mon–Fri `09:05–09:24` & `16:15`*
    - **Morning Premarket (`09:05`, right after US Close)**: Automatically synthesizes three inputs before the `09:30` open—yesterday's A-share close memory, overnight domestic policy/sector telegraphs, and the freshly generated US close + live FTSE A50 / USDCNH / gold / crude / index-futures basis.
-   - **Afternoon Close Review (`16:15`)**: Quantifies 10 broad/style indices, exchange-level breadth & limit-up/down counts, RMB turnover delta & 20d avg ratio, 255d technicals (`MA20/50/200`, `HV20`, `CLV`, `RVOL`, `RSI`, `%B`), ETF premium/discount alerts, and 16 institutional themes—saving state for the next morning's premarket.
+   - **Afternoon Close Review (`16:15`)**: Quantifies 10 broad/style indices, exchange-level breadth & limit-up/down counts, RMB turnover delta & 20d avg ratio, 255d technicals (`MA20/50/200`, `HV20`, `CLV`, `RVOL`, `RSI`, `%B`), ETF premium/discount alerts, and 16 institutional themes—plus a collapsible red-up/green-down interactive A-share dashboard (`docs/cn-dashboard.html`) in Notion, saving state for the next morning's premarket.
 
 ---
 
 ## Key Engineering Highlights
 
-- **Strict Cross-Bot Dedup Without Races**: `fcntl.flock` + `os.replace` atomic updates on `daily_topic_ledger.json` with normalized URL keys (`x.com`/`twitter.com`, HN `?id=`, Reddit IDs).
+- **Strict Cross-Bot Dedup Without Races**: Atomic file locking (`fcntl.flock` on POSIX / `msvcrt.locking` on Windows) + `os.replace` on `daily_topic_ledger.json` with normalized URL keys (`x.com`/`twitter.com`, HN `?id=`).
 - **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts by mtime/date/bot-identity check and scrubs webhook tokens from error logs before writing.
-- **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), balanced auto-pagination under Feishu's ~20KB card limit, and `pending_messages.json` partial-send recovery.
-- **Idempotent Notion Knowledge Base**: Upserts in place by `(Date, Source, Type)` (preserving URLs and comments), auto-fits 2-column market tables, folds recurring GitHub repos into Toggles, and includes `shared/notion_reconcile.py` for offline backfill.
+- **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional `FEISHU_SECRET` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, and `pending_messages.json` partial-send recovery.
+- **Idempotent Notion Knowledge Base**: Upserts in place by `(Date, Source, Type)` (preserving URLs and comments), auto-fits 2-column market tables, embeds collapsible interactive market charts for both US & A-Share pages, folds recurring GitHub repos into Toggles, and includes `shared/notion_reconcile.py` for offline backfill.
 - **Anti-Hallucination Exa Verification (Optional, Stock Bots Only)**: Verifies uncovered stock movers with a strict 3-state schema (`confirmed` / `absent` / `cannot_verify`)—only `confirmed` catalysts enter the draft.
 
 ---
@@ -97,9 +97,10 @@ daily-bots/
 ├── CONTRIBUTING.md                # Architecture rules & PR checklist
 ├── requirements.txt               # Unified Python dependencies
 ├── .env.example                   # Environment configuration template
-├── .github/workflows/ci.yml       # Python 3.9 + 3.11 CI & offline unit tests
+├── .github/workflows/ci.yml       # Ubuntu + Windows × Python 3.11 / 3.12 CI & offline unit tests
 ├── docs/
-│   ├── tv-dashboard.html          # Interactive TradingView Notion widget
+│   ├── tv-dashboard.html          # Interactive US & Crypto Notion chart widget (Lightweight Charts)
+│   ├── cn-dashboard.html          # Interactive China A-Share Notion chart widget (red-up/green-down)
 │   └── launchd-env.plist.example  # Optional macOS LaunchAgent template
 ├── AI Daily News Bot/             # 09:00 Stage 1: Global AI Industry News
 ├── ai-builder-bot/                # 09:00 Stage 2: X Hotspots & AI Builder (Pure X List)

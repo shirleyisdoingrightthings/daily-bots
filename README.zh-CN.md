@@ -72,17 +72,17 @@ flowchart LR
 | 时间（北京时间） | 栏目名称 | 什么时候跑？ | 每天帮你看什么？ | 模块文档 |
 | :--- | :--- | :--- | :--- | :--- |
 | **09:05 第 1 棒** | 🗽 **美股收盘 & 加密行情** | 周二至周六<br>（周一自动跳过） | 刚收盘的美股买方量化盘面（核心指数、日内收口位置 CLV / 相对量能 RVOL、美债 2Y/10Y、VIX 期限结构、30 股广度、信用利差与 220 日技术位）+ 24h 主流加密币价与资金费率/OI + 你的自定义分层自选股 + 隔夜高星要闻，并在 Notion 顶部自动嵌折叠版实时交互行情图 | [目录](./us%20stock%20bot/) · [说明](./us%20stock%20bot/README.md) |
-| **09:05 第 2 棒** | 🇨🇳 **A 股开盘前瞻** | 周一至周五<br>（09:30 开盘前送达，周六自动跳过） | **三路信息合一**：自动承接「① 昨天 A 股收盘记忆 + ② 昨夜至盘前国内政策/行业电报 + ③ 第 1 棒刚写完的美股收盘 & 实时富时 A50/离岸人民币/金油/期指基差」，开盘前 5 分钟一眼看清当天核心主线与关键防守点位 | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
-| **16:15 独立棒** | 🇨🇳 **A 股收盘复盘** | 周一至周五 | 覆盖 10 大宽基与大小盘/成长红利风格差、交易所级零重叠涨跌与连板封板率、两市成交额精确环比与 20 日均额比、255 日量化技术指标、沪深 300 龙头 ETF 折溢价告警与 16 大主线轮动；复盘自动沉淀到本地记忆库，直接喂给明天早上的开盘前瞻 | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
+| **09:05 第 2 棒** | 🇨🇳 **A 股开盘前瞻** | 周一至周五<br>（09:30 开盘前送达，周六自动跳过） | **三路信息合一**：自动承接「① 昨天 A 股收盘记忆 + ② 昨夜至盘前国内政策/行业电报 + ③ 第 1 棒刚写完的美股收盘 & 实时富时 A50/离岸人民币/金油/期指基差」，Notion 顶部同步嵌入折叠版红涨绿跌实时交互行情看板 | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
+| **16:15 独立棒** | 🇨🇳 **A 股收盘复盘** | 周一至周五 | 覆盖 10 大宽基与大小盘/成长红利风格差、交易所级零重叠涨跌与连板封板率、两市成交额精确环比与 20 日均额比、255 日量化技术指标、沪深 300 龙头 ETF 折溢价告警与 16 大主线轮动；内置红涨绿跌交互行情看板并沉淀记忆库喂给次日盘前 | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
 
 ---
 
 ## 核心工程保障（为什么它能长期稳定跑？）
 
-- **跨 Bot 原子加锁去重**：共享账本 `daily_topic_ledger.json` 采用 `fcntl.flock` + `os.replace` 原子写入，统一归一化 `x.com`/`twitter.com`、HN `?id=` 等链接，彻底消除并发写坏或重复播报。
+- **跨 Bot 原子加锁去重**：共享账本 `daily_topic_ledger.json` 采用跨平台文件锁（POSIX `fcntl.flock` / Windows `msvcrt.locking`）+ `os.replace` 原子写入，统一归一化 `x.com`/`twitter.com`、HN `?id=` 等链接，彻底消除并发写坏或重复播报。
 - **发稿前硬闸门与脱敏**：发送前自动校验草稿修改时间、日期与栏目身份，防止误发昨天的旧草稿；日志和报错输出自动脱敏飞书 Webhook Token。
-- **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，网络中断后通过 `pending_messages.json` 断点续发不重推。
-- **Notion 知识库幂等归档**：按「日期 + 信源 + 类型」原位更新（保留页面链接与历史评论），金融指标自动转 2 列自适应宽度表格，支持 `shared/notion_reconcile.py` 一键补录漏归档。
+- **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，支持 `FEISHU_SECRET` HMAC-SHA256 签名校验，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，网络中断后通过 `pending_messages.json` 断点续发不重推。
+- **Notion 知识库幂等归档**：按「日期 + 信源 + 类型」原位更新（保留页面链接与历史评论），美股与 A 股顶部均支持嵌入折叠式实时交互行情看板与 2 列自适应宽度指标表，支持 `shared/notion_reconcile.py` 一键补录漏归档。
 - **股票异动防幻觉核查（可选）**：仅针对股票 Bot 里免费快讯未覆盖的领涨/领跌异动股，可按需开启 Exa 核查，严格区分 `confirmed` / `absent` / `cannot_verify`，绝不编造涨跌理由。
 
 ---
@@ -98,9 +98,10 @@ daily-bots/
 ├── CONTRIBUTING.md                # 架构规范与 PR 自检清单
 ├── requirements.txt               # 统一 Python 依赖
 ├── .env.example                   # 环境变量配置模板
-├── .github/workflows/ci.yml       # Python 3.9 + 3.11 自动语法检查与离线单测 CI
+├── .github/workflows/ci.yml       # Ubuntu + Windows × Python 3.11 / 3.12 自动语法检查与离线单测 CI
 ├── docs/
-│   ├── tv-dashboard.html          # Notion 嵌入式 TradingView 交互看板
+│   ├── tv-dashboard.html          # Notion 嵌入式美股 & 加密实时交互行情看板
+│   ├── cn-dashboard.html          # Notion 嵌入式 A 股红涨绿跌实时交互行情看板
 │   └── launchd-env.plist.example  # 可选 macOS LaunchAgent 配置模板
 ├── AI Daily News Bot/             # 09:00 第 1 棒：全球 AI 产业日报
 ├── ai-builder-bot/                # 09:00 第 2 棒：X 热点 & AI Builder（纯 X List）

@@ -66,6 +66,12 @@ def get_us_embed_url() -> str:
     return u if u.lower().startswith(("http://", "https://")) else ""
 
 
+def get_cn_embed_url() -> str:
+    """获取 A 股日报可选的交互式行情看板嵌入 URL（来自环境变量或本地私有 .env）。"""
+    u = _read_dotenv_value("A_SHARE_NOTION_EMBED_URL")
+    return u if u.lower().startswith(("http://", "https://")) else ""
+
+
 # ───────────────────────────────────────────
 # Markdown / HTML 解析为 Notion Blocks
 # ───────────────────────────────────────────
@@ -272,97 +278,6 @@ def _join_clauses(clauses: list[str], max_chars: int = 1400) -> str:
                 break
         res = cut.rstrip("；，, ")
     return res + "。" if res and not res.endswith(("。", "！", "？")) else res
-
-
-def _extract_cn_hk_market_brief(
-    section_text: str,
-    market_label: str,
-    is_premarket: bool,
-    *,
-    include_signal: bool = True,
-) -> str:
-    """从 A股 或 港股 单篇正文提取完整不截断的摘要片段"""
-    plain_lines = [_strip_tags_plain(l) for l in section_text.splitlines()]
-    plain_lines = [
-        re.sub(r"^#{1,3}\s*", "", l).strip()
-        for l in plain_lines
-        if l and not re.match(r"^(?:#{1,3}\s*)?(?:📈|📉|🇭🇰|🇨🇳|\s)*(?:A股|港股)市场（.*?）\s*$", l)
-    ]
-
-    indices_str = ""
-    width_str = ""
-    signal_str = ""
-    gainers: list[str] = []
-    losers: list[str] = []
-    watch_titles: list[str] = []
-
-    mode_section = ""
-    for line in plain_lines:
-        clean_line = re.sub(r"^(?:[\U0001F1E6-\U0001F1FF]{2}|[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\s])+", "", line).strip()
-        if is_premarket:
-            if not indices_str and re.match(r"^隔夜(?:外围映射|中概)", clean_line):
-                indices_str = clean_line
-            elif not width_str and re.match(r"^前日(?:收盘|港股)技术锚点", clean_line):
-                width_str = clean_line
-            elif line.startswith("⚡"):
-                mode_section = "watch"
-            elif line.startswith("🎯"):
-                mode_section = "signal"
-            elif mode_section == "watch" and re.match(r"^\d+\.\s+", line):
-                head = line.split("：", 1)[0].split(":", 1)[0].strip()
-                watch_titles.append(head)
-            elif mode_section == "signal" and not signal_str and not line.lstrip("·•-* ").strip().startswith(("💡", "👀", "🚨")):
-                cand = line.lstrip("·•-* ").strip()
-                if re.match(r"^(?:(?:🟢|🟡|🔴|🚦)\s*)?(?:早盘)?信号灯", cand) or cand.startswith(("🟢", "🟡", "🔴")):
-                    sig = re.split(r"\s*[—–]\s*", cand, maxsplit=1)[0].strip()
-                    signal_str = re.sub(r"^(?:🚦\s*)?(?:早盘)?信号灯(?:状态)?[:：]\s*", "信号灯：", sig)
-        else:
-            if not indices_str and re.match(r"^核心指数", clean_line):
-                indices_str = clean_line
-            elif line.startswith(("🧭 市场宽度", "🧭 早盘宽度")):
-                if "—" in line:
-                    width_str = line.split("—", 1)[1].strip()
-                elif "：" in line:
-                    width_str = line.split("：", 1)[1].strip()
-            elif line.startswith("🔥"):
-                mode_section = "gain"
-            elif line.startswith("❄️"):
-                mode_section = "loss"
-            elif line.startswith(("🔭", "🎯")):
-                mode_section = "signal" if line.startswith("🎯") else ""
-            elif mode_section in ("gain", "loss") and re.match(r"^\d+\.\s+", line):
-                item = re.sub(r"^\d+\.\s+", "", line).strip()
-                if mode_section == "gain" and len(gainers) < 3:
-                    gainers.append(item)
-                elif mode_section == "loss" and len(losers) < 3:
-                    losers.append(item)
-            elif mode_section == "signal" and not signal_str and not line.lstrip("·•-* ").strip().startswith(("💡", "👀", "🚨")):
-                cand = line.lstrip("·•-* ").strip()
-                if re.match(r"^(?:(?:🟢|🟡|🔴|🚦)\s*)?(?:早盘|午间)?信号灯", cand) or cand.startswith(("🟢", "🟡", "🔴")):
-                    sig = re.split(r"\s*[—–]\s*", cand, maxsplit=1)[0].strip()
-                    signal_str = re.sub(r"^(?:🚦\s*)?(?:早盘|午间)?信号灯(?:状态)?[:：]\s*", "信号灯：", sig)
-
-    parts = []
-    if include_signal and signal_str:
-        parts.append(signal_str)
-    if indices_str:
-        parts.append(indices_str)
-    if is_premarket:
-        if width_str:
-            parts.append(width_str)
-        if watch_titles:
-            parts.append("核心看点：" + " / ".join(watch_titles[:3]))
-    else:
-        if width_str:
-            parts.append(width_str)
-        if gainers:
-            parts.append("领涨：" + "、".join(gainers))
-        if losers:
-            parts.append("领跌：" + "、".join(losers))
-    parts = [p.strip().rstrip("；;。") for p in parts if p and p.strip().rstrip("；;。")]
-    if parts:
-        parts[0] = f"【{market_label}】{parts[0]}"
-    return "；".join(parts)
 
 
 _CIRCLED_NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮"
@@ -637,8 +552,8 @@ def _extract_summary_bullets(section_text: str) -> list[str]:
 
 def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
     """从稿件中抽取 30 秒速览或完整结构化要点（金融市场报告首部直出信号灯，保证绝不半句截断）"""
-    # 0.9 独立 A 股（🇨🇳 A股，已剥离港股）：对齐美股圆圈序号 ①②③④ 分行 30 秒速览（按完整分句累加，绝不半数截断）
-    if "A股" in source and "港股" not in source:
+    # 1. A 股（🇨🇳 A股）：对齐美股圆圈序号 ①②③④ 分行 30 秒速览（按完整分句累加，绝不半句截断）
+    if "A股" in source or any(k in text for k in ("A股开盘前瞻", "A股收盘复盘")):
         head_lines = "\n".join(l.strip() for l in text.splitlines()[:4] if l.strip())
         is_pre = (report_type == "开盘前瞻") or (report_type != "收盘复盘" and bool(re.search(r"A\s*股开盘前瞻", head_lines)))
         plain_lines = [re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(l)).strip() for l in text.splitlines()]
@@ -744,32 +659,6 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
         if segs:
             return add_cjk_spacing("\n".join(f"{_circled(i)} {s}" for i, s in enumerate(segs)))
 
-    # 1. A股与港股：信号灯置于 30 秒速览最开头，随后分别呈现 A股 + 港股 核心数据与看点
-    if "A股与港股" in source or any(k in text for k in ("A股开盘前瞻", "A股早盘总结", "A股午间复盘", "A股收盘复盘")):
-        secs = re.split(r"\n\s*---+\s*\n", text, maxsplit=1)
-        if report_type == "开盘前瞻":
-            is_pre = True
-        elif report_type in ("午间复盘", "收盘复盘"):
-            is_pre = False
-        else:
-            head_lines = "\n".join(l.strip() for l in secs[0].splitlines()[:4] if l.strip())
-            is_pre = bool(re.search(r"(?:A股|港股)开盘前瞻", head_lines))
-        cn_sig = extract_market_signal(secs[0], source="A股与港股")
-        hk_sig = extract_market_signal(secs[1], source="A股与港股") if len(secs) > 1 else None
-        cn_brief = _extract_cn_hk_market_brief(secs[0], "A股", is_pre, include_signal=False)
-        hk_brief = _extract_cn_hk_market_brief(secs[1], "港股", is_pre, include_signal=False) if len(secs) > 1 else ""
-        sig_parts = []
-        if cn_sig:
-            sig_parts.append(f"A股 {cn_sig}")
-        if hk_sig:
-            sig_parts.append(f"港股 {hk_sig}")
-        sig_header = f"信号灯：{' / '.join(sig_parts)}" if sig_parts else ""
-        body_str = _join_clauses([p for p in (cn_brief, hk_brief) if p], max_chars=1500)
-        if sig_header and body_str:
-            return f"{sig_header}｜{body_str}"
-        if body_str or sig_header:
-            return body_str or sig_header
-
     # 1.5 美股与加密：前置消息①盘面与加密信号灯 + 消息②美股要闻 30秒速览
     if "美股" in source or "美股收盘" in text:
         if re.search(r"(?:#{1,3}\s*|<b>|\*\*)*📋\s*美股要闻", text):
@@ -825,20 +714,18 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
         if bullet_lines:
             return add_cjk_spacing("\n".join(bullet_lines))
 
-    # 3. X 热点播报 & AI Builder：首段导语 + 编号主题列表（圆圈序号 ①② 格式）
-    if "X 热点" in source or "AI Builder" in source or re.search(r"^(?:#+\s*)?(?:<b>)?(?:🔥\s*X(?:\s*&\s*Reddit|\s*热点\s*&\s*AI\s*Builder)?\s*(?:热点|社区热议)?|🛠\uFE0F?\s*AI\s*Builder)", text.strip()):
+    # 3. X 热点 & AI Builder：首段导语 + 编号主题列表（圆圈序号 ①② 格式）
+    if "X 热点" in source or "AI Builder" in source or re.search(r"^(?:#+\s*)?(?:<b>)?(?:🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠\uFE0F?\s*AI\s*Builder)", text.strip()):
         plain_lines = [re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(l)).strip() for l in text.splitlines()]
         plain_lines = [l for l in plain_lines if l]
         overview = ""
         topics: list[str] = []
         for line in plain_lines:
-            if re.match(r"^(?:🔥\s*X(?:\s*&\s*Reddit|\s*热点\s*&\s*AI\s*Builder)?|🛠\uFE0F?\s*AI\s*Builder)", line):
+            if re.match(r"^(?:🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠\uFE0F?\s*AI\s*Builder)", line):
                 continue
             if re.match(r"^\d+\.\s+", line) and len(line) <= 100:
                 topics.append(line)
-            elif re.match(r"^\[r/[A-Za-z0-9_]+\]\s+\S", line) and len(line) <= 100:
-                topics.append(f"Reddit {line}")
-            elif not overview and not line.startswith(("原帖：", "原推：", "长文", "素材：", "📎", "🗣️", "- ", "---")):
+            elif not overview and not line.startswith(("原帖：", "原推：", "长文", "素材：", "⚡", "- ", "---")):
                 overview = line
         if overview:
             overview = re.sub(
@@ -901,43 +788,25 @@ def extract_market_signal(text: str, source: str = "") -> str | None:
     if "美股" not in source and "A股" not in source:
         return None
 
-    sections = re.split(r"\n\s*---+\s*\n", text, maxsplit=1) if "A股与港股" in source else [text]
-    signals: list[str] = []
-    for sec in sections:
-        sec_sig = None
-        in_target = False
-        for raw_line in sec.splitlines():
-            plain = re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(raw_line)).lstrip("·•-* ").strip()
-            if not plain:
-                continue
-            if plain.startswith("🎯"):
-                in_target = True
-                continue
-            if plain.startswith(("💡", "👀", "🚨")):
-                continue
-            if re.match(r"^(?:(?:🟢|🟡|🔴|🚦)\s*)?(?:早盘|午间)?信号灯(?:状态|与\s*Regime)?[:：\s]", plain, re.I):
-                sec_sig = _classify_signal_line(plain)
-                if sec_sig:
-                    break
-            elif in_target and plain.startswith(("🟢", "🟡", "🔴")):
-                sec_sig = _classify_signal_line(plain)
-                if sec_sig:
-                    break
-        if sec_sig:
-            signals.append(sec_sig)
-
-    if not signals:
-        return None
-    uniq = set(signals)
-    if len(uniq) == 1:
-        return signals[0]
-    if "🟢 偏多" in uniq and "🔴 防守承压" in uniq:
-        return "🟡 震荡分化"
-    if "🔴 防守承压" in uniq:
-        return "🔴 防守承压"
-    if "🟡 震荡分化" in uniq:
-        return "🟡 震荡分化"
-    return "🟢 偏多"
+    in_target = False
+    for raw_line in text.splitlines():
+        plain = re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(raw_line)).lstrip("·•-* ").strip()
+        if not plain:
+            continue
+        if plain.startswith("🎯"):
+            in_target = True
+            continue
+        if plain.startswith(("💡", "👀", "🚨")):
+            continue
+        if re.match(r"^(?:(?:🟢|🟡|🔴|🚦)\s*)?(?:早盘)?信号灯(?:状态|与\s*Regime)?[:：\s]", plain, re.I):
+            sig = _classify_signal_line(plain)
+            if sig:
+                return sig
+        elif in_target and plain.startswith(("🟢", "🟡", "🔴")):
+            sig = _classify_signal_line(plain)
+            if sig:
+                return sig
+    return None
 
 
 def build_clean_title(source: str, date_str: str, report_type: str = "日报") -> str:
@@ -946,18 +815,13 @@ def build_clean_title(source: str, date_str: str, report_type: str = "日报") -
         return f"{date_str} GitHub & HN 本周趋势榜" if report_type == "周盘点" else f"{date_str} GitHub & HN 早报"
     if "美股" in source:
         return f"{date_str} 美股收盘 & 加密行情"
-    if "A股" in source and "港股" not in source:
+    if "A股" in source:
         suffix = report_type if report_type in ("开盘前瞻", "收盘复盘") else "决策复盘"
         return f"{date_str} A股{suffix}"
-    if "A股与港股" in source:
-        suffix = report_type if report_type in ("开盘前瞻", "午间复盘", "收盘复盘") else "决策复盘"
-        return f"{date_str} A股&港股 {suffix}"
     if "AI 产业日报" in source:
         return f"{date_str} AI 产业日报"
-    if "AI Builder" in source:
+    if "AI Builder" in source or "X 热点" in source:
         return f"{date_str} X 热点 & AI Builder"
-    if "X 热点" in source or "X & Reddit" in source:
-        return f"{date_str} X & Reddit 社区热议"
     return f"{date_str} {source} {report_type}".strip()
 
 
@@ -1395,6 +1259,7 @@ def convert_to_blocks(
     *,
     summary_override: str | None = None,
     us_embed_url: str | None = None,
+    cn_embed_url: str | None = None,
 ) -> list[dict]:
     """将稿件转换为 Notion Blocks 结构，并按信源优化指标表格、折叠区与目录层级（正文不使用 Callout 框）"""
     blocks: list[dict] = []
@@ -1402,11 +1267,12 @@ def convert_to_blocks(
     is_gh = ("GitHub & HN" in source)
     is_ai_daily = ("AI 产业日报" in source)
     is_us = ("美股" in source)
-    is_cn_hk = ("A股" in source)
-    is_a_share_only = ("A股" in source and "港股" not in source)
+    is_a_share = ("A股" in source)
     is_x_or_builder = ("X 热点" in source or "AI Builder" in source)
     resolved_us_embed = (get_us_embed_url() if us_embed_url is None else (us_embed_url or "")) if is_us else ""
+    resolved_cn_embed = (get_cn_embed_url() if cn_embed_url is None else (cn_embed_url or "")) if is_a_share else ""
     inserted_us_embed = False
+    inserted_cn_embed = False
     in_us_news = False
     in_details = False
     in_sector_section = False
@@ -1427,10 +1293,10 @@ def convert_to_blocks(
             return True
         return bool(
             re.match(
-                r"^(?:🌅\s*|☀️\s*)?(?:📊\s*美股收盘|📋\s*(?:AI\s*产业日报|美股要闻)|🐙\s*GitHub|🔥\s*X(?:\s*&\s*Reddit)?\s*(?:热点|社区热议)|🛠️?\s*AI\s*Builder|🇨🇳\s*A\s*股(?:开盘前瞻|早盘总结|午间复盘|收盘复盘)|🇭🇰\s*港股(?:开盘前瞻|早盘总结|午间复盘|收盘复盘))",
+                r"^(?:🌅\s*|☀️\s*)?(?:📊\s*美股收盘|📋\s*(?:AI\s*产业日报|美股要闻)|🐙\s*GitHub|🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠️?\s*AI\s*Builder|🇨🇳\s*A\s*股(?:开盘前瞻|收盘复盘))",
                 p_no_b,
             )
-            and ((raw_l.startswith("<b>") and raw_l.endswith("</b>")) or raw_l.startswith(("📋", "📊", "🌅", "☀️", "🇨🇳", "🇭🇰")))
+            and ((raw_l.startswith("<b>") and raw_l.endswith("</b>")) or raw_l.startswith(("📋", "📊", "🌅", "☀️", "🇨🇳")))
         )
 
     i = 0
@@ -1450,11 +1316,6 @@ def convert_to_blocks(
             in_details = False
             in_sector_section = False
 
-        # A股与港股：删掉冗余的 `## 📈 A股市场（...）` / `## 🇭🇰 港股市场（...）` 外层标题
-        if is_cn_hk and re.match(r"^(?:#{1,3}\s*)?(?:📈|📉|🇭🇰|🇨🇳|\s)*(?:A股|港股)市场（.*?）\s*$", plain_no_b):
-            i += 1
-            continue
-
         # GitHub & HN：删掉 Notion 正文顶部的重复大标题（页面标题已展示）
         if is_gh and not seen_gh_content and re.match(r"^🐙\s*GitHub\s+(?:Trending|Weekly)", plain_clean, re.I):
             i += 1
@@ -1465,21 +1326,13 @@ def convert_to_blocks(
             i += 1
             continue
 
-        # X 热点播报 & AI Builder：删掉 Notion 正文顶部大标题与开篇导语（页面顶部 30秒速览 属性已完整呈现）
+        # X 热点 & AI Builder：删掉 Notion 正文顶部大标题与开篇导语（页面顶部 30秒速览 属性已完整呈现）
         if is_x_or_builder:
-            if re.match(r"^(?:🔥\s*X(?:\s*&\s*Reddit|\s*热点\s*&\s*AI\s*Builder)?|🛠\uFE0F?\s*AI\s*Builder)", plain_clean):
+            if re.match(r"^(?:🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠\uFE0F?\s*AI\s*Builder)", plain_clean):
                 i += 1
                 continue
             is_topic_h2 = _is_x_builder_topic_heading(line, plain_no_b)
-            is_reddit_h3 = (
-                bool(re.match(r"^\[r/[A-Za-z0-9_]+\]\s+\S", plain_clean))
-                and len(plain_clean) <= 100
-                and (
-                    line.startswith(("# ", "## ", "### "))
-                    or (line.startswith("<b>") and line.endswith("</b>") and line.count("<b>") == 1)
-                )
-            )
-            if is_topic_h2 or is_reddit_h3 or plain_clean.startswith(("📎", "🗣️")) or line.startswith(("---", "━━━")):
+            if is_topic_h2 or plain_clean.startswith("⚡") or line.startswith(("---", "━━━")):
                 seen_first_topic = True
             elif has_x_builder_items and not seen_first_topic:
                 i += 1
@@ -1487,11 +1340,6 @@ def convert_to_blocks(
             if is_topic_h2:
                 title_for_h2 = re.sub(r"^#{1,3}\s*", "", line).strip()
                 blocks.append(_h_block(2, title_for_h2))
-                i += 1
-                continue
-            if is_reddit_h3:
-                title_for_h3 = re.sub(r"^#{1,3}\s*", "", line).strip()
-                blocks.append(_h_block(3, title_for_h3))
                 i += 1
                 continue
 
@@ -1518,7 +1366,7 @@ def convert_to_blocks(
             continue
 
         # 金融市场指标多行合并为 2 列 Notion Table
-        if is_cn_hk or (is_us and not in_us_news):
+        if is_a_share or (is_us and not in_us_news):
             first_row = _split_metric_row(line)
             if first_row:
                 metric_rows = [first_row]
@@ -1541,7 +1389,7 @@ def convert_to_blocks(
                 if len(metric_rows) >= 2:
                     if is_us and not in_us_news:
                         metric_rows = [(k, _format_us_metric_cell(k, v)) for k, v in metric_rows]
-                    elif is_a_share_only:
+                    elif is_a_share:
                         metric_rows = [(k, _format_a_share_metric_cell(k, v)) for k, v in metric_rows]
                     blocks.append(_table_block(metric_rows))
                     i = j
@@ -1576,8 +1424,8 @@ def convert_to_blocks(
             i += 1
             continue
 
-        # 金融市场 `🎯 决策仪表盘` / `🎯 早盘决策仪表盘` / `🎯 投资启示`：直接作为标准 heading_2 展示，不嵌套 Callout
-        if (is_cn_hk or (is_us and not in_us_news)) and plain_clean.startswith("🎯") and not re.match(r"^(?:-\s+|[·•●▪]\s*)", line):
+        # 金融市场 `🎯 决策仪表盘` / `🎯 交易台风控`：直接作为标准 heading_2 展示，不嵌套 Callout
+        if (is_a_share or (is_us and not in_us_news)) and plain_clean.startswith("🎯") and not re.match(r"^(?:-\s+|[·•●▪]\s*)", line):
             in_sector_section = False
             h2_txt = plain_no_b if (line.startswith("<b>") and line.endswith("</b>") and line.count("<b>") == 1) else re.sub(r"^#{1,3}\s*", "", line).strip()
             blocks.append(_h_block(2, h2_txt))
@@ -1704,7 +1552,7 @@ def convert_to_blocks(
         if line.startswith("## "):
             h2_txt = line[3:].strip()
             h2_plain = _strip_tags_plain(h2_txt)
-            if is_cn_hk or (is_us and not in_us_news):
+            if is_a_share or (is_us and not in_us_news):
                 if h2_plain.startswith(("🔥", "❄️")):
                     in_sector_section = True
                 elif h2_plain.startswith(("🔭", "🎯", "⚡")):
@@ -1715,31 +1563,37 @@ def convert_to_blocks(
         if line.startswith("# "):
             in_sector_section = False
             h1_text = line[2:].strip()
-            if is_cn_hk:
+            if is_a_share:
                 h1_text = _format_cn_hk_heading(h1_text)
             blocks.append(_h_block(1, h1_text))
             if is_us and not in_us_news and resolved_us_embed and not inserted_us_embed and "美股收盘" in h1_text:
                 blocks.append(_toggle_block("📈 实时交互行情看板（点击展开）", [_embed_block(resolved_us_embed)]))
                 inserted_us_embed = True
+            elif is_a_share and resolved_cn_embed and not inserted_cn_embed and ("A股" in h1_text or "A 股" in h1_text):
+                blocks.append(_toggle_block("📈 实时交互行情看板（点击展开）", [_embed_block(resolved_cn_embed)]))
+                inserted_cn_embed = True
             i += 1
             continue
 
         # HTML 顶层主标题（日报/早报/收盘复盘总标题 → heading_1）
         if _is_h1_line(line, plain_no_b):
             in_sector_section = False
-            h1_text = _format_cn_hk_heading(plain_no_b) if is_cn_hk else plain_no_b
+            h1_text = _format_cn_hk_heading(plain_no_b) if is_a_share else plain_no_b
             blocks.append(_h_block(1, h1_text))
             if is_us and not in_us_news and resolved_us_embed and not inserted_us_embed and "美股收盘" in h1_text:
                 blocks.append(_toggle_block("📈 实时交互行情看板（点击展开）", [_embed_block(resolved_us_embed)]))
                 inserted_us_embed = True
+            elif is_a_share and resolved_cn_embed and not inserted_cn_embed and ("A股" in h1_text or "A 股" in h1_text):
+                blocks.append(_toggle_block("📈 实时交互行情看板（点击展开）", [_embed_block(resolved_cn_embed)]))
+                inserted_cn_embed = True
             i += 1
             continue
 
-        # HTML 风格板块标题（🚀/🔥/❄️/⚡/🔭/🎯/📰/📎/🗣️/🔧/一、/二、/三、 → heading_2）
-        _H2_PREFIXES = ("🚀", "🔥", "❄️", "⚡", "🔭", "🎯", "📰", "📎", "🗣️", "🔧", "一、", "二、", "三、", "四、")
+        # HTML 风格板块标题（🚀/🔥/❄️/⚡/🔭/🎯/📰/一、/二、/三、 → heading_2）
+        _H2_PREFIXES = ("🚀", "🔥", "❄️", "⚡", "🔭", "🎯", "📰", "🔧", "一、", "二、", "三、", "四、")
         if line.startswith("<b>") and line.endswith("</b>") and line.count("<b>") == 1 and any(plain_no_b.startswith(p) for p in _H2_PREFIXES):
-            if is_cn_hk or (is_us and not in_us_news):
-                if plain_no_b.startswith(("🔥", "❄️")) or (is_cn_hk and plain_no_b.startswith("⚡") and "看点" in plain_no_b):
+            if is_a_share or (is_us and not in_us_news):
+                if plain_no_b.startswith(("🔥", "❄️")) or (is_a_share and plain_no_b.startswith("⚡") and "看点" in plain_no_b):
                     in_sector_section = True
                 elif plain_no_b.startswith(("🔭", "🎯", "⚡")):
                     in_sector_section = False
@@ -1750,7 +1604,7 @@ def convert_to_blocks(
         # 领涨 / 领跌 Top 3 板块纯短标题统一提升为 heading_3；单行紧凑点评保留原始编号（避免 Notion numbered_list 重置为 1.2.3.4.）
         if (
             in_sector_section
-            and (is_cn_hk or (is_us and not in_us_news))
+            and (is_a_share or (is_us and not in_us_news))
             and re.match(r"^\d+\\?\.\s+\S", plain_clean)
         ):
             if (
@@ -1907,11 +1761,8 @@ def archive_to_notion(
         "🐙 GitHub & HN": "🐙",
         "🗽 美股与加密": "🗽",
         "🇨🇳 A股": "🇨🇳",
-        "📈 A股与港股": "📈",
         "🤖 AI 产业日报": "🤖",
         "🔥 X 热点 & AI Builder": "🔥",
-        "🐦 X 热点播报": "🐦",
-        "🛠️ AI Builder": "🔥",
     }
     icon = icon_map.get(source, "📑")
     title = title_override or build_clean_title(source, date_str, report_type=report_type)
@@ -2359,7 +2210,7 @@ def main():
     parser.add_argument("--source", required=True, help="信源名称，如 '🐙 GitHub & HN', '🗽 美股与加密' 等")
     parser.add_argument("--draft", required=True, help="稿件文本路径")
     parser.add_argument("--date", default=None, help="日期 YYYY-MM-DD，缺省为当天")
-    parser.add_argument("--type", default="日报", choices=["日报", "周盘点", "开盘前瞻", "午间复盘", "收盘复盘"], help="类型")
+    parser.add_argument("--type", default="日报", choices=["日报", "周盘点", "开盘前瞻", "收盘复盘"], help="类型")
     parser.add_argument("--title", default=None, help="自定义标题")
     args = parser.parse_args()
 

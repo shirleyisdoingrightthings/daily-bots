@@ -7,7 +7,7 @@
   Usage on macOS:
     1. Copy to ~/Library/LaunchAgents/com.example.<bot-id>.plist
        (bot-ids: ai-daily-news-bot, ai-builder-bot,
-                 github-hn-bot, us-stock-bot, cn-hk-stock-bot)
+                 github-hn-bot, us-stock-bot, a-share-bot)
     2. Set BOT_PLIST_PREFIX=com.example in your local shared/.env
     3. Fill in your secrets below (NEVER commit real *.plist files).
 -->

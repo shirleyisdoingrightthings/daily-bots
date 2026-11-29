@@ -74,12 +74,12 @@ class TestNotionReconcile(unittest.TestCase):
                 encoding="utf-8",
             )
 
-    def test_parses_cn_hk_sessions_and_github_weekly_types(self):
+    def test_parses_a_share_sessions_and_github_weekly_types(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._seed_bot(
                 root,
-                "cn-hk-stock-bot",
+                "a-share-bot",
                 {
                     "2026-11-14_premarket.txt": "早盘正文",
                     "2026-11-14_close.txt": "收盘正文",
@@ -122,15 +122,15 @@ class TestNotionReconcile(unittest.TestCase):
                 bots_root=root, target_dates={"2026-11-14"}, only_failed=True
             )
             self.assertEqual(len(failed_tasks), 2)
-            cn_task = [t for t in failed_tasks if t["bot"] == "cn-hk-stock-bot"][0]
+            cn_task = [t for t in failed_tasks if t["bot"] == "a-share-bot"][0]
             self.assertEqual(cn_task["report_type"], "开盘前瞻")
             self.assertIsNone(cn_task["title_override"])
             gh_task = [t for t in failed_tasks if t["bot"] == "github-hn-bot"][0]
             self.assertEqual(gh_task["report_type"], "周盘点")
 
-            # --force picks both premarket and close for cn-hk-stock-bot
+            # --force picks both premarket and close for a-share-bot
             force_tasks = notion_reconcile.collect_reconcile_tasks(
-                bots_root=root, target_dates={"2026-11-14"}, bot_filter="cn-hk-stock-bot", only_failed=False
+                bots_root=root, target_dates={"2026-11-14"}, bot_filter="a-share-bot", only_failed=False
             )
             self.assertEqual(
                 [(t["report_type"], t["title_override"]) for t in force_tasks],

@@ -235,14 +235,14 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
             "<b>⚡ 短讯雷达</b>\n"
             '- <a href="https://x.com/swyx/status/2126352854394790172"><b>@swyx</b></a>：短讯。\n'
         )
-        blocks = na.convert_to_blocks(draft, source="🛠️ AI Builder")
+        blocks = na.convert_to_blocks(draft, source="🔥 X 热点 & AI Builder")
         h2s = ["".join(rt["text"]["content"] for rt in b["heading_2"]["rich_text"]) for b in blocks if b["type"] == "heading_2"]
         self.assertEqual(len(h2s), 3)
         self.assertTrue(h2s[0].startswith("1. Hugging Face"))
         self.assertTrue(h2s[1].startswith("2. 不用装新 App"))
         self.assertEqual(h2s[2], "⚡ 短讯雷达")
-        self.assertEqual(na.build_clean_title("🛠️ AI Builder", "2026-11-28"), "2026-11-28 X 热点 & AI Builder")
-        summary = na.extract_summary(draft, source="🛠️ AI Builder")
+        self.assertEqual(na.build_clean_title("🔥 X 热点 & AI Builder", "2026-11-28"), "2026-11-28 X 热点 & AI Builder")
+        summary = na.extract_summary(draft, source="🔥 X 热点 & AI Builder")
         self.assertNotIn("2026-11-27 12:42", summary)
         self.assertIn("聚焦沙盒与蒸馏", summary)
         self.assertNotIn("本期焦点：", summary)

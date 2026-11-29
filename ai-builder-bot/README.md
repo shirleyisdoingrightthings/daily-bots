@@ -1,4 +1,4 @@
-# 🛠️ AI Builder Bot
+# 🔥 X 热点 & AI Builder Bot
 
 > [← Back to Daily Bots Root README](../README.md)
 

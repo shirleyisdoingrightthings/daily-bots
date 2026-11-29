@@ -176,62 +176,26 @@ class TestConvertToBlocksBySource(unittest.TestCase):
         self.assertEqual(types_texts[h2_indices[1]][1], "旧版先星级后标题")
         self.assertEqual(types_texts[h2_indices[1] + 1], ("paragraph", "⭐⭐⭐⭐ #Agent"))
 
-    def test_x_and_builder_strip_top_intro_and_promote_topics(self):
-        draft = """<b>🔥 X 热点 · 2026-11-13</b>
+    def test_x_builder_strip_top_intro_and_promote_topics(self):
+        draft = """<b>🔥 X 热点 & AI Builder · 2026-11-29</b>
 
-今天 X 上的核心争论聚焦在模型评测与定价分歧。
+今天 X List 上的核心争论聚焦在模型评测与定价分歧。
 
-<b>1. 模型实测分歧</b>
+<b>1.</b> <a href="https://x.com/foo/status/123456"><b>模型实测分歧</b></a>
+👤 研究员 @foo｜🔥 1200 赞 · 💬 80 评
 
-正文描述与讨论。
+· <b>这帖在聊啥</b>：正文描述与讨论。
 
-## 📎 主流媒体同期在报
+<b>⚡ 短讯雷达</b>
 
-- <a href="https://techmeme.com/1">Techmeme 报道</a>
+- <a href="https://x.com/bar/status/789"><b>@bar（500 赞 · 30 评）</b></a>：一条高赞快讯。
 """
-        blocks = na.convert_to_blocks(draft, source="🐦 X 热点播报")
+        blocks = na.convert_to_blocks(draft, source="🔥 X 热点 & AI Builder")
         types_texts = [(b["type"], _block_plain(b)) for b in blocks]
         self.assertEqual(types_texts[0], ("heading_2", "1. 模型实测分歧"))
-        self.assertIn(("heading_2", "📎 主流媒体同期在报"), types_texts)
-        self.assertIn(("bulleted_list_item", "Techmeme 报道"), types_texts)
-        self.assertFalse(any("X 热点" in t for _, t in types_texts))
+        self.assertIn(("heading_2", "⚡ 短讯雷达"), types_texts)
+        self.assertFalse(any("X 热点 & AI Builder" in t for _, t in types_texts))
         self.assertFalse(any("核心争论聚焦" in t for _, t in types_texts))
-
-    def test_x_and_reddit_community_section_hierarchy_and_summary(self):
-        draft = """<b>🔥 X & Reddit 社区热议 · 2026-11-25</b>
-
-今天社区围绕前沿模型实测与本地微调引擎展开讨论。
-
-<b>1. Gemini 4 Neon 基准与实测分歧</b>
-
-正文描述与讨论。
-
-原帖：<a href="https://x.com/foo/status/123456">@foo</a>（当天复盘被引用 3 次）
-
-<b>🗣️ Reddit 实测与吐槽</b>
-
-<b>[r/LocalLLaMA] 1M 上下文内存从 130TB 压到可本地运行</b>
-
-社区拆解了 KV 缓存压缩机制并讨论精度折损。
-
-原帖：<a href="https://www.reddit.com/r/LocalLLaMA/comments/1y4kikk/sample/">r/LocalLLaMA 原帖</a>（AINews 活跃度 1200）
-
-<b>📎 主流媒体同期在报</b>
-
-- <a href="https://techmeme.com/1">Techmeme 报道</a>
-
-<b>素材</b>：AINews 2026-11-25（<a href="https://latent.space/p/sample/">原文</a>）· 扫 544 个 X 账号 + 12 个 Subreddit
-"""
-        blocks = na.convert_to_blocks(draft, source="🐦 X 热点播报")
-        types_texts = [(b["type"], _block_plain(b)) for b in blocks]
-        self.assertEqual(types_texts[0], ("heading_2", "1. Gemini 4 Neon 基准与实测分歧"))
-        self.assertIn(("heading_2", "🗣️ Reddit 实测与吐槽"), types_texts)
-        self.assertIn(("heading_3", "[r/LocalLLaMA] 1M 上下文内存从 130TB 压到可本地运行"), types_texts)
-        self.assertIn(("heading_2", "📎 主流媒体同期在报"), types_texts)
-        self.assertFalse(any("X & Reddit 社区热议" in t for _, t in types_texts))
-        summary = na.extract_summary(draft, source="🐦 X 热点播报")
-        self.assertIn("今天社区围绕前沿模型实测与本地微调引擎展开讨论", summary)
-        self.assertIn("Reddit [r/LocalLLaMA] 1M 上下文内存从 130TB 压到可本地运行", summary)
 
     def test_github_hn_hierarchy_h2_and_h3(self):
         draft = """<b>🐙 GitHub Trending & Hacker News 早报 · 2026年11月14日</b>
@@ -243,7 +207,7 @@ class TestConvertToBlocksBySource(unittest.TestCase):
 <b>1.</b> <a href="https://github.com/foo/bar"><b>foo/bar</b></a>（Python · ★ 1,000 · 今日 +200）
 🏷️ <b>场景定位</b>：#Agent
 
-<b>🔥 二、Hacker News 热榜 Top 8（Best 高赞 & Top 实时热议）</b>
+<b>📰 二、Hacker News 热榜 Top 8（Best 高赞 & Top 实时热议）</b>
 ### 1. [某个热门讨论](https://news.ycombinator.com/item?id=1)
 Original: Some title
 """
@@ -253,47 +217,29 @@ Original: Some title
         self.assertFalse(any("今日立即可用轮子" in t for _, t in types_texts))
         self.assertIn(("heading_2", "🚀 一、GitHub 今日飙升榜（Daily Top 10）"), types_texts)
         self.assertIn(("heading_3", "1. foo/bar（Python · ★ 1,000 · 今日 +200）"), types_texts)
-        self.assertIn(("heading_2", "🔥 二、Hacker News 热榜 Top 8（Best 高赞 & Top 实时热议）"), types_texts)
+        self.assertIn(("heading_2", "📰 二、Hacker News 热榜 Top 8（Best 高赞 & Top 实时热议）"), types_texts)
         self.assertIn(("heading_3", "1. 某个热门讨论"), types_texts)
 
-    def test_cn_hk_strips_outer_market_heading_and_splits_divider(self):
-        empty_section_draft = """## 📈 A股市场（2026年11月13日 收盘复盘）
+    def test_a_share_auto_embed_toggle_under_h1(self):
+        draft = """<b>🇨🇳 A股收盘复盘 · 2026-11-27</b>
 
-<b>🇨🇳 A股收盘复盘 · 2026年11月13日</b>
-
----
-
-## 🇭🇰 港股市场（2026年11月13日 收盘复盘）
-
-<b>🇭🇰 港股收盘复盘 · 2026年11月13日</b>
+📊 <b>核心指数</b>：上证指数 3,606.49 (+3.73%) | 深证成指 10,814.02 (+7.24%)
+🧭 <b>宽度与情绪</b>：全市场 5,456 涨 / 182 跌 — 普涨
 """
-        empty_blocks = na.convert_to_blocks(empty_section_draft, source="📈 A股与港股")
+        embed_url = "https://example.com/cn-dashboard.html?theme=light&compact=1"
+        blocks = na.convert_to_blocks(draft, source="🇨🇳 A股", cn_embed_url=embed_url)
+        self.assertEqual(blocks[0]["type"], "heading_1")
+        self.assertEqual(_block_plain(blocks[0]), "🇨🇳 A 股收盘复盘 · 2026-11-27")
+        self.assertEqual(blocks[1]["type"], "toggle")
+        self.assertEqual(_block_plain(blocks[1]), "📈 实时交互行情看板（点击展开）")
         self.assertEqual(
-            [(b["type"], _block_plain(b)) for b in empty_blocks],
-            [
-                ("heading_1", "🇨🇳 A 股收盘复盘 · 2026-11-13"),
-                ("heading_1", "🇭🇰 港股收盘复盘 · 2026-11-13"),
-            ],
+            blocks[1]["toggle"]["children"],
+            [{"object": "block", "type": "embed", "embed": {"url": embed_url}}],
         )
+        self.assertEqual(blocks[2]["type"], "table")
 
-        draft = """## 📈 A股市场（2026年11月13日 收盘复盘）
-
-<b>🇨🇳 A股收盘复盘 · 2026年11月13日</b>
-
-核心指数小幅收跌。
-
----
-
-## 🇭🇰 港股市场（2026年11月13日 收盘复盘）
-
-<b>🇭🇰 港股收盘复盘 · 2026年11月13日</b>
-"""
-        blocks = na.convert_to_blocks(draft, source="📈 A股与港股")
-        types_texts = [(b["type"], _block_plain(b)) for b in blocks]
-        self.assertNotIn(("heading_2", "📈 A股市场（2026年11月13日 收盘复盘）"), types_texts)
-        self.assertEqual(types_texts[0], ("heading_1", "🇨🇳 A 股收盘复盘 · 2026-11-13"))
-        self.assertEqual(types_texts[2], ("divider", "---"))
-        self.assertEqual(types_texts[3], ("heading_1", "🇭🇰 港股收盘复盘 · 2026-11-13"))
+        no_embed = na.convert_to_blocks(draft, source="🇨🇳 A股", cn_embed_url="")
+        self.assertFalse(any(b["type"] == "toggle" for b in no_embed))
 
     def test_dot_bullets_become_bulleted_list_items(self):
         draft = """<b>🇨🇳 A股收盘复盘 · 2026年11月13日</b>
@@ -302,7 +248,7 @@ Original: Some title
 • 条目二
 - 条目三
 """
-        blocks = na.convert_to_blocks(draft, source="📈 A股与港股")
+        blocks = na.convert_to_blocks(draft, source="🇨🇳 A股", cn_embed_url="")
         types_texts = [(b["type"], _block_plain(b)) for b in blocks]
         self.assertIn(("bulleted_list_item", "信号灯状态：🔴 防守控仓 — 科技成长退潮"), types_texts)
         self.assertIn(("bulleted_list_item", "条目二"), types_texts)
@@ -401,73 +347,38 @@ Original: Some title
 
 
 class TestExtractSummaryBySource(unittest.TestCase):
-    def test_cn_hk_close_and_premarket_summary_no_mid_sentence_cut(self):
-        close_doc = """<b>🇨🇳 A股收盘复盘 · 2026-11-13</b>
-📈 <b>核心指数</b>：上证指数 3634.35 (-0.59%) | 创业板 2426.08 (-3.32%)
-🧭 <b>市场宽度</b>：涨跌比 — 全市场超4700只下跌
-<b>🔥 领涨板块</b>
-1. 食品饮料 (+2.15%)
-<b>❄️ 领跌板块</b>
-1. AI算力 (-4.27%)
-<b>🎯 决策仪表盘</b>
-· <b>信号灯状态</b>：🔴 防守控仓 — 科技成长退潮
-
----
-
-<b>🇭🇰 港股收盘复盘 · 2026-11-13</b>
-📈 <b>核心指数</b>：恒生指数 23637.60 (-1.55%)
-<b>🔥 领涨板块</b>
-1. 能源 (+0.71%)
-<b>❄️ 领跌板块</b>
-1. 电动车 (-4.30%)
-<b>🎯 决策仪表盘</b>
-· <b>信号灯状态</b>：🔴 防守控仓 — 恒科承压
+    def test_a_share_close_and_premarket_summary_no_mid_sentence_cut(self):
+        close_doc = """<b>🇨🇳 A股收盘复盘 · 2026-11-27</b>
+📊 <b>核心指数</b>：上证指数 3634.35 (-0.59%) | 创业板 2426.08 (-3.32%)
+🧭 <b>宽度与情绪</b>：全市场 800 涨 / 4700 跌 — 普跌退潮
+💰 <b>量能与资金</b>：沪深成交 15,200 亿 (-8.2%) — 缩量
+<b>🔥 领涨/抗跌 Top 3 主线 & ❄️ 领跌 Top 3 主线</b>
+<b>1. 食品饮料 (+2.15%)</b>：贵州茅台 (+2.15%) — 防御抗跌
+<b>4. AI 算力 (-4.27%)</b>：中际旭创 (-4.27%) — 资金流出
+<b>🎯 交易台风控</b>
+· <b>信号灯与 Regime</b>：🔴 防守控仓 — 科技成长退潮
 """
-        s = na.extract_summary(close_doc, source="📈 A股与港股")
-        self.assertTrue(s.startswith("信号灯：A股 🔴 防守承压 / 港股 🔴 防守承压｜"))
-        self.assertIn("【A股】核心指数：上证指数", s)
-        self.assertIn("【港股】核心指数：恒生指数", s)
-        self.assertTrue(s.endswith("。"))
+        s = na.extract_summary(close_doc, source="🇨🇳 A股", report_type="收盘复盘")
+        self.assertTrue(s.startswith("① 信号灯：🔴 防守承压\n② 核心指数："))
+        self.assertIn("③ 量能与宽度：", s)
+        self.assertIn("全市场 800 涨 / 4700 跌", s)
+        self.assertIn("④ 板块轮动：领涨 食品饮料 (+2.15%) ｜ 领跌 AI 算力 (-4.27%)", s)
 
-        premarket_doc = """<b>🌅 🇨🇳 A股开盘前瞻 · 2026-11-13</b>
-🌍 <b>隔夜外围映射</b>：纳指 (-0.39%)
-📐 <b>前日收盘技术锚点</b>：上证 3663.71
-<b>⚡ 今日盘前核心看点</b>
-1. 海外科技映射：关注算力反馈
-<b>🎯 决策仪表盘</b>
-· <b>早盘信号灯</b>：🔴 承压防守 — 谨慎追高
+        premarket_doc = """<b>🌅 🇨🇳 A股开盘前瞻 · 2026-11-27</b>
+🌍 <b>海外市场映射</b>：富时 A50 (-0.25%) | 纳指 (-0.39%)
+📊 <b>前日 A 股收盘</b>：上证 3663.71 (-0.59%)
+<b>⚡ 开盘前瞻三大核心看点</b>
+· 海外科技映射承压，关注低波红利防守。
+<b>🎯 早盘交易台风控</b>
+· <b>信号灯与 Regime</b>：🔴 承压防守 — 谨慎追高
 """
-        sp = na.extract_summary(premarket_doc, source="📈 A股与港股")
-        self.assertTrue(sp.startswith("信号灯：A股 🔴 防守承压｜"))
-        self.assertIn("隔夜外围映射：纳指 (-0.39%)", sp)
+        sp = na.extract_summary(premarket_doc, source="🇨🇳 A股", report_type="开盘前瞻")
+        self.assertTrue(sp.startswith("① 早盘信号灯：🔴 防守承压\n② 海外映射："))
+        self.assertIn("纳指 (-0.39%)", sp)
 
-        # 午间复盘含「（13:00 开盘前瞻）」及收盘复盘正文提及「今早开盘前瞻」均不应误判为开盘前瞻
-        midday_doc = """<b>☀️ 🇨🇳 A股早盘总结 & 午后前瞻 · 2026-11-23</b>
-📊 <b>核心指数</b>：上证指数 3499.91 (-0.96%)
-🧭 <b>市场宽度</b>：4涨8跌 — 结构分化
-<b>🔥 早盘领涨 Top 3</b>
-1. 人形机器人 (+3.71%)
-<b>❄️ 早盘领跌 Top 3</b>
-1. 半导体 (-3.23%)
-<b>🔭 早盘核心叙事 & 午后看点（13:00 开盘前瞻）</b>
-1. 午后盯盘
-<b>🎯 午间决策仪表盘</b>
-· <b>信号灯状态</b>：🔴防守控仓 — 弱势震荡
----
-<b>☀️ 🇭🇰 港股早盘总结 & 午后前瞻 · 2026-11-23</b>
-📊 <b>核心指数</b>：恒生指数 22261.65 (-0.67%)
-<b>🎯 午间决策仪表盘</b>
-· <b>信号灯状态</b>：🔴防守控仓 — 承压
-"""
-        sm = na.extract_summary(midday_doc, source="📈 A股与港股")
-        self.assertIn("【A股】核心指数：上证指数 3499.91 (-0.96%)", sm)
-        self.assertIn("领涨：人形机器人 (+3.71%)", sm)
-        self.assertIn("【港股】核心指数：恒生指数 22261.65 (-0.67%)", sm)
-
-        close_mentioning_pre = close_doc + "\n· <b>💡 分析师观点</b>：今早开盘前瞻预警已兑现。\n"
-        sc = na.extract_summary(close_mentioning_pre, source="📈 A股与港股")
-        self.assertIn("【A股】核心指数：上证指数", sc)
-        self.assertIn("【港股】核心指数：恒生指数", sc)
+        close_mentioning_pre = close_doc + "\n· <b>👀 复盘</b>：今早开盘前瞻预警已兑现。\n"
+        sc = na.extract_summary(close_mentioning_pre, source="🇨🇳 A股", report_type="收盘复盘")
+        self.assertTrue(sc.startswith("① 信号灯：🔴 防守承压\n② 核心指数："))
 
     def test_ai_daily_and_github_and_builder_summary(self):
         ai_doc = """<b>📋 AI 产业日报 · 2026-11-14</b>
@@ -503,18 +414,18 @@ class TestExtractSummaryBySource(unittest.TestCase):
 
 正文。
 """
-        b_sum = na.extract_summary(builder_doc, source="🛠️ AI Builder")
+        b_sum = na.extract_summary(builder_doc, source="🔥 X 热点 & AI Builder")
         self.assertIn("② 硅谷 CEO 联署", b_sum)
         self.assertIn("今天主要讨论 Agent 基建", b_sum)
         self.assertNotIn("这批推文来自", b_sum)
 
-        builder_fullwidth_utc = """<b>🛠 AI Builder 日报 · 2026-11-13</b>
+        builder_fullwidth_utc = """<b>🔥 X 热点 & AI Builder · 2026-11-13</b>
 
 这批推文来自 2026-11-12 至 11-13（UTC），今天多位一线 Builder 集中探讨了 UI 重构。
 
 <b>1. Vercel 探讨 UI 抽象</b>
 """
-        b_fw = na.extract_summary(builder_fullwidth_utc, source="🛠️ AI Builder")
+        b_fw = na.extract_summary(builder_fullwidth_utc, source="🔥 X 热点 & AI Builder")
         self.assertTrue(b_fw.startswith("① 今天多位一线 Builder 集中探讨了 UI 重构"))
         self.assertNotIn("（UTC）", b_fw)
 
@@ -634,7 +545,7 @@ class TestExtractSummaryBySource(unittest.TestCase):
 · <b>早盘信号灯</b>：🟡 平开分化 — 海外科技偏弱但国内量能支撑
 · <b>👀 早盘重点关注</b>：AI 应用与国产半导体设备
 """
-        blocks = na.convert_to_blocks(cn_pre, source="🇨🇳 A股")
+        blocks = na.convert_to_blocks(cn_pre, source="🇨🇳 A股", cn_embed_url="")
         self.assertEqual(blocks[0]["type"], "heading_1")
         tables = [b for b in blocks if b["type"] == "table"]
         self.assertEqual(len(tables), 1)
