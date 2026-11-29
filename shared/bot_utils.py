@@ -703,7 +703,7 @@ def html_to_lark_md(text: str) -> list:
             "- **它是干嘛的", "- **个人 Build", "- **个人 build",
             "- **这帖在聊啥", "- **评论区交锋", "- **评论区热议", "- **评论区在吵啥", "- **评论区亮点", "- **工程落地启发", "- **核心要点",
             "- **板块内领涨", "- **板块内涨幅", "- **板块内领跌", "- **板块内跌幅",
-            "- **领涨原因", "- **领跌原因", "- **领涨 Top", "- **领跌 Top", "- **驱动催化",
+            "- **领涨原因", "- **领跌原因", "- **领涨 Top", "- **领跌 Top", "- **驱动催化", "- **催化分层",
             "- **信号灯状态", "- **信号灯与 Regime", "- **早盘信号灯", "- **午间信号灯",
             "- **⚖️", "- **📏", "- **👀", "- **🚨", "- **💡 分析师", "- **💡 策略师",
         )
@@ -1354,7 +1354,7 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
     )
 
     # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并保留本地日期归档
-    resolved_source = source_name or ("🐦 X 热点播报" if link_label == "原帖" else "🛠️ AI Builder")
+    resolved_source = source_name or ("🐦 X 热点播报" if link_label == "原帖" else "🔥 X 热点 & AI Builder")
     notion_meta = archive_and_sync_notion(
         report,
         resolved_source,

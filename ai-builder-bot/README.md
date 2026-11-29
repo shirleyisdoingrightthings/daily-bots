@@ -19,7 +19,7 @@ flowchart TD
     F -- "Yes" --> G["Write logs/last_context.txt<br/>Emit === FETCH_OK ==="]
     G --> H["AI Agent Drafts 5-7 HN-Style Threads<br/>Title links main tweet + Top Replies + ⚡ Radar<br/>-&gt; logs/report_draft.txt"]
     H --> I["python3 run.py ai-builder send<br/>bot_utils.send_x_linked_report"]
-    I --> J["Validate x.com status link gate<br/>-&gt; Feishu Card 2.0 + Notion (🛠️ AI Builder)<br/>-&gt; Update sent_urls &amp; daily_topic_ledger"]
+    I --> J["Validate x.com status link gate<br/>-&gt; Feishu Card 2.0 + Notion (🔥 X 热点 &amp; AI Builder)<br/>-&gt; Update sent_urls &amp; daily_topic_ledger"]
 ```
 
 ---

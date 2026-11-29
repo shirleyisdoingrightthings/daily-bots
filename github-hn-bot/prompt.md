@@ -53,7 +53,7 @@
 · <a href="[仓库URL]"><b>[owner/repo]</b></a>（[语言] · 今日 +[周期增量Star]）—— [10–25 字极简大白话说明]<b>（见 MM月DD日 推送）</b>
 （若无熟面孔则省略本小节）
 
-<b>🔥 二、Hacker News 热榜 Top 8（Best 高赞 & Top 实时热议）</b>
+<b>📰 二、Hacker News 热榜 Top 8（Best 高赞 & Top 实时热议）</b>
 <b>1.</b> <a href="[原文链接URL]"><b>[中文大白话标题]</b></a>
 Original: [英文原标题]（[榜单来源] · 🔥 [points] pts · 💬 <a href="[HN讨论串URL]">[num_comments] 条评论</a>）
 · <b>这帖在聊啥</b>：[1–2 句大白话讲明白作者做了什么、发现了什么坑或引发了什么争议。]

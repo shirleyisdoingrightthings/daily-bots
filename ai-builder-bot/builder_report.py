@@ -850,8 +850,8 @@ def gather() -> tuple[str, dict]:
             "未配置 X_LIST_ID：请在环境变量、.env 或 LaunchAgent plist 中填入 X_LIST_ID"
         )
 
-    # 显式排除 GitHub & HN（防止手动乱序跑时反向污染第 3 棒）
-    ledger = load_daily_ledger(exclude_bots=("🛠️ AI Builder", "🐙 GitHub & HN"))
+    # 显式排除本栏目与 GitHub & HN（防止手动乱序跑时反向污染第 3 棒）
+    ledger = load_daily_ledger(exclude_bots=("🔥 X 热点 & AI Builder", "🛠️ AI Builder", "🐙 GitHub & HN"))
     sent_before = load_sent_urls(SENT_URLS) | ledger["urls"]
     rows, stats = _fetch_x_list(
         list_id,
@@ -862,10 +862,10 @@ def gather() -> tuple[str, dict]:
     fetched_at = stats["fetched_at"]
     context = _format_context(rows, stats)
     prefix_blocks = []
-    ledger_block = format_ledger_context(exclude_bots=("🛠️ AI Builder", "🐙 GitHub & HN"))
+    ledger_block = format_ledger_context(exclude_bots=("🔥 X 热点 & AI Builder", "🛠️ AI Builder", "🐙 GitHub & HN"))
     if ledger_block:
         prefix_blocks.append(ledger_block)
-    recent_self = format_recent_self_headlines("🛠️ AI Builder", days=5)
+    recent_self = format_recent_self_headlines("🔥 X 热点 & AI Builder", days=5)
     if recent_self:
         prefix_blocks.append(recent_self)
     if prefix_blocks:
@@ -963,7 +963,7 @@ def run_send(draft_path: Path) -> int:
         sent_urls=SENT_URLS, webhook=FEISHU_WEBHOOK,
         write_log=write_log, save_pending=save_pending,
         link_label="原推",
-        source_name="🛠️ AI Builder",
+        source_name="🔥 X 热点 & AI Builder",
         expected_title_markers=("X 热点 & AI Builder", "AI Builder"),
         record_all_hrefs=True)
 
@@ -1002,7 +1002,7 @@ def run_archive_only(draft_path: Path) -> int:
     _proxy_ok()
     arch = archive_and_sync_notion(
         report,
-        "🛠️ AI Builder",
+        "🔥 X 热点 & AI Builder",
         date_str=doc_date,
         archive_dir=LOG_FILE.parent / "archive",
         archive_filename=f"{doc_date}.txt",
@@ -1025,7 +1025,7 @@ def run_archive_only(draft_path: Path) -> int:
         return 1
 
     record_sent_urls(SENT_URLS, hrefs)
-    record_daily_ledger("🛠️ AI Builder", report, hrefs, date_str=doc_date)
+    record_daily_ledger("🔥 X 热点 & AI Builder", report, hrefs, date_str=doc_date)
     prefix = f"{meta_summary} | " if meta_summary else ""
     status_line = f"{prefix}Notion 单独归档成功 | Notion ✓ {notion_detail}".strip()
     # 使用 [ARCHIVE] 而非 [OK]，防止凌晨手动补归档误锁次日 09:00 正常 fetch 的 already_ran_today 判定

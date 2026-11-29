@@ -164,7 +164,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `标题` | **Title** | `2026-11-28 AI 产业日报` |
 | `日期` | **Date** | `2026-11-28` |
 | `周次` | **Select** | `2026-W48` (auto-created by Notion) |
-| `信源` | **Select** | `🤖 AI 产业日报` / `🛠️ AI Builder` / `🐙 GitHub & HN` / `🗽 美股与加密` / `🇨🇳 A股` |
+| `信源` | **Select** | `🤖 AI 产业日报` / `🔥 X 热点 & AI Builder` / `🐙 GitHub & HN` / `🗽 美股与加密` / `🇨🇳 A股` |
 | `类型` | **Select** | `日报` / `周盘点` / `开盘前瞻` / `收盘复盘` |
 | `30秒速览` | **Text** (`rich_text`) | Auto-extracted circled-number executive summary |
 

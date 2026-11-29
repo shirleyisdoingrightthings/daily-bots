@@ -1053,5 +1053,112 @@ class TestTableFitWidth(unittest.TestCase):
         self.assertIn('<col width="196">\n<col width="512">', cu[0]["new_str"])
 
 
+class TestNotionStructurePolish(unittest.TestCase):
+    def test_x_builder_unified_source_strips_benqi_utc_and_grays_author(self):
+        self.assertEqual(
+            na.build_clean_title("🔥 X 热点 & AI Builder", "2026-11-29"),
+            "2026-11-29 X 热点 & AI Builder",
+        )
+        draft = (
+            "<b>🔥 X 热点 & AI Builder · 2026-11-29</b>\n\n"
+            "本期推文覆盖 2026-11-28 07:41 ~ 2026-11-29 04:13 UTC（北京时间 11 月 28 日 15:41 ~ 11 月 29 日 12:13），"
+            "三条主线交锋激烈。\n\n"
+            '<b>1.</b> <a href="https://x.com/a/status/1"><b>实测反转争议</b></a>\n'
+            "👤 Replit CEO（@amasad）｜🔥 5584 赞 · 💬 252 评\n"
+            "· <b>这帖在聊啥</b>：测试内容。\n"
+        )
+        sm = na.extract_summary(draft, source="🔥 X 热点 & AI Builder")
+        self.assertTrue(sm.startswith("① 三条主线交锋激烈。"))
+        self.assertNotIn("UTC", sm)
+        blocks = na.convert_to_blocks(draft, source="🔥 X 热点 & AI Builder")
+        self.assertEqual(blocks[0]["type"], "heading_2")
+        self.assertEqual(blocks[1]["type"], "paragraph")
+        self.assertEqual(blocks[1]["paragraph"]["rich_text"][0]["annotations"].get("color"), "gray")
+
+    def test_github_merges_adjacent_scene_and_advice_into_single_gray_line(self):
+        draft = (
+            "<b>🐙 GitHub Trending & Hacker News 早报 · 2026-11-29</b>\n\n"
+            "<b>🚀 一、GitHub 今日新星榜（Daily 新面孔）</b>\n"
+            '<b>1.</b> <a href="https://github.com/foo/bar"><b>foo/bar</b></a>（Python · ★ 1,000）\n'
+            "🏷️ <b>场景定位</b>：#个人Agent\n"
+            "🛠️ <b>适用建议</b>：直接可用\n"
+            "· <b>它是干嘛的</b>：自动化助手。\n"
+        )
+        blocks = na.convert_to_blocks(draft, source="🐙 GitHub & HN")
+        self.assertEqual(blocks[1]["type"], "heading_3")
+        self.assertEqual(blocks[2]["type"], "paragraph")
+        merged = _block_plain(blocks[2])
+        self.assertIn("🏷️ 场景定位", merged)
+        self.assertIn("🛠️ 适用建议", merged)
+        self.assertEqual(blocks[2]["paragraph"]["rich_text"][0]["annotations"].get("color"), "gray")
+        self.assertEqual(blocks[3]["type"], "bulleted_list_item")
+
+    def test_financial_sectors_keep_literal_numbers_and_nested_sub_bullets(self):
+        draft = (
+            "<b>🇨🇳 A股收盘复盘 · 2026-11-27</b>\n\n"
+            "📊 <b>核心指数</b>：上证指数 3,606.49 (+3.73%) | 深证成指 10,814.02 (+7.24%) | "
+            "创业板指 2,443.96 (+11.61%) | 科创 50 1,346.25 (+15.07%) | 沪深 300 +4.17% | 中证 1000 +8.15%\n"
+            "🧭 <b>宽度与情绪</b>：全市场 5,456 涨 / 182 跌 | 自然涨停 417 家 · 跌停 0 家 — 极致普涨\n"
+            "💰 <b>量能与资金</b>：沪深成交 19,997.9 亿 (+51.8% · 含北交所 20,175.7 亿) | 宽基 ETF 176.8 亿 — 放量\n\n"
+            "<b>🎯 交易台风控与 T+1 执行框架</b>\n"
+            "· <b>信号灯与 Regime</b>：🟡 震荡分化 — 修复\n"
+            "· <b>📏 量化触发器</b>：\n"
+            "  · 上证：防守 3,544 点\n"
+            "  · 创业板：防守 2,323 点\n\n"
+            "<b>🔥 领涨/抗跌 Top 3 主线 & ❄️ 领跌 Top 3 主线</b>\n"
+            "<b>1. 海外 AI 算力与光模块 (+15.66% · 6 只样本龙头成交 1,022.7 亿)</b>\n"
+            "· <b>领涨 Top 3</b>：新易盛、中际旭创\n"
+            "<b>2. 国产算力与半导体芯片 (+15.35% · 6 只样本龙头成交 619.9 亿)</b>\n"
+            "· <b>领涨 Top 3</b>：中微公司、寒武纪\n"
+            "<b>3. 人形机器人与智驾硬件 (+9.65% · 样本成交 110.1 亿)</b>：绿的谐波 (+15.14%) — 共振大涨。\n"
+            "<b>4. 煤炭电力与高股息红利 (-2.45% · 样本成交 129.0 亿)</b>：中国神华 (-4.04%) — 资金抽血。\n"
+        )
+        blocks = na.convert_to_blocks(draft, source="🇨🇳 A股")
+        tbl = [b for b in blocks if b["type"] == "table"][0]
+        idx_cell = "".join(rt["text"]["content"] for rt in tbl["table"]["children"][1]["table_row"]["cells"][1])
+        self.assertIn("① 宽基指数：", idx_cell)
+        self.assertIn("\n② 风格指数：", idx_cell)
+
+        trig = [b for b in blocks if b["type"] == "bulleted_list_item" and "量化触发器" in _block_plain(b)][0]
+        self.assertEqual(len(trig["bulleted_list_item"].get("children", [])), 2)
+
+        h3s = [_block_plain(b) for b in blocks if b["type"] == "heading_3"]
+        self.assertEqual(len(h3s), 2)
+        self.assertTrue(h3s[0].startswith("1. 海外 AI 算力"))
+        self.assertTrue(h3s[1].startswith("2. 国产算力"))
+        p34 = [_block_plain(b) for b in blocks if b["type"] == "paragraph" and _block_plain(b).startswith(("3. ", "4. "))]
+        self.assertEqual(len(p34), 2)
+        self.assertFalse(any(b["type"] == "numbered_list_item" and "人形机器人" in _block_plain(b) for b in blocks))
+
+        sm = na.extract_summary(draft, source="🇨🇳 A股", report_type="收盘复盘")
+        self.assertIn("③ 量能与宽度：沪深成交 19,997.9 亿", sm)
+        self.assertIn("全市场 5,456 涨 / 182 跌", sm)
+        self.assertNotIn("样本龙头成交", sm)
+
+    def test_us_all_green_watchlist_uses_lagging_and_strips_details_label(self):
+        draft = (
+            "<b>📊 美股收盘 & 加密行情 · 2026-11-27</b>\n\n"
+            "📈 <b>核心指数</b>：标普 500 7,297.49 (+1.60%) | 纳斯达克 24,129.50 (+2.31%) | 10 年期美债 4.936% (+8.8bp) | VIX 23.81 (-11.16%) | 伦敦金 3,651.08 (+2.38%)\n"
+            "🍰 <b>AI 自选股</b>：29 只 29 涨 0 跌 | ⚡ 能源 +1.71% · 🔌 芯片 +4.15% · 🚀 应用 +2.42% | 最强 ANT\n"
+            "· <b>信号灯与 Regime</b>：🟡 震荡分化 — 反抽\n\n"
+            "---\n\n"
+            "<b>📋 美股要闻 · 2026-11-27</b>\n\n"
+            "<b>⚡ 30秒速览</b>\n"
+            "- 要闻一\n- 要闻二\n- 要闻三\n- 要闻四\n\n"
+            '<a href="https://cnbc.com/1"><b>标题一</b></a>\n'
+            "⭐⭐⭐⭐⭐ #宏观\n"
+            "📄 The Details：\n"
+            "<b>首句加粗。</b>后续正文。\n"
+        )
+        sm = na.extract_summary(draft, source="🗽 美股与加密")
+        self.assertIn("芯片领涨 (+4.15%)、能源相对滞涨 (+1.71%)", sm)
+        self.assertNotIn("能源承压", sm)
+        self.assertIn("要闻三", sm)
+        self.assertNotIn("要闻四", sm)
+        blocks = na.convert_to_blocks(draft, source="🗽 美股与加密", us_embed_url="")
+        self.assertFalse(any("The Details" in _block_plain(b) for b in blocks))
+        self.assertTrue(any("首句加粗。后续正文。" in _block_plain(b) for b in blocks))
+
+
 if __name__ == "__main__":
     unittest.main()

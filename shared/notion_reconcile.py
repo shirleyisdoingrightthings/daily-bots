@@ -32,7 +32,7 @@ BOT_SPECS: dict[str, dict[str, str]] = {
     "a-share-bot": {"source": "🇨🇳 A股"},
     "cn-hk-stock-bot": {"source": "📈 A股与港股"},
     "AI Daily News Bot": {"source": "🤖 AI 产业日报"},
-    "ai-builder-bot": {"source": "🛠️ AI Builder"},
+    "ai-builder-bot": {"source": "🔥 X 热点 & AI Builder"},
 }
 
 

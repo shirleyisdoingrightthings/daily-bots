@@ -536,7 +536,8 @@ def _extract_us_market_brief(market_text: str) -> str:
                 parsed_layers.sort(key=lambda x: x[2], reverse=True)
                 top_l, bot_l = parsed_layers[0], parsed_layers[-1]
                 top_verb = "领涨" if top_l[2] > 0 else "抗跌"
-                ai_short = f"{top_l[0]}{top_verb} ({top_l[1]})、{bot_l[0]}承压 ({bot_l[1]})"
+                bot_verb = "承压" if bot_l[2] < 0 else "相对滞涨"
+                ai_short = f"{top_l[0]}{top_verb} ({top_l[1]})、{bot_l[0]}{bot_verb} ({bot_l[1]})"
             else:
                 ai_short = ai_wl_line[:80]
 
@@ -683,14 +684,17 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
             elif mode_sec == "combined_gl" and re.match(r"^(\d+)\.\s+", line):
                 num_i = int(re.match(r"^(\d+)\.", line).group(1))
                 sec_head = re.sub(r"^\d+\.\s+", "", line).split("：", 1)[0].split("—", 1)[0].strip()
+                sec_head = re.sub(r"\s*·\s*[^()（）]*成交[^()（）]*亿", "", sec_head).strip()
                 if num_i <= 3 and len(gainers) < 3:
                     gainers.append(sec_head)
                 elif num_i >= 4 and len(losers) < 3:
                     losers.append(sec_head)
             elif mode_sec == "gain" and re.match(r"^\d+\.\s+", line) and len(gainers) < 3:
-                gainers.append(re.sub(r"^\d+\.\s+", "", line).split("：", 1)[0].split("—", 1)[0].strip())
+                sh = re.sub(r"^\d+\.\s+", "", line).split("：", 1)[0].split("—", 1)[0].strip()
+                gainers.append(re.sub(r"\s*·\s*[^()（）]*成交[^()（）]*亿", "", sh).strip())
             elif mode_sec == "loss" and re.match(r"^\d+\.\s+", line) and len(losers) < 3:
-                losers.append(re.sub(r"^\d+\.\s+", "", line).split("：", 1)[0].split("—", 1)[0].strip())
+                sh = re.sub(r"^\d+\.\s+", "", line).split("：", 1)[0].split("—", 1)[0].strip()
+                losers.append(re.sub(r"\s*·\s*[^()（）]*成交[^()（）]*亿", "", sh).strip())
 
         def _budget_join(raw_pipe: str, budget: int = 165) -> str:
             items = [p.strip() for p in raw_pipe.split("|") if p.strip()]
@@ -721,9 +725,13 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
             if prev_or_idx_line:
                 segs.append("核心指数：" + _budget_join(prev_or_idx_line, 165))
             if vol_line or width_line:
-                wv_parts = [x for x in (vol_line.split("—", 1)[0].strip(), width_line.split("—", 1)[0].strip()) if x]
+                vol_first = vol_line.split("—", 1)[0].split("|", 1)[0].strip() if vol_line else ""
+                vol_first = re.sub(r"\s*·\s*含北交所[^()（）]*", "", vol_first).strip()
+                w_items = [p.strip() for p in width_line.split("—", 1)[0].split("|") if p.strip()] if width_line else []
+                width_compact = " · ".join(w_items[:2]) if w_items else ""
+                wv_parts = [x for x in (vol_first, width_compact) if x]
                 if wv_parts:
-                    segs.append("量能与宽度：" + _budget_join(" | ".join(wv_parts), 160))
+                    segs.append("量能与宽度：" + " ｜ ".join(wv_parts))
             if gainers or losers:
                 gl = []
                 if gainers:
@@ -777,9 +785,9 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
         if market_brief and market_brief.startswith("① ") and content_lines:
             existing_cnt = len(market_brief.splitlines())
             news_items = []
-            budget = max(400, 1750 - len(market_brief))
+            budget = min(380, max(240, 1750 - len(market_brief)))
             used = 0
-            for item in content_lines:
+            for item in content_lines[:3]:
                 c = item.strip().rstrip("。；;")
                 if not c:
                     continue
@@ -834,7 +842,7 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
                 overview = line
         if overview:
             overview = re.sub(
-                r"^这批(?:推文|动态|讨论)(?:集中)?(?:发布于|来自|涵盖)\s+[^\n，。]*?(?:\s*[（(][^）)]*[）)])?\s*(?:[，,]|(?<!\d)[：:](?!\d))\s*",
+                r"^(?:这批|本期)(?:推文|动态|讨论)(?:集中)?(?:发布于|来自|涵盖|覆盖)\s*[^\n，。]*?(?:\s*[（(][^）)]*[）)])?\s*(?:[，,]|(?<!\d)[：:](?!\d))\s*",
                 "",
                 overview,
             ).strip()
@@ -946,10 +954,10 @@ def build_clean_title(source: str, date_str: str, report_type: str = "日报") -
         return f"{date_str} A股&港股 {suffix}"
     if "AI 产业日报" in source:
         return f"{date_str} AI 产业日报"
-    if "X 热点" in source or "X & Reddit" in source:
-        return f"{date_str} X & Reddit 社区热议"
     if "AI Builder" in source:
         return f"{date_str} X 热点 & AI Builder"
+    if "X 热点" in source or "X & Reddit" in source:
+        return f"{date_str} X & Reddit 社区热议"
     return f"{date_str} {source} {report_type}".strip()
 
 
@@ -1115,7 +1123,7 @@ def _chunk_blocks_by_count(blocks: list[dict], max_blocks: int = 80) -> list[lis
 
 _METRIC_PREFIXES = ("📈", "📊", "🧭", "📐", "💰", "💸", "🌍", "🌡", "🪙", "🇺🇸", "📅", "🍰")
 _WATCHLIST_LAYER_PREFIXES = ("⚡", "🔌", "🏗", "🧠", "🚀")
-_META_PREFIXES = ("Original:", "Original：", "🏷️", "🛠️", "原帖：", "原帖:", "原推：", "原推:", "素材：")
+_META_PREFIXES = ("Original:", "Original：", "🏷️", "🛠️", "👤", "原帖：", "原帖:", "原推：", "原推:", "素材：")
 
 
 def _format_us_metric_cell(label: str, val: str) -> str:
@@ -1283,10 +1291,19 @@ def _format_a_share_metric_cell(label: str, val: str) -> str:
                 else:
                     idx_p.append(p)
             lines = []
-            if idx_p:
+            if idx_p and extra_p:
                 lines.append("指数：" + " | ".join(idx_p))
-            if extra_p:
                 lines.append("量能与宽度：" + " | ".join(extra_p))
+            elif len(idx_p) >= 5:
+                broad, style = [], []
+                for p in idx_p:
+                    if any(k in p for k in ("沪深", "中证", "国证", "红利", "微盘")):
+                        style.append(p)
+                    else:
+                        broad.append(p)
+                if broad and style:
+                    lines.append("宽基指数：" + " | ".join(broad))
+                    lines.append("风格指数：" + " | ".join(style))
             if len(lines) >= 2:
                 return _num_lines(lines)
 
@@ -1624,6 +1641,18 @@ def convert_to_blocks(
                 blocks.append(_h_block(3, line_no_hash))
                 i += 1
                 continue
+            # 将相邻的 `🏷️ 场景定位` 与 `🛠️ 适用建议` 合并为单行灰色元数据，消除段落间距碎片感
+            if plain_clean.startswith("🏷️"):
+                k = i + 1
+                while k < len(lines) and not lines[k].strip():
+                    k += 1
+                if k < len(lines):
+                    nxt_raw = lines[k].strip()
+                    nxt_clean = _strip_tags_plain(nxt_raw).strip()
+                    if nxt_clean.startswith("🛠️"):
+                        blocks.append(_p_block(f"{line}  ｜  {nxt_raw}", color="gray"))
+                        i = k + 1
+                        continue
 
         # AI 产业日报 & 美股要闻：新闻标题（heading_2）→ 灰色星级与 tag → 合并行内 `📄 The Details：`
         if is_ai_daily or (is_us and in_us_news):
@@ -1651,29 +1680,21 @@ def convert_to_blocks(
 
             if re.match(r"^(?:<b>|\*\*)?📄\s*The\s*Details[:：]?(?:</b>|\*\*)?$", plain_clean, re.I):
                 in_details = True
-                k = i + 1
-                while k < len(lines) and not lines[k].strip():
-                    k += 1
-                if k < len(lines):
-                    nxt_raw = lines[k].strip()
-                    nxt_p_no_b = html.unescape(re.sub(r"</?(?:b|strong)>", "", nxt_raw, flags=re.I)).strip()
-                    nxt_clean = re.sub(r"^#{1,3}\s*", "", nxt_p_no_b).strip()
-                    if (
-                        not nxt_raw.startswith(("#", "---", "━━━", "-", "•", "·", "●", "▪"))
-                        and not _is_star_line(nxt_raw)
-                        and not _is_news_headline_line(nxt_raw)
-                        and not _is_metadata_line(nxt_clean)
-                        and not nxt_clean.startswith(("📄", "⚡", "📋", "📊", "🎯"))
-                    ):
-                        blocks.append(_p_block(f"<b>📄 The Details：</b>{nxt_raw}"))
-                        i = k + 1
-                        continue
-                blocks.append(_p_block("<b>📄 The Details：</b>"))
                 i += 1
                 continue
 
             if plain_clean.startswith("📄"):
                 in_details = True
+                stripped_det = re.sub(
+                    r"^(?:<(?:b|strong)>)?\s*📄\s*The\s*Details[:：]\s*(?:</(?:b|strong)>)?",
+                    lambda m: "<b>" if re.match(r"^<(?:b|strong)>", m.group(0), re.I) and not re.search(r"</(?:b|strong)>$", m.group(0), re.I) else "",
+                    line,
+                    flags=re.I,
+                ).strip()
+                if stripped_det:
+                    blocks.append(_p_block(stripped_det))
+                i += 1
+                continue
 
         # Markdown 标题处理（含从 Notion 导出的 #/##/###）
         if line.startswith("### "):
@@ -1726,25 +1747,35 @@ def convert_to_blocks(
             i += 1
             continue
 
-        # 领涨 / 领跌 Top 3 板块纯短标题提升为 heading_3（单行紧凑点评如含“—”或超长正文保持普通段落不污染目录）
+        # 领涨 / 领跌 Top 3 板块纯短标题统一提升为 heading_3；单行紧凑点评保留原始编号（避免 Notion numbered_list 重置为 1.2.3.4.）
         if (
             in_sector_section
             and (is_cn_hk or (is_us and not in_us_news))
             and re.match(r"^\d+\\?\.\s+\S", plain_clean)
-            and len(plain_clean) <= 45
-            and "—" not in plain_clean
-            and not re.search(r"[:：]\s*\S{8,}", plain_clean)
         ):
-            blocks.append(_h_block(3, re.sub(r"^#{1,3}\s*", "", line).strip()))
+            if (
+                len(plain_clean) <= 80
+                and "—" not in plain_clean
+                and not re.search(r"[:：]\s*\S{8,}", plain_clean)
+            ):
+                blocks.append(_h_block(3, re.sub(r"^#{1,3}\s*", "", line).strip()))
+            else:
+                blocks.append(_p_block(line))
             i += 1
             continue
 
-        # 列表条目（兼容 - / · / • / ● / ▪）
+        # 列表条目（兼容 - / · / • / ● / ▪；保留两空格/Tab 缩进的子列表层级，如量化触发器下的分指数行）
         bullet_m = re.match(r"^(?:-\s+|[·•●▪]\s*)", line)
         if bullet_m:
             item_txt = line[bullet_m.end():].strip()
             item_plain = _strip_tags_plain(item_txt)
-            blocks.append(_bullet_block(item_txt, color=("gray" if _is_metadata_line(item_plain) else None)))
+            blk = _bullet_block(item_txt, color=("gray" if _is_metadata_line(item_plain) else None))
+            is_indented_sub = bool(re.match(r"^(?:  +|\t+)(?:-\s+|[·•●▪]\s*)", raw))
+            if is_indented_sub and blocks and blocks[-1]["type"] == "bulleted_list_item":
+                parent_children = blocks[-1]["bulleted_list_item"].setdefault("children", [])
+                parent_children.append(blk)
+            else:
+                blocks.append(blk)
             i += 1
             continue
 
@@ -1878,8 +1909,9 @@ def archive_to_notion(
         "🇨🇳 A股": "🇨🇳",
         "📈 A股与港股": "📈",
         "🤖 AI 产业日报": "🤖",
+        "🔥 X 热点 & AI Builder": "🔥",
         "🐦 X 热点播报": "🐦",
-        "🛠️ AI Builder": "🛠️",
+        "🛠️ AI Builder": "🔥",
     }
     icon = icon_map.get(source, "📑")
     title = title_override or build_clean_title(source, date_str, report_type=report_type)
