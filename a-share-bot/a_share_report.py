@@ -1977,7 +1977,8 @@ def run_send(session_override: str | None = None) -> int:
     save_pending([clean_cn])
 
     print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
-    sent_cn = send_feishu(clean_cn, webhook)
+    secret_cn = os.getenv("FEISHU_SECRET_CN", "")
+    sent_cn = send_feishu(clean_cn, webhook, secret=secret_cn)
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
     CACHE_FILE.unlink(missing_ok=True)
 
@@ -1986,7 +1987,7 @@ def run_send(session_override: str | None = None) -> int:
     doc_date = datetime.now().strftime("%Y-%m-%d") if sess_mode == "premarket" else (snap.get("date") or datetime.now().strftime("%Y-%m-%d"))
 
     notion_meta = archive_and_sync_notion(
-        text_cn,
+        clean_cn,
         "🇨🇳 A股",
         date_str=doc_date,
         archive_dir=ARCHIVE_DIR,

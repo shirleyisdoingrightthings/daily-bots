@@ -252,5 +252,110 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
         self.assertTrue(summary_lines[2].startswith("③ 不用装新 App"))
 
 
+class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
+    def test_feishu_secret_isolation_and_explicit_secret(self):
+        captured = []
+
+        def fake_send_card(webhook, md_content, secret="", timeout=15):
+            captured.append((webhook, secret))
+
+        with patch.dict(
+            os.environ,
+            {
+                "FEISHU_WEBHOOK": "https://open.feishu.cn/open-apis/bot/v2/hook/group-a",
+                "FEISHU_SECRET": "secret-group-a",
+            },
+            clear=False,
+        ), patch.object(bu, "_feishu_send_card", side_effect=fake_send_card):
+            # Default webhook inherits FEISHU_SECRET
+            bu.send_feishu("<b>hello</b>")
+            # Different webhook (e.g. A-share Group B) must NOT inherit Group A's FEISHU_SECRET
+            bu.send_feishu("<b>hello</b>", webhook="https://open.feishu.cn/open-apis/bot/v2/hook/group-b")
+            # Explicit secret is honored for custom webhook
+            bu.send_feishu(
+                "<b>hello</b>",
+                webhook="https://open.feishu.cn/open-apis/bot/v2/hook/group-b",
+                secret="secret-group-b",
+            )
+
+        self.assertEqual(
+            captured,
+            [
+                ("https://open.feishu.cn/open-apis/bot/v2/hook/group-a", "secret-group-a"),
+                ("https://open.feishu.cn/open-apis/bot/v2/hook/group-b", ""),
+                ("https://open.feishu.cn/open-apis/bot/v2/hook/group-b", "secret-group-b"),
+            ],
+        )
+
+    def test_feishu_rate_limit_code_raises_retryable_exception(self):
+        resp_429 = MagicMock(ok=True, status_code=200, text='{"code": 11232}')
+        resp_429.json.return_value = {"code": 11232, "msg": "frequency limited"}
+
+        resp_ok = MagicMock(ok=True, status_code=200, text='{"code": 0}')
+        resp_ok.json.return_value = {"code": 0, "msg": "ok"}
+
+        with patch.object(bu._FEISHU_SESSION, "post", side_effect=[resp_429, resp_ok]) as mock_post, patch.object(
+            bu.time, "sleep"
+        ):
+            bu._feishu_send_card("https://open.feishu.cn/open-apis/bot/v2/hook/test", "hi")
+        self.assertEqual(mock_post.call_count, 2)
+
+        resp_bad = MagicMock(ok=True, status_code=200, text='{"code": 19021}')
+        resp_bad.json.return_value = {"code": 19021, "msg": "sign match fail"}
+        with patch.object(bu._FEISHU_SESSION, "post", return_value=resp_bad):
+            with self.assertRaises(ValueError):
+                bu._feishu_send_card("https://open.feishu.cn/open-apis/bot/v2/hook/test", "hi")
+
+    def test_html_to_lark_md_escapes_urls_and_preserves_nested_bold_links(self):
+        md_wiki = "\n".join(bu.html_to_lark_md('<a href="https://en.wikipedia.org/wiki/Foo_(bar)"><b>Foo [v2]</b></a>'))
+        self.assertIn("https://en.wikipedia.org/wiki/Foo_%28bar%29", md_wiki)
+        self.assertIn(r"[Foo \[v2\]]", md_wiki)
+
+        md_nested = "\n".join(bu.html_to_lark_md('<b>1. <a href="https://github.com/a/b">a/b</a> — fast tool</b>'))
+        self.assertEqual(md_nested.strip(), "**1.** **[a/b](https://github.com/a/b)** **— fast tool**")
+
+    def test_paginate_feishu_accounts_for_hmac_secret_overhead(self):
+        base = bu._payload_bytes("hello", secret="")
+        signed = bu._payload_bytes("hello", secret="my-secret")
+        self.assertGreater(signed, base + 50)
+        lines = ["A" * 400 for _ in range(3)]
+        pages_unsigned = bu.paginate_feishu(lines, max_bytes=base + 1100, secret="")
+        pages_signed = bu.paginate_feishu(lines, max_bytes=base + 1100, secret="my-secret")
+        self.assertGreaterEqual(len(pages_signed), len(pages_unsigned))
+
+    def test_resolve_proxy_prefers_configured_port_first_and_validates_status(self):
+        probed = []
+
+        def fake_probe(url, timeout=4):
+            probed.append(url)
+            return url == "http://127.0.0.1:9999"
+
+        with patch.object(bu, "_probe", side_effect=fake_probe):
+            res, switched = bu.resolve_proxy("http://127.0.0.1:9999")
+        self.assertEqual((res, switched), ("http://127.0.0.1:9999", False))
+        self.assertEqual(probed, ["http://127.0.0.1:9999"])
+
+        # Remote corporate proxy should NOT trigger localhost port scanning (only itself + direct fallback)
+        probed.clear()
+        with patch.object(bu, "_probe", side_effect=lambda u, t=4: (probed.append(u), False)[1]):
+            res_remote, switched_remote = bu.resolve_proxy("http://corp-proxy.internal:8080")
+        self.assertEqual((res_remote, switched_remote), (None, False))
+        self.assertEqual(probed, ["http://corp-proxy.internal:8080", None])
+
+        # _probe rejects HTTP 407 proxy auth errors
+        mock_sess = MagicMock()
+        mock_sess.__enter__.return_value.get.return_value = MagicMock(status_code=407)
+        with patch.object(bu.requests, "Session", return_value=mock_sess):
+            self.assertFalse(bu._probe("http://127.0.0.1:1082"))
+
+    def test_dashboards_have_zero_innerhtml_sinks(self):
+        import re
+        docs_dir = REPO_ROOT / "docs"
+        sink_re = re.compile(r"\.(?:innerHTML|outerHTML)\b|\bdocument\.write\s*\(")
+        for fname in ("dashboard-core.js", "tv-dashboard.html", "cn-dashboard.html"):
+            content = (docs_dir / fname).read_text(encoding="utf-8")
+            self.assertIsNone(sink_re.search(content), f"Unsafe DOM sink found in docs/{fname}")
+
+
 if __name__ == "__main__":
     unittest.main()

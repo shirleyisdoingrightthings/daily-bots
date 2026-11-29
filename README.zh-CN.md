@@ -81,7 +81,7 @@ flowchart LR
 
 - **跨 Bot 原子加锁去重**：共享账本 `daily_topic_ledger.json` 采用跨平台文件锁（POSIX `fcntl.flock` / Windows `msvcrt.locking`）+ `os.replace` 原子写入，统一归一化 `x.com`/`twitter.com`、HN `?id=` 等链接，彻底消除并发写坏或重复播报。
 - **发稿前硬闸门与脱敏**：发送前自动校验草稿修改时间、日期与栏目身份，防止误发昨天的旧草稿；日志和报错输出自动脱敏飞书 Webhook Token。
-- **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，支持 `FEISHU_SECRET` HMAC-SHA256 签名校验，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，网络中断后通过 `pending_messages.json` 断点续发不重推。
+- **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，支持 `FEISHU_SECRET` / `FEISHU_SECRET_CN` 按群独立 HMAC-SHA256 签名校验，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，支持飞书限流码（`11232`/`9499`）自动退避重试，并在推送失败时留存 `pending_messages.json` 载荷快照便于人工核查与补发。
 - **Notion 知识库幂等归档**：按「日期 + 信源 + 类型」原位更新（保留页面链接与历史评论），美股与 A 股顶部均支持嵌入折叠式实时交互行情看板与 2 列自适应宽度指标表，支持 `shared/notion_reconcile.py` 一键补录漏归档。
 - **股票异动防幻觉核查（可选）**：仅针对股票 Bot 里免费快讯未覆盖的领涨/领跌异动股，可按需开启 Exa 核查，严格区分 `confirmed` / `absent` / `cannot_verify`，绝不编造涨跌理由。
 
@@ -100,6 +100,8 @@ daily-bots/
 ├── .env.example                   # 环境变量配置模板
 ├── .github/workflows/ci.yml       # Ubuntu + Windows × Python 3.11 / 3.12 自动语法检查与离线单测 CI
 ├── docs/
+│   ├── dashboard.css              # 共享交互看板样式与紧凑 iframe 布局
+│   ├── dashboard-core.js          # 共享行情图核心引擎（Lightweight Charts、安全 DOM 与源站兜底）
 │   ├── tv-dashboard.html          # Notion 嵌入式美股 & 加密实时交互行情看板
 │   ├── cn-dashboard.html          # Notion 嵌入式 A 股红涨绿跌实时交互行情看板
 │   └── launchd-env.plist.example  # 可选 macOS LaunchAgent 配置模板
@@ -127,7 +129,7 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# 打开 .env，至少填入你的 FEISHU_WEBHOOK（如 A 股单独建群可另填 FEISHU_WEBHOOK_CN）
+# 打开 .env，填入 FEISHU_WEBHOOK（使用 A 股 Bot 时必须另填 FEISHU_WEBHOOK_CN，不会静默回退到 FEISHU_WEBHOOK）
 ```
 
 > - **多飞书群分流**：想把不同日报推到不同飞书群？在对应 Bot 文件夹里单独放一个 `.env`（如 `github-hn-bot/.env`），它会自动覆盖根目录的 `.env`。
@@ -151,7 +153,22 @@ python3 run.py ai-news send
 
 #### 不用 Antigravity 也能跑？（通用对接方式）
 - **使用 Antigravity 等 `SKILL.md` 定时调度器**：直接指向 [`shared/scheduled-tasks/`](./shared/scheduled-tasks/README.md) 里的三份规范即可全自动运行。
-- **使用 Claude Code / Codex / Gemini CLI / Cursor / crontab / GitHub Actions**：只需按三步串起命令——先跑 `python3 run.py <bot> fetch`，再把 `prompt.md` 和 `logs/last_context.txt` 喂给你的大模型 CLI 或 20 行 API 脚本生成 `logs/report_draft.txt`，最后执行 `python3 run.py <bot> send`。
+- **使用 Claude Code / Codex / Gemini CLI / Cursor / crontab / GitHub Actions**：只需按三步串起命令——先跑 `python3 run.py <bot> fetch`，再用 12 行脚本或你的大模型 CLI 生成 `logs/report_draft.txt`，最后执行 `python3 run.py <bot> send`：
+
+```python
+# 极简 Step 2 写稿适配器（兼容任意 OpenAI / Gemini / Claude SDK）
+from pathlib import Path
+from openai import OpenAI
+
+bot_dir = Path("AI Daily News Bot")
+prompt = (bot_dir / "prompt.md").read_text(encoding="utf-8")
+context = (bot_dir / "logs/last_context.txt").read_text(encoding="utf-8")
+resp = OpenAI().chat.completions.create(
+    model="gpt-4.1",
+    messages=[{"role": "system", "content": prompt}, {"role": "user", "content": context}],
+)
+(bot_dir / "logs/report_draft.txt").write_text(resp.choices[0].message.content, encoding="utf-8")
+```
 
 ---
 
@@ -174,14 +191,17 @@ python3 run.py ai-news send
 
 | 变量名 | 适用模块 | 用途说明 |
 | :--- | :--- | :--- |
-| `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | 全部模块 / A 股 | 飞书自定义机器人 Webhook 地址 |
-| `FEISHU_SECRET` | 可选（全部） | 飞书机器人加签密钥（填后自动计算 HMAC-SHA256 `timestamp` + `sign`） |
+| `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | 全部模块 / A 股 | 飞书自定义机器人 Webhook 地址（`FEISHU_WEBHOOK_CN` 为 A 股必填，不回退） |
+| `FEISHU_SECRET` / `FEISHU_SECRET_CN` | 可选（全部 / A 股） | 飞书机器人加签密钥（按对应群独立计算 HMAC-SHA256 `timestamp` + `sign`） |
 | `TWITTERAPI_IO_KEY` | X 热点 & AI Builder | [twitterapi.io](https://twitterapi.io/) 付费 API Key，用于免登拉取公开 X List |
 | `X_LIST_ID` | X 热点 & AI Builder | 你在 X 创建的公开 List ID 或完整链接 |
 | `NOTION_ARCHIVE_API_KEY` | 可选（全部） | Notion 内部集成 Token（开启每日自动归档） |
 | `NOTION_ARCHIVE_DATABASE_ID` | 可选（全部） | 目标 Notion 数据库 ID（按上方 6 字段建表） |
+| `US_STOCK_NOTION_EMBED_URL` | 可选（美股） | 托管的 `docs/tv-dashboard.html` 链接，自动嵌入美股 Notion 顶部折叠看板 |
+| `A_SHARE_NOTION_EMBED_URL` | 可选（A 股） | 托管的 `docs/cn-dashboard.html` 链接，自动嵌入 A 股 Notion 顶部折叠看板 |
 | `WATCHLIST_FILE` | 可选（美股） | 私有分层自选股 `watchlist.json` 路径 |
 | `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | 可选（股票 Bot） | 设 `ENABLE_EXA_ENRICH=1` 开启未覆盖异动股 Exa 事实核查 |
+| `EXA_AGENT_EFFORT` | 可选（Exa） | 固定核查档位：`minimal` / `low` / `medium`（默认）/ `high` |
 | `COINGECKO_API_KEY` / `CMC_API_KEY` | 可选（美股） | 提升加密行情与恐贪指数接口限额（不填也可走免费兜底） |
 | `HTTP_PROXY` / `HTTPS_PROXY` | 可选（全部） | 本地代理地址（网络直连不通时配置） |
 | `BOT_PLIST_PREFIX` | 可选（仅 macOS） | 对应 `~/Library/LaunchAgents/<prefix>.<bot-id>.plist` 凭据前缀 |

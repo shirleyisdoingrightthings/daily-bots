@@ -111,9 +111,10 @@ BOTS: dict[str, dict] = {
         "check_spx": True,
     },
     "a-share": {
-        "aliases": ("a-share-bot", "cn-hk-stock-bot", "cn"),
+        "aliases": ("a-share-bot", "cn"),
         "dir": "a-share-bot",
-        "bot_id": "cn-hk-stock-bot",  # 兼容既有 macOS LaunchAgent 凭据 plist 命名
+        "bot_id": "a-share-bot",
+        "plist_fallbacks": ("cn-hk-stock-bot",),  # 兼容既有本地凭据 plist 命名
         "display": "China A-Share Bot",
         "schedule": "Mon-Fri 09:05 Premarket (Stage 2/2) & 16:15 Close",
         "script": "a_share_report.py",
@@ -180,7 +181,14 @@ def load_plist_env(plist_path: Path) -> dict[str, str]:
         return {}
 
 
-def build_bot_env(bot_dir: Path, bot_id: str, *, base_env: dict[str, str] | None = None, repo_root: Path = REPO_ROOT) -> dict[str, str]:
+def build_bot_env(
+    bot_dir: Path,
+    bot_id: str,
+    *,
+    base_env: dict[str, str] | None = None,
+    repo_root: Path = REPO_ROOT,
+    plist_fallbacks: tuple[str, ...] = (),
+) -> dict[str, str]:
     """按固定优先级构造子进程环境变量（已有环境变量永远优先，不覆盖）：
     1. 当前进程已有环境变量（如 FORCE_RUN=1）
     2. Bot 局部 <bot_dir>/.env
@@ -197,13 +205,13 @@ def build_bot_env(bot_dir: Path, bot_id: str, *, base_env: dict[str, str] | None
     # 1. Bot 局部 .env
     _merge(parse_dotenv(bot_dir / ".env"))
 
-    # 2. 可选 macOS LaunchAgent plist
+    # 2. 可选 macOS LaunchAgent plist（优先主 bot_id，缺失时回退兼容旧命名）
     shared_env = parse_dotenv(repo_root / "shared" / ".env")
     root_env = parse_dotenv(repo_root / ".env")
-    plist_path: Path | None = None
+    plist_paths: list[Path] = []
     explicit_plist = env.get("BOT_PLIST", "").strip()
     if explicit_plist:
-        plist_path = Path(explicit_plist).expanduser()
+        plist_paths.append(Path(explicit_plist).expanduser())
     else:
         prefix = (
             env.get("BOT_PLIST_PREFIX")
@@ -212,9 +220,14 @@ def build_bot_env(bot_dir: Path, bot_id: str, *, base_env: dict[str, str] | None
             or ""
         ).strip()
         if prefix and bot_id:
-            plist_path = Path.home() / "Library" / "LaunchAgents" / f"{prefix}.{bot_id}.plist"
-    if plist_path is not None:
-        _merge(load_plist_env(plist_path))
+            la_dir = Path.home() / "Library" / "LaunchAgents"
+            for bid in (bot_id, *plist_fallbacks):
+                cand = la_dir / f"{prefix}.{bid}.plist"
+                if cand.is_file():
+                    plist_paths.append(cand)
+                    break
+    for pp in plist_paths:
+        _merge(load_plist_env(pp))
 
     # 3. 共享与根目录 .env 兜底
     _merge(shared_env)
@@ -244,7 +257,12 @@ def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *
         print(f"ERROR: 找不到脚本 {script_path}", file=sys.stderr)
         return 1
 
-    env = build_bot_env(bot_dir, spec["bot_id"], repo_root=repo_root)
+    env = build_bot_env(
+        bot_dir,
+        spec["bot_id"],
+        repo_root=repo_root,
+        plist_fallbacks=tuple(spec.get("plist_fallbacks") or ()),
+    )
     env.setdefault("PYTHONUTF8", "1")
     py_exe = env.get("BOT_PYTHON", "").strip() or sys.executable
     forwarded = _normalize_bot_extra_args(bot_key, mode, extra_args or [])
@@ -258,14 +276,14 @@ def _filter_today_lines(lines: list[str], today: str, session_filter: str = "") 
     if session_filter == "close":
         return [
             ln for ln in today_lines
-            if not re.search(r"(\(premarket\)|（premarket）|开盘前瞻|\(midday\)|（midday）|午间|早盘总结)", ln)
+            if not re.search(r"(\(premarket\)|（premarket）|开盘前瞻)", ln)
             and re.search(r"(\(close\)|（close）|收盘复盘| (1[6-9]|2[0-3]):)", ln)
         ]
     if session_filter == "premarket":
         return [
             ln for ln in today_lines
             if not re.search(r"(\(close\)|（close）|收盘复盘)", ln)
-            and re.search(r"(\(premarket\)|（premarket）|开盘前瞻|\(midday\)|（midday）|午间|早盘总结| (0[0-9]|1[0-5]):)", ln)
+            and re.search(r"(\(premarket\)|（premarket）|开盘前瞻| (0[0-9]|1[0-5]):)", ln)
         ]
     return today_lines
 
@@ -349,7 +367,7 @@ def run_health_check(
     missed_lookback: int | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> int:
-    """跨平台健康巡检 + Level 1 新鲜本地草稿瞬时故障重发兜底（完全替代 health_check_base.sh + auto_repair_base.sh）。"""
+    """跨平台健康巡检 + Level 1 新鲜本地草稿瞬时故障重发兜底。"""
     canon_key, spec = resolve_bot(bot_key)
     bot_dir = repo_root / spec["dir"]
     log_file = bot_dir / "logs" / "run.log"
@@ -524,7 +542,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "reconcile":
         script = SHARED_DIR / "notion_reconcile.py"
-        return subprocess.run([sys.executable, str(script), *args[1:]], cwd=str(REPO_ROOT)).returncode
+        env = build_bot_env(SHARED_DIR, "", repo_root=REPO_ROOT)
+        env.setdefault("PYTHONUTF8", "1")
+        return subprocess.run([sys.executable, str(script), *args[1:]], cwd=str(REPO_ROOT), env=env).returncode
 
     if cmd == "health":
         p = argparse.ArgumentParser(prog="run.py health")

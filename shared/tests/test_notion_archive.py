@@ -105,14 +105,14 @@ class TestRichText(unittest.TestCase):
 
 
 class TestHeadingHelpers(unittest.TestCase):
-    def test_format_cn_hk_heading(self):
+    def test_format_a_share_heading(self):
         self.assertEqual(
-            na._format_cn_hk_heading("🌅 🇨🇳 A股开盘前瞻 · 2026年11月13日"),
+            na._format_a_share_heading("🌅 🇨🇳 A股开盘前瞻 · 2026年11月13日"),
             "🌅 🇨🇳 A股开盘前瞻 · 2026-11-13",
         )
         self.assertEqual(
-            na._format_cn_hk_heading("🇭🇰 港股收盘复盘 · 2026年11月9日"),
-            "🇭🇰 港股收盘复盘 · 2026-11-09",
+            na._format_a_share_heading("🇨🇳 A股收盘复盘 · 2026年11月9日"),
+            "🇨🇳 A股收盘复盘 · 2026-11-09",
         )
 
     def test_is_star_line(self):
@@ -122,16 +122,10 @@ class TestHeadingHelpers(unittest.TestCase):
 
     def test_is_x_builder_topic_heading(self):
         self.assertTrue(
-            na._is_x_builder_topic_heading(
-                "<b>1. 硅谷多位 CEO 联署声援黄仁勋</b>",
-                "1. 硅谷多位 CEO 联署声援黄仁勋",
-            )
+            na._is_x_builder_topic_heading("<b>1. 硅谷多位 CEO 联署声援黄仁勋</b>")
         )
         self.assertFalse(
-            na._is_x_builder_topic_heading(
-                "1. 这只是普通列表说明文字。",
-                "1. 这只是普通列表说明文字。",
-            )
+            na._is_x_builder_topic_heading("1. 这只是普通列表说明文字。")
         )
 
     def test_standalone_headline_link_helper(self):
@@ -840,7 +834,7 @@ class TestArchiveToNotionHttp(unittest.TestCase):
     def test_curl_fallback_parses_headers_for_bodyless_get_and_delete(self):
         curl_steps = []
 
-        def fake_curl(cmd, input=None, text=None, capture_output=None):
+        def fake_curl(cmd, input=None, text=None, capture_output=None, timeout=None):
             method = cmd[cmd.index("-X") + 1]
             url = cmd[cmd.index("-X") + 2]
             hdr_file = Path(cmd[cmd.index("-D") + 1])
@@ -1069,6 +1063,56 @@ class TestNotionStructurePolish(unittest.TestCase):
         blocks = na.convert_to_blocks(draft, source="🗽 美股与加密", us_embed_url="")
         self.assertFalse(any("The Details" in _block_plain(b) for b in blocks))
         self.assertTrue(any("首句加粗。后续正文。" in _block_plain(b) for b in blocks))
+
+    def test_hardening_math_comparisons_strong_url_validation_and_no_1082_probe(self):
+        # 1. _strip_tags_plain preserves math comparisons like "< 3850 ... > 35%"
+        expr = "<b>触发器</b>：若沪指 < 3850 且仓位 > 35%，减仓"
+        self.assertEqual(na._strip_tags_plain(expr), "触发器：若沪指 < 3850 且仓位 > 35%，减仓")
+
+        # 2. <strong> renders bold in Notion rich_text
+        rt = na.rich_text("<strong>重点</strong>说明")
+        self.assertEqual(rt[0]["text"]["content"], "重点")
+        self.assertTrue(rt[0]["annotations"]["bold"])
+
+        # 3. _valid_http_url rejects whitespace & empty-host URLs
+        self.assertIsNone(na._valid_http_url("https://example.com/has space"))
+        self.assertIsNone(na._valid_http_url("https:///only-path"))
+        self.assertEqual(na._valid_http_url("https://example.com/ok"), "https://example.com/ok")
+        bad_link = na.rich_text('<a href="https://bad host/path">text</a>')
+        self.assertNotIn("link", bad_link[0]["text"])
+
+        # 4. 30秒速览 strips `·` and `*` bullets as well
+        ai_draft = "<b>⚡ 30秒速览</b>\n· 要点一\n* 要点二\n\n<a href=\"https://a.com\"><b>正文标题</b></a>\n⭐⭐⭐⭐⭐ #AI\n正文。"
+        blocks = na.convert_to_blocks(ai_draft, source="🤖 AI 产业日报")
+        plains = [_block_plain(b) for b in blocks]
+        self.assertFalse(any("要点一" in p or "要点二" in p for p in plains))
+        self.assertIn("正文标题", plains)
+
+        # 5. archive_to_notion curl fallback does NOT inject hardcoded 127.0.0.1:1082 when no proxy env var is set
+        curl_cmds = []
+
+        def fake_curl_no_proxy(cmd, input=None, text=None, capture_output=None, timeout=None):
+            curl_cmds.append(cmd)
+            hdr_file = Path(cmd[cmd.index("-D") + 1])
+            hdr_file.write_text("HTTP/2 200\r\n\r\n", encoding="utf-8")
+            url = cmd[cmd.index("-X") + 2]
+            if url.endswith("/query"):
+                return MagicMock(returncode=0, stdout='{"results": []}\n200', stderr="")
+            return MagicMock(returncode=0, stdout='{"id": "p1", "url": "https://notion.so/p1"}\n200', stderr="")
+
+        with patch.dict("os.environ", {}, clear=True), patch.object(
+            na, "get_notion_api_key", return_value="secret_test"
+        ), patch.object(
+            na, "get_notion_database_id", return_value="test-db-id"
+        ), patch("os.path.exists", return_value=True), patch(
+            "requests.Session.request", side_effect=na.requests.RequestException("LibreSSL EOF")
+        ), patch("subprocess.run", side_effect=fake_curl_no_proxy):
+            ok, url = na.archive_to_notion("正文", "🤖 AI 产业日报", date_str="2026-11-14")
+        self.assertTrue(ok)
+        self.assertGreaterEqual(len(curl_cmds), 1)
+        for cmd in curl_cmds:
+            self.assertNotIn("-x", cmd)
+            self.assertNotIn("1082", " ".join(cmd))
 
 
 if __name__ == "__main__":

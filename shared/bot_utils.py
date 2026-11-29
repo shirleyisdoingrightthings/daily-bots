@@ -490,7 +490,6 @@ def record_sent_urls(path, urls, keep_days: int = SENT_URLS_KEEP_DAYS) -> int:
 
 
 def _days_ago_str(days: int) -> str:
-    from datetime import timedelta
     return (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
 
@@ -616,6 +615,50 @@ def _md_bold_runs(fragment: str) -> str:
     return "".join(out)
 
 
+_LARK_SECTION_HEADERS = (
+    "🔥 今日领涨", "🔥 领涨", "🔥 持续霸榜", "🔁 持续霸榜",
+    "❄️ 今日领跌", "❄️ 领跌",
+    "⚡ 焦点异动", "⚡ 短讯雷达", "🔧 工程快讯",
+    "🔭 盘面核心叙事", "🔭 盘面核心定性", "🔭 盘前核心定性", "🔭 核心叙事",
+    "🎯 决策仪表盘", "🎯 交易台风控", "🎯 早盘交易台风控", "🎯 早盘决策仪表盘",
+    "🍰 AI 自选股明细",
+    "⚡ 30秒速览", "📋 30秒速览",
+    "🚀 一、", "🚀 二、", "🔥 一、", "🔥 二、", "📰 一、", "📰 二、", "▍",
+    "⚡ 开盘前瞻三大", "⚡ 盘外题材补充",
+)
+_LARK_HEADER_METRICS = (
+    "📊 核心指数", "📈 核心指数",
+    "📊 前日 A 股收盘", "📊 前日A股收盘",
+    "🧭 市场宽度", "🧭 宽度与信用", "🧭 宽度与情绪",
+    "📐 趋势与乖离", "📐 趋势与波动", "📐 量化技术锚点",
+    "💰 两市量能", "💰 量能与资金",
+    "🌍 海外市场映射", "🌍 外围与流动性", "🌍 隔夜外围",
+    "📐 前日收盘",
+    "🇺🇸 隔夜中概",
+    "🌡 宏观指标",
+    "🪙 加密",
+    "🧭 加密情绪",
+    "📅 Financial Events", "📅 盘前宏观与事件", "📅 近期宏观与日程", "📅 宏观与日程",
+    "🍰 AI 自选股",
+)
+_LARK_ITEM_INTERNAL_PREFIXES = (
+    "🏷️", "🛠️", "👤", "Original:", "⭐",
+    "它是干嘛的", "个人 Build", "个人 build",
+    "这帖在聊啥", "评论区交锋", "评论区热议", "评论区在吵啥", "评论区亮点", "工程落地启发", "核心要点",
+    "板块内领涨", "板块内涨幅", "板块内领跌", "板块内跌幅",
+    "领涨原因", "领跌原因", "领涨 Top", "领跌 Top", "驱动催化", "催化分层",
+    "信号灯状态", "信号灯与 Regime", "早盘信号灯",
+    "⚖️", "📏", "👀", "🚨", "💡 分析师", "💡 策略师",
+)
+_LARK_BREAK_PREFIXES = (
+    "原帖：", "原推：", "长文：", "**素材**：", "📄 The Details",
+)
+
+
+def _strip_md_stars(s: str) -> str:
+    return re.sub(r"\*{2,}", "", s).lstrip("# ").strip()
+
+
 def html_to_lark_md(text: str) -> list:
     """把 <b>/<a href> 方言的稿件转成飞书卡片 markdown 的行列表（一行一个元素）。
 
@@ -636,7 +679,13 @@ def html_to_lark_md(text: str) -> list:
             line,
             flags=re.I,
         )
-        line = re.sub(r"<b>(\d+\.)\s*(<a\s+[^>]+>)", r"<b>\1</b> \2", line)
+        # 预处理 3：修复 <b>1. <a href="...">repo</a> — note</b>，确保链接本身与后续说明均保留加粗
+        line = re.sub(
+            r"<b>(\d+\.)\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>",
+            r"<b>\1</b> \2<b>\3</b></a><b>",
+            line,
+            flags=re.I,
+        )
         buf, pos = [], 0
         for m in _A_RE.finditer(line):
             if m.start() > pos:
@@ -645,7 +694,9 @@ def html_to_lark_md(text: str) -> list:
             inner = m.group(2)
             label = _md_plain(inner).strip()
             if label and href.lower().startswith(("http://", "https://")):
-                link = f"[{label}]({href})"
+                safe_href = href.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+                safe_label = label.replace("[", "\\[").replace("]", "\\]")
+                link = f"[{safe_label}]({safe_href})"
                 # 加粗超链接只有 **[文字](url)** 这一种写法有效，见本节开头
                 buf.append(f"**{link}**" if _B_RE.search(inner) else link)
             elif label:
@@ -659,55 +710,11 @@ def html_to_lark_md(text: str) -> list:
         # 关键防护 2：如果行首为 '· '、'• ' 等 unicode 点状符号，转为 markdown 标准列表符 '- '，确保飞书渲染为独立无序列表项
         res_line = re.sub(r"^[·•●▪]\s*", "- ", res_line)
 
-        # 关键防护 3：全局飞书排版美学与防断流引擎（解决大板块间隔、条目归属性与条目内紧凑提行）
-        _SECTION_HEADERS = (
-            "🔥 今日领涨", "🔥 早盘领涨", "🔥 领涨", "🔥 持续霸榜", "🔁 持续霸榜",
-            "❄️ 今日领跌", "❄️ 早盘领跌", "❄️ 领跌",
-            "⚡ 焦点异动", "⚡ 高赞短讯雷达", "⚡ 短讯雷达", "🔧 工程快讯",
-            "🗣️ Reddit 实测与吐槽", "📎 主流媒体同期在报",
-            "🔭 盘面核心叙事", "🔭 盘面核心定性", "🔭 盘前核心定性", "🔭 早盘核心叙事", "🔭 核心叙事",
-            "🎯 决策仪表盘", "🎯 交易台风控", "🎯 早盘交易台风控", "🎯 早盘决策仪表盘", "🎯 港股早盘决策仪表盘", "🎯 午间决策仪表盘",
-            "🍰 AI 自选股明细",
-            "⚡ 30秒速览", "📋 30秒速览",
-            "🚀 一、", "🚀 二、", "🔥 一、", "🔥 二、", "📰 一、", "📰 二、", "▍",
-            "⚡ 早盘三大", "⚡ 开盘前瞻三大", "⚡ 今早港股", "⚡ 本周 5 件事", "⚡ 盘外题材补充",
-        )
-        _HEADER_METRICS = (
-            "📊 **核心指数", "📈 **核心指数", "📊 核心指数", "📈 核心指数",
-            "📊 **前日 A 股收盘", "📊 前日 A 股收盘", "📊 **前日A股收盘", "📊 前日A股收盘",
-            "🧭 **市场宽度", "🧭 市场宽度", "🧭 **宽度与信用", "🧭 宽度与信用", "🧭 **宽度与情绪", "🧭 宽度与情绪",
-            "📐 **趋势与乖离", "📐 趋势与乖离", "📐 **趋势与波动", "📐 趋势与波动",
-            "📐 **量化技术锚点", "📐 量化技术锚点",
-            "💰 **两市量能", "💰 两市量能", "💰 **量能与资金", "💰 量能与资金", "💰 **早盘半日量能", "💰 早盘半日量能",
-            "🌍 **海外市场映射", "🌍 海外市场映射",
-            "🌍 **外围与流动性", "🌍 外围与流动性", "🌍 **隔夜外围", "🌍 隔夜外围", "🌍 **隔夜映射兑现", "🌍 隔夜映射兑现",
-            "📐 **前日收盘", "📐 前日收盘", "📐 **前日港股", "📐 前日港股",
-            "🇺🇸 **隔夜中概", "🇺🇸 隔夜中概",
-            "🌡 **宏观指标", "🌡 宏观指标",
-            "🪙 **加密", "🪙 加密",
-            "🧭 **加密情绪", "🧭 加密情绪",
-            "📅 **Financial Events", "📅 Financial Events", "📅 **盘前宏观与事件", "📅 盘前宏观与事件",
-            "📅 **近期宏观与日程", "📅 近期宏观与日程", "📅 **宏观与日程", "📅 宏观与日程",
-            "🍰 **AI 自选股", "🍰 AI 自选股",
-        )
-        _ITEM_INTERNAL_PREFIXES = (
-            "🏷️", "🛠️", "👤", "Original:", "⭐",
-            "- **它是干嘛的", "- **个人 Build", "- **个人 build",
-            "- **这帖在聊啥", "- **评论区交锋", "- **评论区热议", "- **评论区在吵啥", "- **评论区亮点", "- **工程落地启发", "- **核心要点",
-            "- **板块内领涨", "- **板块内涨幅", "- **板块内领跌", "- **板块内跌幅",
-            "- **领涨原因", "- **领跌原因", "- **领涨 Top", "- **领跌 Top", "- **驱动催化", "- **催化分层",
-            "- **信号灯状态", "- **信号灯与 Regime", "- **早盘信号灯", "- **午间信号灯",
-            "- **⚖️", "- **📏", "- **👀", "- **🚨", "- **💡 分析师", "- **💡 策略师",
-        )
-        _BREAK_PREFIXES = (
-            "原帖：", "原推：", "长文：", "**素材**：", "**📎 主流媒体", "📈 本周数字", "📄 The Details"
-        )
-
-        clean_curr = res_line.lstrip("*# ").strip()
-        clean_bullet_curr = res_line.lstrip("-•·*# \t").strip()
-        curr_is_sec_header = any(clean_curr.startswith(h) for h in _SECTION_HEADERS)
-        curr_is_metric = any(clean_curr.startswith(m.lstrip("*# ")) for m in _HEADER_METRICS)
-        curr_is_internal = any(clean_bullet_curr.startswith(p.lstrip("-•·*# \t")) for p in _ITEM_INTERNAL_PREFIXES)
+        clean_curr = _strip_md_stars(res_line)
+        clean_bullet_curr = _strip_md_stars(res_line.lstrip("-•· \t"))
+        curr_is_sec_header = any(clean_curr.startswith(h) for h in _LARK_SECTION_HEADERS)
+        curr_is_metric = any(clean_curr.startswith(m) for m in _LARK_HEADER_METRICS)
+        curr_is_internal = any(clean_bullet_curr.startswith(p) for p in _LARK_ITEM_INTERNAL_PREFIXES)
 
         # 检查上一非空行是否为大标题或指标项
         prev_non_empty = ""
@@ -715,19 +722,17 @@ def html_to_lark_md(text: str) -> list:
             if prev.strip():
                 prev_non_empty = prev.strip()
                 break
-        clean_prev = prev_non_empty.lstrip("*# ").strip()
-        prev_is_sec_header = any(clean_prev.startswith(h) for h in _SECTION_HEADERS)
-        prev_is_metric = any(clean_prev.startswith(m.lstrip("*# ")) for m in _HEADER_METRICS)
+        clean_prev = _strip_md_stars(prev_non_empty)
+        prev_is_sec_header = any(clean_prev.startswith(h) for h in _LARK_SECTION_HEADERS)
+        prev_is_metric = any(clean_prev.startswith(m) for m in _LARK_HEADER_METRICS)
 
         # 处理空行输入
         if not res_line:
-            # 只有当上一行不是空行、且上一行不是大标题时，才保留空行占位（后续若遇内部字段会自动剥除）
             if lines and lines[-1].strip() and not prev_is_sec_header:
                 lines.append("")
             continue
 
-        # 规则 1：大板块标题（🔥领涨、❄️领跌、⚡焦点异动、🔭核心叙事、🎯决策仪表盘、⚡30秒速览、🚀一、GitHub、🔥二、HN 等）
-        # 上方必须有且仅有一个空行（彻底拉开大板块之间的距离）
+        # 规则 1：大板块标题上方必须有且仅有一个空行（拉开大板块之间的距离）
         if curr_is_sec_header:
             if lines and lines[-1].strip():
                 lines.append("")
@@ -741,21 +746,21 @@ def html_to_lark_md(text: str) -> list:
             lines.append(res_line)
             continue
 
-        # 规则 3：条目内部细项（场景定位、适用建议、Original、它是干嘛的、评论区交锋等），坚决不留空行，紧凑提行
+        # 规则 3：条目内部细项（场景定位、适用建议、Original、它是干嘛的、评论区交锋等），紧凑提行
         if curr_is_internal:
             if lines and not lines[-1].strip():
                 lines.pop()
             lines.append(res_line)
             continue
 
-        # 规则 4：顶部核心指标卡各行之间坚决不留空行，紧凑提行
+        # 规则 4：顶部核心指标卡各行之间紧凑提行
         if curr_is_metric and prev_is_metric:
             if lines and not lines[-1].strip():
                 lines.pop()
             lines.append(res_line)
             continue
 
-        # 规则 5：独立条目编号（如 **2.**, **3.** 等后续项目/帖子/板块），上方必须空一行隔开不同条目
+        # 规则 5：独立条目编号（如 **2.**, **3.** 等后续项目/帖子/板块），上方空一行隔开
         if re.match(r"^\*\*(?:[2-9]|\d{2,})\.", res_line):
             if lines and lines[-1].strip():
                 lines.append("")
@@ -763,7 +768,7 @@ def html_to_lark_md(text: str) -> list:
             continue
 
         # 规则 6：其余特殊前缀（原帖、原推等）
-        if any(res_line.startswith(p) for p in _BREAK_PREFIXES) and lines and lines[-1].strip():
+        if any(res_line.startswith(p) for p in _LARK_BREAK_PREFIXES) and lines and lines[-1].strip():
             lines.append("")
 
         lines.append(res_line)
@@ -797,9 +802,9 @@ def _card_payload(md: str, secret: str = "", timestamp: str | None = None) -> di
     return payload
 
 
-def _payload_bytes(md: str) -> int:
-    """整条请求体的实际字节数。"""
-    return len(json.dumps(_card_payload(md), ensure_ascii=False).encode("utf-8"))
+def _payload_bytes(md: str, secret: str = "") -> int:
+    """整条请求体的实际字节数（启用加签时计入 timestamp + sign 字节开销）。"""
+    return len(json.dumps(_card_payload(md, secret=secret), ensure_ascii=False).encode("utf-8"))
 
 
 def _line_cost(line: str) -> int:
@@ -826,7 +831,7 @@ def _greedy_pages(lines: list, budget: int) -> list:
     return pages
 
 
-def paginate_feishu(lines: list, max_bytes: int = 0) -> list:
+def paginate_feishu(lines: list, max_bytes: int = 0, secret: str = "") -> list:
     """把 markdown 行切成若干条消息，返回每条的 markdown 正文。
 
     超过一条时每条顶部加加粗的 (n/N) 页码。分页做二次均衡：直接贪心塞满会留下一个
@@ -854,7 +859,7 @@ def paginate_feishu(lines: list, max_bytes: int = 0) -> list:
         out = ["\n".join(pg) for pg in pages] if total == 1 else \
               [f"**（{i}/{total}）**\n\n" + "\n".join(pg) for i, pg in enumerate(pages, 1)]
 
-        if all(_payload_bytes(md) <= FEISHU_BODY_LIMIT for md in out):
+        if all(_payload_bytes(md, secret=secret) <= FEISHU_BODY_LIMIT for md in out):
             return out
         max_bytes = int(max_bytes * 0.9)          # 复核没过，收紧 10% 重来
 
@@ -896,27 +901,37 @@ def _feishu_send_card(webhook: str, md: str, secret: str = "") -> None:
     code = data.get("code", data.get("StatusCode", 0))
     if code not in (0, "0"):
         msg = redact_secrets(data.get("msg") or data.get("StatusMessage") or resp.text[:300])
+        # 飞书限流（11232 / 9499）以 HTTP 200 返回，必须抛 RequestException 触发退避重试
+        if str(code) in ("11232", "9499"):
+            raise requests.RequestException(f"飞书限流 code={code}：{msg}")
         raise ValueError(f"飞书返回错误 code={code}：{msg}")
 
 
-def send_feishu(text: str, webhook: str = "", secret: str = "") -> int:
+def send_feishu(text: str, webhook: str = "", secret: str | None = None) -> int:
     """把一份（已 sanitize_html 的）稿件推送到飞书自定义机器人，返回实际发出的条数。
 
-    webhook 缺省从环境变量 FEISHU_WEBHOOK 读取；secret 缺省从 FEISHU_SECRET 读取（启用加签校验时自动附带 timestamp/sign）。
-    没配 webhook 直接抛错、绝不静默吞掉——静默成功会让 health_check 也看不出问题。"""
-    # 空稿直接返回：各 bot 的 run_send 都已挡过一道，这里是兜底——
-    # 宁可不发，也不要推一条空白消息出去。
+    - webhook 缺省从环境变量 FEISHU_WEBHOOK 读取；
+    - secret 为 None 时，仅当目标为默认 FEISHU_WEBHOOK 才回退读取 FEISHU_SECRET，
+      防止传入独立群 webhook（如 FEISHU_WEBHOOK_CN）时误用主群密钥引发 code=19021 验签失败。
+    - 没配 webhook 直接抛错、绝不静默吞掉。"""
     if not (text or "").strip():
         return 0
 
-    hook = webhook or os.getenv(FEISHU_WEBHOOK_ENV, "")
+    default_hook = os.getenv(FEISHU_WEBHOOK_ENV, "")
+    hook = webhook or default_hook
     if not hook.startswith("http"):
         raise ValueError(
             f"未配置飞书 webhook（环境变量 {FEISHU_WEBHOOK_ENV}）——"
             "请在飞书群「设置 → 群机器人 → 添加机器人 → 自定义机器人」里取得地址")
 
-    sign_secret = (secret or os.getenv(FEISHU_SECRET_ENV, "")).strip()
-    pages = paginate_feishu(html_to_lark_md(text))
+    if secret is not None:
+        sign_secret = secret.strip()
+    elif not default_hook or hook == default_hook:
+        sign_secret = os.getenv(FEISHU_SECRET_ENV, "").strip()
+    else:
+        sign_secret = ""
+
+    pages = paginate_feishu(html_to_lark_md(text), secret=sign_secret)
     for i, md in enumerate(pages):
         if i:
             time.sleep(_FEISHU_PAGE_GAP_S)
@@ -973,16 +988,11 @@ _PROBE_URL = "https://www.gstatic.com/generate_204"
 
 def _probe(proxy_url: str | None, timeout: int = 5) -> bool:
     try:
-        if proxy_url:
-            requests.get(_PROBE_URL, proxies={"http": proxy_url, "https": proxy_url},
-                         timeout=timeout)
-        else:
-            # TUN 模式 / 海外直连兜底：显式关闭 trust_env 绕过环境变量中的旧代理端口
-            s = requests.Session()
+        with requests.Session() as s:
             s.trust_env = False
-            s.proxies = {}
-            s.get(_PROBE_URL, timeout=timeout)
-        return True
+            s.proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
+            resp = s.get(_PROBE_URL, timeout=timeout)
+            return resp.status_code in (200, 204)
     except Exception:
         return False
 
@@ -992,33 +1002,39 @@ def resolve_proxy(configured: str | None, candidates=PROXY_CANDIDATES,
     """返回 (可用代理 URL, 是否发生了端口切换)。
 
     - configured 为空 → (None, False)，调用方视为直连放行
-    - 按 candidates 优先级（1082 → 12450）依次探测，命中即返回 (该候选, 是否与原配置不同)
+    - 优先尝试用户配置的端口；若为本机地址且不通，再依次探测候选端口
     - 本地端口全不通但 TUN/直连可达 → ("", True)，调用方清空代理环境变量改走直连
     - 全都不通 → (None, False)，调用方按代理不可用处理"""
-    if not configured:
+    if not configured or not configured.strip():
         return None, False
 
-    # 从配置值里拆出 scheme 与 host，严格按 candidates 优先级（1082 → 12450）探测
-    m = re.match(r"^(https?://)([^:/]+)(?::(\d+))?", configured.strip())
-    scheme = m.group(1) if m else "http://"
-    host = m.group(2) if m else "127.0.0.1"
-    cur_port = m.group(3) if m else None
+    raw = configured.strip()
+    m = re.match(r"^(https?://)([^:/]+)(?::(\d+))?", raw)
+    if not m:
+        return (raw, False) if _probe(raw, timeout) else (("", True) if _probe(None, timeout) else (None, False))
 
-    ports_to_try = list(candidates)
-    if cur_port and cur_port not in ports_to_try:
+    scheme, host, cur_port = m.group(1), m.group(2), m.group(3)
+    is_local = host.lower() in ("127.0.0.1", "localhost", "::1")
+
+    ports_to_try: list[str] = []
+    if cur_port:
         ports_to_try.append(cur_port)
+    if is_local:
+        for p in candidates:
+            if p not in ports_to_try:
+                ports_to_try.append(p)
 
     for port in ports_to_try:
         alt = f"{scheme}{host}:{port}"
         if _probe(alt, timeout):
             switched = (port != cur_port)
             if switched:
-                print(f"[bot_utils] 已按优先级自动选用代理 {alt}（原配置 {configured}）", file=sys.stderr)
+                print(f"[bot_utils] 已自动切换至可用本地代理 {alt}（原配置 {configured}）", file=sys.stderr)
             return alt, switched
 
-    # 本地代理端口均不通时，尝试 TUN 模式 / 全局直连兜底
+    # 代理端口均不通时，尝试 TUN 模式 / 全局直连兜底
     if _probe(None, timeout):
-        print(f"[bot_utils] 本地代理端口（{', '.join(ports_to_try)}）均不通，但直连(TUN模式)可达，已自动切换为直连", file=sys.stderr)
+        print(f"[bot_utils] 代理端口（{', '.join(ports_to_try)}）均不通，但直连(TUN模式)可达，已自动切换为直连", file=sys.stderr)
         return "", True
 
     return None, False
@@ -1047,10 +1063,12 @@ def make_logger(log_file, jsonl_file):
         safe_msg = redact_secrets(message)
         ts   = datetime.now().strftime("%Y-%m-%d %H:%M")
         line = f"{ts}  [{status}]  {safe_msg}\n"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(line)
         print(line, end="")
         if metrics:
+            jsonl_file.parent.mkdir(parents=True, exist_ok=True)
             record = {"ts": ts, "status": status, "msg": safe_msg, **metrics}
             with open(jsonl_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -1211,6 +1229,7 @@ def validate_draft_freshness_and_identity(
     fetch_meta_path: Path | None = None,
     webhook: str = "",
     expected_title_markers: tuple[str, ...] = (),
+    expected_date: str | None = None,
     require_hrefs: bool = True,
 ) -> tuple[bool, str]:
     """发稿前硬闸门：校验 webhook 非空、草稿新鲜度（mtime >= fetch_meta 且日期匹配）、标题身份与基础链接。
@@ -1229,7 +1248,9 @@ def validate_draft_freshness_and_identity(
         meta_p = Path(fetch_meta_path)
         try:
             meta_obj = json.loads(meta_p.read_text(encoding="utf-8"))
-            meta_date = str(meta_obj.get("fetch_date") or meta_obj.get("date_str") or "").strip()
+            meta_date = str(
+                meta_obj.get("fetch_date") or meta_obj.get("date_str") or meta_obj.get("session") or ""
+            ).strip()
         except Exception:
             meta_obj = {}
         if not force:
@@ -1245,10 +1266,10 @@ def validate_draft_freshness_and_identity(
 
     if not force:
         doc_date = extract_report_date(report_text)
-        expected_date = meta_date or today_iso
-        if doc_date and expected_date and doc_date != expected_date:
-            return False, f"草稿标题日期（{doc_date}）与本次抓取日期（{expected_date}）不符，疑似旧稿，拒绝发送"
-        if not meta_date:
+        target_date = (expected_date or meta_date or today_iso).strip()
+        if doc_date and target_date and doc_date != target_date:
+            return False, f"草稿标题日期（{doc_date}）与本次抓取日期（{target_date}）不符，疑似旧稿，拒绝发送"
+        if not (expected_date or meta_date):
             try:
                 draft_day = datetime.fromtimestamp(Path(draft_path).stat().st_mtime).strftime("%Y-%m-%d")
                 if draft_day != today_iso:
@@ -1354,13 +1375,10 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
 
     # 把 x.com 原帖与可选的全部正文外链一并记入去重档案
     # （record_all_hrefs=True 供 ai-builder-bot 拦截同外链 ICYMI 二次转发）。
-    issue_urls = meta.get("metrics", {}).get("issue_urls", []) or []
-    urls_to_record = (list(hrefs) if record_all_hrefs else list(x_links)) + list(issue_urls)
+    urls_to_record = list(hrefs) if record_all_hrefs else list(x_links)
     total = record_sent_urls(sent_urls, urls_to_record)
     record_daily_ledger(resolved_source, report, hrefs, date_str=doc_date)
-    print(f"  ✓ 已归档 {len(x_links)} 条{link_label}链接"
-          f"{f' + {len(issue_urls)} 条期刊链接' if issue_urls else ''}用于跨天去重（档案共 {total} 条）",
-          file=sys.stderr)
+    print(f"  ✓ 已归档 {len(x_links)} 条{link_label}链接用于跨天去重（档案共 {total} 条）", file=sys.stderr)
     duration = round(time.time() - t0, 1)
     write_log("OK",
               f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功"
@@ -1692,14 +1710,7 @@ def _resolve_exa_proxy_candidates() -> list[str | None]:
             candidates.append(resolved)
         candidates.append(None)
     else:
-        # 未配置代理环境变量（如 cn_hk_report.py）时：优先探测本地候选代理（1082 → 12450），
-        # 命中即走代理为主、直连兜底；未命中再尝试直连。
-        resolved, _ = resolve_proxy("http://127.0.0.1:1082", timeout=4)
-        if resolved:
-            candidates.append(resolved)
-            candidates.append(None)
-        else:
-            candidates.append(None)
+        candidates.append(None)
 
     dedup: list[str | None] = []
     for c in candidates:
@@ -1740,9 +1751,10 @@ def _exa_request(
         proxy_cands: list[str | None] = [
             session.proxies.get("https") or session.proxies.get("http") or None
         ]
-        # 若调用方传入的是固定 Session，仍追加另一条链路作为 SSL/连接故障兜底
+        # 若调用方传入的是固定 Session，仅在配置了代理环境变量时追加备选链路兜底
+        env_proxy = (os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
         fallback = None if proxy_cands[0] else (
-            resolve_proxy("http://127.0.0.1:1082", timeout=3)[0] or None
+            (resolve_proxy(env_proxy, timeout=3)[0] or None) if env_proxy else None
         )
         if fallback != proxy_cands[0]:
             proxy_cands.append(fallback)

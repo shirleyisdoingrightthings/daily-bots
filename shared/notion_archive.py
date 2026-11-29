@@ -22,8 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
-import urllib.error
+from urllib.parse import urlparse
 import requests
 from datetime import datetime
 from pathlib import Path
@@ -82,12 +81,30 @@ INLINE_RE = re.compile(
     r"|(?P<html_link><a\s+[^>]*?href=[\"'](?P<href>[^\"']+)[\"'][^>]*>(?P<anchor>.*?)</a>)"
     r"|(?P<link>\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\))"
     r"|(?P<bold>\*\*.+?\*\*)"
-    r"|(?P<html_bold><b>.*?</b>)"
+    r"|(?P<html_bold><(?:b|strong)>.*?</(?:b|strong)>)"
     r"|(?P<html_italic><(?:i|em)>.*?</(?:i|em)>)",
     re.IGNORECASE,
 )
 
 _RESIDUAL_TAG_RE = re.compile(r"</?(?:b|strong|i|em|code|a)(?:\s+[^<>]*)?>", re.I)
+_KNOWN_HTML_TAG_RE = re.compile(
+    r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|br|span|div|p|table|tr|td|th|colgroup|col|blockquote|tg-spoiler)(?:\s+[^<>]*)?>",
+    re.I,
+)
+
+
+def _valid_http_url(url: str) -> str | None:
+    """校验严格合法的 http/https URL（禁止空白字符与空主机名，防止触发 Notion HTTP 400）。"""
+    u = (url or "").strip()
+    if not u or re.search(r"\s", u):
+        return None
+    try:
+        parsed = urlparse(u)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            return u
+    except Exception:
+        return None
+    return None
 
 
 def add_cjk_spacing(text: str) -> str:
@@ -200,8 +217,8 @@ def rich_text(
             match = re.match(r"\*\*\[([^\]\n]+)\]\(((?:\([^()\s]*\)|[^()\s])+)\)\*\*", raw)
             if match:
                 label, url = match.groups()
-                valid_url = url if url.lower().startswith(("http://", "https://")) else None
-                parts += _text_items(html.unescape(label), bold=True, italic=default_italic, link=valid_url)
+                valid_url = _valid_http_url(url)
+                parts += _text_items(html.unescape(label), bold=True, italic=default_italic, color=default_color, link=valid_url)
         elif kind == "bold":
             inner = raw[2:-2]
             if re.search(r"<a\s|<(?:i|em)\b|`[^`\n]+`|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
@@ -209,7 +226,8 @@ def rich_text(
             else:
                 parts += _text_items(_clean_text(inner), bold=True, italic=default_italic, color=default_color)
         elif kind == "html_bold":
-            inner = raw[3:-4]
+            inner_m = re.match(r"^<(?:b|strong)>(.*)</(?:b|strong)>$", raw, re.I | re.S)
+            inner = inner_m.group(1) if inner_m else raw
             if re.search(r"<a\s|<(?:i|em)\b|`[^`\n]+`|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
                 parts += rich_text(inner, default_bold=True, default_italic=default_italic, default_color=default_color)
             else:
@@ -217,7 +235,7 @@ def rich_text(
         elif kind == "html_italic":
             inner_m = re.match(r"^<(?:i|em)>(.*)</(?:i|em)>$", raw, re.I | re.S)
             inner = inner_m.group(1) if inner_m else raw
-            if re.search(r"<a\s|<b\b|\*\*|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
+            if re.search(r"<a\s|<(?:b|strong)\b|\*\*|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
                 parts += rich_text(inner, default_bold=default_bold, default_italic=True, default_color=default_color)
             else:
                 parts += _text_items(_clean_text(inner), bold=default_bold, italic=True, color=default_color)
@@ -225,16 +243,16 @@ def rich_text(
             match = re.match(r"\[([^\]\n]+)\]\(((?:\([^()\s]*\)|[^()\s])+)\)", raw)
             if match:
                 label, url = match.groups()
-                valid_url = url if url.lower().startswith(("http://", "https://")) else None
-                parts += _text_items(html.unescape(label), bold=default_bold, italic=default_italic, link=valid_url)
+                valid_url = _valid_http_url(url)
+                parts += _text_items(html.unescape(label), bold=default_bold, italic=default_italic, color=default_color, link=valid_url)
         elif kind == "html_link":
             href = html.unescape(m.group("href")).strip()
             anchor = m.group("anchor")
             is_bold = default_bold or bool(re.search(r"<\s*(?:b|strong)\b", anchor, re.I))
             is_italic = default_italic or bool(re.search(r"<\s*(?:i|em)\b", anchor, re.I))
-            clean_anchor = html.unescape(re.sub(r"<[^>]+>", "", anchor)).strip()
-            valid_href = href if href.lower().startswith(("http://", "https://")) else None
-            parts += _text_items(clean_anchor or href, bold=is_bold, italic=is_italic, link=valid_href)
+            clean_anchor = html.unescape(_KNOWN_HTML_TAG_RE.sub("", anchor)).strip()
+            valid_href = _valid_http_url(href)
+            parts += _text_items(clean_anchor or href, bold=is_bold, italic=is_italic, color=default_color, link=valid_href)
         pos = m.end()
     if pos < len(text):
         parts += _text_items(_clean_text(text[pos:]), bold=default_bold, italic=default_italic, color=default_color)
@@ -242,10 +260,10 @@ def rich_text(
 
 
 def _strip_tags_plain(s: str) -> str:
-    """将 HTML / Markdown 链接剥离为可读纯文本"""
+    """将受控 HTML / Markdown 链接剥离为可读纯文本（保留正文中的 `< 3850 ... > 35%` 数学比较符）"""
     s = re.sub(r"<a\s+[^>]*?href=[\"'][^\"']+[\"'][^>]*>(.*?)</a>", r"\1", s or "", flags=re.I | re.S)
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
-    s = re.sub(r"<[^>]+>", "", s)
+    s = _KNOWN_HTML_TAG_RE.sub("", s)
     s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
     s = re.sub(r"(\d+)\\\.", r"\1.", s)
     return html.unescape(s).strip()
@@ -559,7 +577,7 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
         plain_lines = [re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(l)).strip() for l in text.splitlines()]
         plain_lines = [l for l in plain_lines if l]
         sig_cn = extract_market_signal(text, source=source)
-        overseas_line, prev_or_idx_line, width_line, vol_line, ev_line, trend_line = "", "", "", "", "", ""
+        overseas_line, prev_or_idx_line, width_line, vol_line, ev_line = "", "", "", "", ""
         watch_bullets, core_points, gainers, losers = [], [], [], []
         mode_sec = ""
         for line in plain_lines:
@@ -570,8 +588,6 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
                 prev_or_idx_line = re.split(r"[:：]", clean_l, maxsplit=1)[1].strip()
             elif line.startswith("🧭") and re.search(r"[:：]", clean_l):
                 width_line = re.split(r"[:：]", clean_l, maxsplit=1)[1].strip()
-            elif line.startswith("📐") and re.search(r"[:：]", clean_l):
-                trend_line = re.split(r"[:：]", clean_l, maxsplit=1)[1].strip()
             elif line.startswith("💰") and re.search(r"[:：]", clean_l):
                 vol_line = re.split(r"[:：]", clean_l, maxsplit=1)[1].strip()
             elif line.startswith("📅") and re.search(r"[:：]", clean_l):
@@ -757,7 +773,7 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
     for sep in ("。", "！", "？", "；", ". "):
         idx = cut.rfind(sep)
         if idx >= 180:
-            return cut[: idx + (1 if sep != ". " else 1)].strip()
+            return cut[: idx + 1].strip()
     return cut
 
 
@@ -855,7 +871,7 @@ def _is_news_headline_line(line: str) -> bool:
     plain = re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(s)).strip()
     if not plain or len(plain) > 160:
         return False
-    if plain.startswith(("⭐", "📄", "⚡", "📋", "📊", "🌅", "🇨🇳", "🇭🇰", "🐙", "🔥", "❄️", "🔭", "🎯", "📎", "🚀", "📰", "🧭", "📐", "📈", "💰", "🌡", "🪙", "🇺🇸", "🌍", "·", "•", "-", "30秒速览")):
+    if plain.startswith(("⭐", "📄", "⚡", "📋", "📊", "🌅", "🇨🇳", "🐙", "🔥", "❄️", "🔭", "🎯", "📎", "🚀", "📰", "🧭", "📐", "📈", "💰", "🌡", "🪙", "🇺🇸", "🌍", "·", "•", "-", "30秒速览")):
         return False
     if s.startswith("## "):
         return True
@@ -866,8 +882,8 @@ def _is_news_headline_line(line: str) -> bool:
     return False
 
 
-def _is_x_builder_topic_heading(line: str, plain_no_b: str) -> bool:
-    """判断在 X 热点播报 / AI Builder 中该行是否为分节标题（转为 heading_2）"""
+def _is_x_builder_topic_heading(line: str) -> bool:
+    """判断在 X 热点 & AI Builder 中该行是否为分节标题（转为 heading_2）"""
     # 必须剥离 <a href="..."> 等 HTML 标签后再校验长度，避免长 x.com URL 撑爆 100 字阈值导致首条被误吞
     plain_clean = re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(line)).strip()
     if not re.match(r"^\d+\.\s+\S", plain_clean) or len(plain_clean) > 100:
@@ -880,8 +896,8 @@ def _is_x_builder_topic_heading(line: str, plain_no_b: str) -> bool:
     return stripped_bold == ""
 
 
-def _format_cn_hk_heading(plain_title: str) -> str:
-    """将 A股/港股 标题中的 2026年11月13日 统一规范为 2026-11-13"""
+def _format_a_share_heading(plain_title: str) -> str:
+    """将 A 股标题中的 2026年11月13日 统一规范为 2026-11-13"""
     def _repl(m):
         return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
     return re.sub(r"(\d{4})年(\d{1,2})月(\d{1,2})日", _repl, plain_title)
@@ -1257,7 +1273,6 @@ def convert_to_blocks(
     content: str,
     source: str = "",
     *,
-    summary_override: str | None = None,
     us_embed_url: str | None = None,
     cn_embed_url: str | None = None,
 ) -> list[dict]:
@@ -1279,10 +1294,7 @@ def convert_to_blocks(
     seen_gh_content = False
     pending_star_line: str | None = None
     has_x_builder_items = is_x_or_builder and any(
-        _is_x_builder_topic_heading(
-            l.strip(),
-            html.unescape(re.sub(r"</?(?:b|strong)>", "", l.strip(), flags=re.I)).strip(),
-        )
+        _is_x_builder_topic_heading(l.strip())
         for l in lines
         if l.strip()
     )
@@ -1331,7 +1343,7 @@ def convert_to_blocks(
             if re.match(r"^(?:🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠\uFE0F?\s*AI\s*Builder)", plain_clean):
                 i += 1
                 continue
-            is_topic_h2 = _is_x_builder_topic_heading(line, plain_no_b)
+            is_topic_h2 = _is_x_builder_topic_heading(line)
             if is_topic_h2 or plain_clean.startswith("⚡") or line.startswith(("---", "━━━")):
                 seen_first_topic = True
             elif has_x_builder_items and not seen_first_topic:
@@ -1359,7 +1371,7 @@ def convert_to_blocks(
         if "30秒速览" in plain_no_b and (line.startswith(("<b>", "#", ">", "⚡", "30秒速览", "**")) or re.match(r"^#{1,3}\s*⚡?\s*30秒速览", line)):
             i += 1
             while i < len(lines) and (
-                lines[i].strip().startswith(("-", "•", ">"))
+                lines[i].strip().startswith(("-", "•", "·", "*", "●", "▪", ">"))
                 or not lines[i].strip()
             ):
                 i += 1
@@ -1480,7 +1492,7 @@ def convert_to_blocks(
         # GitHub & HN：大板块用二级标题（heading_2），每条仓库/HN 标题用三级标题（heading_3）
         if is_gh:
             seen_gh_content = True
-            if any(plain_clean.startswith(p) for p in ("🚀 一、", "🔥 一、", "🔥 二、", "📰 二、", "🔥 持续霸榜", "🚀 首次上榜")):
+            if any(plain_clean.startswith(p) for p in ("🚀 一、", "🔥 一、", "🔥 二、", "📰 二、", "🚀 首次上榜")):
                 blocks.append(_h_block(2, plain_clean))
                 i += 1
                 continue
@@ -1564,7 +1576,7 @@ def convert_to_blocks(
             in_sector_section = False
             h1_text = line[2:].strip()
             if is_a_share:
-                h1_text = _format_cn_hk_heading(h1_text)
+                h1_text = _format_a_share_heading(h1_text)
             blocks.append(_h_block(1, h1_text))
             if is_us and not in_us_news and resolved_us_embed and not inserted_us_embed and "美股收盘" in h1_text:
                 blocks.append(_toggle_block("📈 实时交互行情看板（点击展开）", [_embed_block(resolved_us_embed)]))
@@ -1578,7 +1590,7 @@ def convert_to_blocks(
         # HTML 顶层主标题（日报/早报/收盘复盘总标题 → heading_1）
         if _is_h1_line(line, plain_no_b):
             in_sector_section = False
-            h1_text = _format_cn_hk_heading(plain_no_b) if is_a_share else plain_no_b
+            h1_text = _format_a_share_heading(plain_no_b) if is_a_share else plain_no_b
             blocks.append(_h_block(1, h1_text))
             if is_us and not in_us_news and resolved_us_embed and not inserted_us_embed and "美股收盘" in h1_text:
                 blocks.append(_toggle_block("📈 实时交互行情看板（点击展开）", [_embed_block(resolved_us_embed)]))
@@ -1803,8 +1815,8 @@ def archive_to_notion(
             sys.path.insert(0, shared_dir)
         from bot_utils import resolve_proxy
 
-        configured_proxy = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "http://127.0.0.1:1082"
-        resolved_proxy, _ = resolve_proxy(configured_proxy)
+        configured_proxy = (os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
+        resolved_proxy, _ = resolve_proxy(configured_proxy) if configured_proxy else (None, False)
 
         def _make_session(proxy_url: str | None) -> requests.Session:
             s = requests.Session()
@@ -1855,9 +1867,8 @@ def archive_to_notion(
             notion_version: str = NOTION_VERSION,
         ):
             """LibreSSL 2.8.3 等系统 Python 对 Notion TLS 偶发 EOF 时，回退系统 /usr/bin/curl。"""
-            # 优先使用已探测到的可用代理；若已选直连或代理临时失败，顺次尝试 1082 与直连
             candidates: list[str | None] = []
-            for p in (resolved_proxy if resolved_proxy else None, configured_proxy, "http://127.0.0.1:1082", None):
+            for p in (resolved_proxy if resolved_proxy else None, configured_proxy or None, None):
                 if p == "":
                     p = None
                 if p not in candidates:
@@ -1893,6 +1904,7 @@ def archive_to_notion(
                         input=f'header = "Authorization: Bearer {api_key}"\n',
                         text=True,
                         capture_output=True,
+                        timeout=timeout + 5,
                     )
                     if r.returncode != 0:
                         last_exc = RuntimeError(f"curl exit {r.returncode}: {r.stderr.strip()}")
@@ -1928,22 +1940,24 @@ def archive_to_notion(
             try:
                 return session.request(method, url, **kwargs)
             except requests.RequestException:
-                # 先尝试 requests 切换直连/1082；若仍因 LibreSSL 2.8.3 TLS EOF 失败，永久切至系统 curl
-                try:
-                    alt = None if session.proxies else "http://127.0.0.1:1082"
-                    session = _make_session(alt)
-                    return session.request(method, url, **kwargs)
-                except requests.RequestException:
-                    if os.path.exists("/usr/bin/curl"):
-                        prefer_curl = True
-                        return _curl_request(
-                            method,
-                            url,
-                            body_dict,
-                            timeout=int(kwargs.get("timeout", 30)),
-                            notion_version=notion_version,
-                        )
-                    raise
+                # 若配置了代理则互切直连/代理重试一次；仍因 LibreSSL TLS EOF 失败时永久切至系统 curl
+                alt_proxy = None if session.proxies else (configured_proxy or None)
+                if alt_proxy != (session.proxies.get("https") if session.proxies else None):
+                    try:
+                        session = _make_session(alt_proxy)
+                        return session.request(method, url, **kwargs)
+                    except requests.RequestException:
+                        pass
+                if os.path.exists("/usr/bin/curl"):
+                    prefer_curl = True
+                    return _curl_request(
+                        method,
+                        url,
+                        body_dict,
+                        timeout=int(kwargs.get("timeout", 30)),
+                        notion_version=notion_version,
+                    )
+                raise
 
         def _parse_retry_after(resp_obj, attempt: int) -> float:
             hdrs = getattr(resp_obj, "headers", None)

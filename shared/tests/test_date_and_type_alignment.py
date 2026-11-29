@@ -1,4 +1,4 @@
-"""Offline regression tests for Plan 005: report_type & business date_str alignment."""
+"""Offline regression tests for report_type, business date_str alignment, and stock send gates."""
 
 from __future__ import annotations
 
@@ -167,6 +167,8 @@ class TestGithubHnAndAiDailyAlignment(unittest.TestCase):
             fetch_meta = tdir / "fetch_meta.json"
             seen_history = tdir / "seen.json"
 
+            ledger_file = tdir / "daily_topic_ledger.json"
+
             draft.write_text(
                 '<b>🐙 GitHub Trending · 2026年11月14日</b>\n\n<a href="https://github.com/a/b">a/b</a>',
                 encoding="utf-8",
@@ -177,6 +179,8 @@ class TestGithubHnAndAiDailyAlignment(unittest.TestCase):
                 self.gh_mod, "LOG_FILE", log_file
             ), patch.object(self.gh_mod, "CACHE_FILE", cache_file), patch.object(
                 self.gh_mod, "save_pending"
+            ), patch.object(
+                bot_utils, "DAILY_LEDGER_FILE", ledger_file
             ), patch.object(
                 self.gh_mod, "FETCH_META", fetch_meta
             ), patch.object(self.gh_mod, "ARCHIVE_DIR", archive_dir), patch.object(
@@ -202,6 +206,8 @@ class TestGithubHnAndAiDailyAlignment(unittest.TestCase):
                 self.gh_mod, "LOG_FILE", log_file
             ), patch.object(self.gh_mod, "CACHE_FILE", cache_file), patch.object(
                 self.gh_mod, "save_pending"
+            ), patch.object(
+                bot_utils, "DAILY_LEDGER_FILE", ledger_file
             ), patch.object(
                 self.gh_mod, "FETCH_META", fetch_meta
             ), patch.object(self.gh_mod, "ARCHIVE_DIR", archive_dir), patch.object(
@@ -231,6 +237,8 @@ class TestGithubHnAndAiDailyAlignment(unittest.TestCase):
                 self.gh_mod, "LOG_FILE", log_file
             ), patch.object(self.gh_mod, "CACHE_FILE", cache_file), patch.object(
                 self.gh_mod, "save_pending"
+            ), patch.object(
+                bot_utils, "DAILY_LEDGER_FILE", ledger_file
             ), patch.object(
                 self.gh_mod, "FETCH_META", fetch_meta
             ), patch.object(self.gh_mod, "ARCHIVE_DIR", archive_dir), patch.object(
@@ -289,6 +297,105 @@ class TestGithubHnAndAiDailyAlignment(unittest.TestCase):
                 rc = self.daily_mod.run_send(draft)
             self.assertEqual(rc, 0)
             self.assertEqual(mock_archive.call_args.kwargs["date_str"], "2026-11-13")
+
+
+class TestStockSendGatesAndSanitization(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.us_mod = _load_module("test_us_stock_report_mod", BOTS_DIR / "us stock bot", "stock_report.py")
+        cls.cn_mod = _load_module("test_a_share_report_gate_mod", BOTS_DIR / "a-share-bot", "a_share_report.py")
+
+    def test_us_stock_send_blocks_mismatched_draft_and_sanitizes_notion_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            dm = tdir / "report_market.txt"
+            dn = tdir / "report_news.txt"
+            meta = tdir / "fetch_meta.json"
+            meta.write_text(json.dumps({"session_date": "2026-11-13", "fetch_date": "2026-11-13"}), encoding="utf-8")
+            # Wrong title marker should be rejected by freshness/identity gate
+            dm.write_text("<b>错误标题 · 2026-11-13</b>\n正文", encoding="utf-8")
+            dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1">n</a>', encoding="utf-8")
+            with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
+                self.us_mod, "DRAFT_NEWS", dn
+            ), patch.object(self.us_mod, "FETCH_META", meta), patch.object(
+                self.us_mod, "FEISHU_WEBHOOK", "https://hook.local"
+            ), patch.object(self.us_mod, "already_ran_today", return_value=False), patch.object(
+                self.us_mod, "write_log"
+            ) as mock_log, patch.dict(os.environ, {"FORCE_RUN": ""}):
+                rc_bad = self.us_mod.run_send()
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("身份标识", str(mock_log.call_args))
+
+            # Valid drafts with bare `< 6000` must reach archive_and_sync_notion sanitized
+            dm.write_text("<b>📊 美股收盘 & 加密行情 · 2026-11-13</b>\n若标普 < 6000 则防守", encoding="utf-8")
+            dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1"><b>头条</b></a>', encoding="utf-8")
+            with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
+                self.us_mod, "DRAFT_NEWS", dn
+            ), patch.object(self.us_mod, "FETCH_META", meta), patch.object(
+                self.us_mod, "CACHE_FILE", tdir / "pending.json"
+            ), patch.object(self.us_mod, "LAST_SESSION", tdir / ".last_session"), patch.object(
+                self.us_mod, "FEISHU_WEBHOOK", "https://hook.local"
+            ), patch.object(self.us_mod, "already_ran_today", return_value=False), patch.object(
+                self.us_mod, "send_report", return_value=1
+            ), patch.object(self.us_mod, "save_pending"), patch.object(
+                self.us_mod, "record_sent_urls", return_value=1
+            ), patch.object(self.us_mod, "MARKET_MEMORY", tdir / "market_memory.json"), patch.object(
+                self.us_mod, "write_log"
+            ), patch.object(
+                self.us_mod, "archive_and_sync_notion", return_value={"notion_ok": True, "notion_url": "https://notion.so/us"}
+            ) as mock_arch, patch.dict(os.environ, {"FORCE_RUN": "1"}):
+                rc_ok = self.us_mod.run_send()
+            self.assertEqual(rc_ok, 0)
+            archived_text = mock_arch.call_args[0][0]
+            self.assertIn("&lt; 6000", archived_text)
+
+    def test_us_stock_send_rejects_stale_session_date_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            dm = tdir / "report_market.txt"
+            dn = tdir / "report_news.txt"
+            meta = tdir / "fetch_meta.json"
+            meta.write_text(json.dumps({"session": "2026-11-14"}), encoding="utf-8")
+            dm.write_text("<b>📊 美股收盘 & 加密行情 · 2026-11-13</b>\n旧日正文", encoding="utf-8")
+            dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1">n</a>', encoding="utf-8")
+            with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
+                self.us_mod, "DRAFT_NEWS", dn
+            ), patch.object(self.us_mod, "FETCH_META", meta), patch.object(
+                self.us_mod, "FEISHU_WEBHOOK", "https://hook.local"
+            ), patch.object(self.us_mod, "already_ran_today", return_value=False), patch.object(
+                self.us_mod, "write_log"
+            ) as mock_log, patch.dict(os.environ, {"FORCE_RUN": ""}):
+                rc = self.us_mod.run_send()
+            self.assertEqual(rc, 1)
+            self.assertIn("2026-11-13", str(mock_log.call_args))
+            self.assertIn("2026-11-14", str(mock_log.call_args))
+
+    def test_a_share_send_uses_cn_secret_and_sanitizes_notion_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            draft = tdir / "report_cn_close.txt"
+            meta = tdir / "fetch_meta_close.json"
+            meta.write_text(json.dumps({"metrics": {"session": "close"}}), encoding="utf-8")
+            draft.write_text("<b>🇨🇳 A股收盘复盘 · 2026-11-13</b>\n若沪指 < 3850 且仓位 > 35% 减仓", encoding="utf-8")
+            with patch.object(self.cn_mod, "_session_draft_path", return_value=draft), patch.object(
+                self.cn_mod, "_session_meta_path", return_value=meta
+            ), patch.object(self.cn_mod, "CACHE_FILE", tdir / "pending.json"), patch.object(
+                self.cn_mod, "ARCHIVE_DIR", tdir / "archive"
+            ), patch.object(self.cn_mod, "FEISHU_WEBHOOK_CN", "https://hook.cn"), patch.object(
+                self.cn_mod, "_session_ran_today", return_value=False
+            ), patch.object(self.cn_mod, "send_feishu", return_value=1) as mock_send, patch.object(
+                self.cn_mod, "save_pending"
+            ), patch.object(self.cn_mod, "write_log"), patch.object(
+                self.cn_mod, "archive_and_sync_notion", return_value={"notion_ok": True, "notion_url": "https://notion.so/cn"}
+            ) as mock_arch, patch.dict(
+                os.environ, {"FORCE_RUN": "1", "FEISHU_SECRET": "wrong-group-a", "FEISHU_SECRET_CN": "cn-secret-ok"}
+            ):
+                rc = self.cn_mod.run_send("close")
+            self.assertEqual(rc, 0)
+            self.assertEqual(mock_send.call_args.kwargs["secret"], "cn-secret-ok")
+            archived_text = mock_arch.call_args[0][0]
+            self.assertIn("&lt; 3850", archived_text)
+            self.assertIn("&gt; 35%", archived_text)
 
 
 if __name__ == "__main__":

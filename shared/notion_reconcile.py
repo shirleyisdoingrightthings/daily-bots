@@ -2,9 +2,10 @@
 """
 notion_reconcile.py — Notion 归档补同步与干跑审计 CLI。
 
-依赖 Plan 006 的幂等 upsert（按 日期 + 信源 + 类型 查重并原地更新）以及各 bot 落盘在
+依赖幂等 upsert（按 日期 + 信源 + 类型 查重并原地更新）以及各 bot 落盘在
 logs/archive/ 下的日期文稿：
 - 默认仅回放 run.jsonl 中记录了 notion_ok=false 的失败场次（等价 --only-failed）
+- 补推成功后自动向对应 bot 的 run.jsonl 追加 notion_ok=true 记录，避免重复回放与误告警
 - 传入 --force 可强制幂等重推目标日期窗内的所有本地归档文稿
 - 传入 --dry-run 只打印计划执行的映射参数，绝不请求 Notion API
 """
@@ -34,6 +35,33 @@ BOT_SPECS: dict[str, dict[str, str]] = {
     "ai-builder-bot": {"source": "🔥 X 热点 & AI Builder"},
 }
 
+BOT_ALIASES: dict[str, str] = {
+    "github-hn": "github-hn-bot",
+    "gh-hn": "github-hn-bot",
+    "us-stock": "us stock bot",
+    "us-stock-bot": "us stock bot",
+    "a-share": "a-share-bot",
+    "cn": "a-share-bot",
+    "ai-news": "AI Daily News Bot",
+    "ai-daily": "AI Daily News Bot",
+    "ai-builder": "ai-builder-bot",
+    "x-builder": "ai-builder-bot",
+}
+
+
+def resolve_bot_filter(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    if raw in BOT_SPECS:
+        return raw
+    low = raw.strip().lower()
+    if low in BOT_ALIASES:
+        return BOT_ALIASES[low]
+    for k in BOT_SPECS:
+        if k.lower() == low:
+            return k
+    return raw
+
 
 def load_jsonl_rows(jsonl_path: Path) -> list[dict]:
     if not jsonl_path.exists():
@@ -60,10 +88,10 @@ def collect_failed_keys(rows: list[dict], target_dates: set[str]) -> set[tuple[s
             continue
         ts_date = str(row.get("ts") or "")[:10]
         ndate = str(row.get("notion_date") or "")[:10]
-        if ndate not in target_dates and ts_date not in target_dates:
-            continue
         sess = str(row.get("session") or "")
         key = (ndate or ts_date, sess)
+        if ndate not in target_dates and ts_date not in target_dates and key not in status_by_key:
+            continue
         status_by_key[key] = bool(row.get("notion_ok"))
     return {k for k, ok in status_by_key.items() if not ok}
 
@@ -99,7 +127,6 @@ def resolve_archive_task(bot_name: str, archive_path: Path, jsonl_rows: list[dic
         return None
 
     session = ""
-    title_override: str | None = None
     report_type = "日报"
 
     if bot_name == "a-share-bot":
@@ -116,7 +143,6 @@ def resolve_archive_task(bot_name: str, archive_path: Path, jsonl_rows: list[dic
                 report_type, session = "开盘前瞻", "premarket"
             else:
                 report_type, session = "收盘复盘", "close"
-        title_override = None
     else:
         m_d = re.match(r"^(\d{4}-\d{2}-\d{2})$", stem)
         date_str = m_d.group(1) if m_d else (extract_report_date(text) or "")
@@ -131,7 +157,6 @@ def resolve_archive_task(bot_name: str, archive_path: Path, jsonl_rows: list[dic
         "date_str": date_str,
         "session": session,
         "report_type": report_type,
-        "title_override": title_override,
         "archive_path": archive_path,
         "text": text,
     }
@@ -152,8 +177,9 @@ def collect_reconcile_tasks(
     only_failed: bool = True,
 ) -> list[dict]:
     """扫描各 bot logs/archive/ 与 logs/run.jsonl，生成待补同步任务列表。"""
+    resolved_filter = resolve_bot_filter(bot_filter)
     tasks: list[dict] = []
-    bot_names = [bot_filter] if bot_filter else list(BOT_SPECS.keys())
+    bot_names = [resolved_filter] if resolved_filter else list(BOT_SPECS.keys())
 
     for bot_name in bot_names:
         if bot_name not in BOT_SPECS:
@@ -171,13 +197,14 @@ def collect_reconcile_tasks(
                 continue
             d = task["date_str"]
             s = task["session"]
+            next_d = _next_day_iso(d) if bot_name == "us stock bot" else ""
             if only_failed:
-                next_d = _next_day_iso(d) if bot_name == "us stock bot" else ""
                 is_failed = (d, s) in failed_keys or (bool(next_d) and (next_d, "") in failed_keys)
                 if not is_failed:
                     continue
             else:
-                if d not in target_dates:
+                # 美股 T-1 收盘于次日（T 日）早间推送，--force 扫描当日窗口时一并覆盖
+                if d not in target_dates and not (next_d and next_d in target_dates):
                     continue
             tasks.append(task)
     return tasks
@@ -217,8 +244,7 @@ def run_reconcile(
         if dry_run:
             print(
                 f"[DRY-RUN] source={t['source']} date={t['date_str']} "
-                f"type={t['report_type']} title={t['title_override'] or '(default)'} "
-                f"path={t['archive_path']}"
+                f"type={t['report_type']} path={t['archive_path']}"
             )
             continue
         ok, res = archive_to_notion(
@@ -226,10 +252,27 @@ def run_reconcile(
             t["source"],
             date_str=t["date_str"],
             report_type=t["report_type"],
-            title_override=t["title_override"],
         )
         if ok:
             print(f"[OK] {t['source']} {t['date_str']} ({t['report_type']}) -> {res}")
+            # 回写 notion_ok=True 到对应 bot 的 run.jsonl，确保重复 reconcile 不重推且 health 巡检告警清除
+            jsonl_path = bots_root / t["bot"] / "logs" / "run.jsonl"
+            try:
+                jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+                rec = {
+                    "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "status": "OK",
+                    "msg": f"Notion 补归档成功 ({t['date_str']} {t['report_type']})",
+                    "reconciled": True,
+                    "session": t["session"],
+                    "notion_ok": True,
+                    "notion_date": t["date_str"],
+                    "notion_url": res,
+                }
+                with open(jsonl_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            except OSError as exc:
+                print(f"[WARN] 回写 {jsonl_path} 失败: {exc}", file=sys.stderr)
         else:
             failures += 1
             print(f"[FAIL] {t['source']} {t['date_str']} ({t['report_type']}) -> {res}", file=sys.stderr)
@@ -239,10 +282,11 @@ def run_reconcile(
 
 
 def main() -> int:
+    valid_bots = sorted(set(BOT_SPECS.keys()) | set(BOT_ALIASES.keys()))
     parser = argparse.ArgumentParser(description="Notion 归档补同步与干跑审计 CLI")
     parser.add_argument("--date", default=None, help="指定单一业务日期 YYYY-MM-DD")
     parser.add_argument("--since-days", type=int, default=1, help="回看最近 N 天（含今天，默认 1）")
-    parser.add_argument("--bot", choices=sorted(BOT_SPECS.keys()), default=None, help="仅扫描指定 bot 目录名")
+    parser.add_argument("--bot", choices=valid_bots, default=None, help="仅扫描指定 bot（支持目录名或短别名如 ai-news/us-stock/a-share）")
     parser.add_argument("--only-failed", action="store_true", help="仅补推 run.jsonl 记为 notion_ok=false 的场次（未传 --force 时默认生效）")
     parser.add_argument("--force", action="store_true", help="忽略 run.jsonl 状态，强制重推目标日期窗内的所有本地归档")
     parser.add_argument("--dry-run", action="store_true", help="仅打印计划执行的归档映射，不调用 Notion API")

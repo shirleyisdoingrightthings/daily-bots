@@ -1,4 +1,4 @@
-"""Offline tests for Plan 007: archive_and_sync_notion, health_check_base.sh, and notion_reconcile.py."""
+"""Offline tests for archive_and_sync_notion, run.py health checks, and notion_reconcile.py."""
 
 from __future__ import annotations
 
@@ -124,21 +124,52 @@ class TestNotionReconcile(unittest.TestCase):
             self.assertEqual(len(failed_tasks), 2)
             cn_task = [t for t in failed_tasks if t["bot"] == "a-share-bot"][0]
             self.assertEqual(cn_task["report_type"], "开盘前瞻")
-            self.assertIsNone(cn_task["title_override"])
             gh_task = [t for t in failed_tasks if t["bot"] == "github-hn-bot"][0]
             self.assertEqual(gh_task["report_type"], "周盘点")
 
-            # --force picks both premarket and close for a-share-bot
+            # --force picks both premarket and close for a-share-bot (and accepts CLI alias `a-share`)
             force_tasks = notion_reconcile.collect_reconcile_tasks(
-                bots_root=root, target_dates={"2026-11-14"}, bot_filter="a-share-bot", only_failed=False
+                bots_root=root, target_dates={"2026-11-14"}, bot_filter="a-share", only_failed=False
             )
             self.assertEqual(
-                [(t["report_type"], t["title_override"]) for t in force_tasks],
-                [
-                    ("收盘复盘", None),
-                    ("开盘前瞻", None),
-                ],
+                [t["report_type"] for t in force_tasks],
+                ["收盘复盘", "开盘前瞻"],
             )
+
+    def test_force_matches_us_stock_t_minus_1_and_reconcile_records_run_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_bot(
+                root,
+                "us stock bot",
+                {"2026-11-13.txt": "美股收盘正文"},
+                [{"ts": "2026-11-14 09:05", "status": "OK", "notion_ok": False, "notion_date": "2026-11-13"}],
+            )
+            # --force with run date 2026-11-14 and CLI alias `us-stock` matches T-1 archive 2026-11-13.txt
+            tasks = notion_reconcile.collect_reconcile_tasks(
+                bots_root=root, target_dates={"2026-11-14"}, bot_filter="us-stock", only_failed=False
+            )
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]["date_str"], "2026-11-13")
+
+            with patch.object(notion_reconcile, "archive_to_notion", return_value=(True, "https://notion.so/us1")):
+                rc = notion_reconcile.run_reconcile(
+                    bots_root=root, date_str="2026-11-14", bot_filter="us-stock", only_failed=True, dry_run=False
+                )
+            self.assertEqual(rc, 0)
+            rows = [
+                json.loads(line)
+                for line in (root / "us stock bot" / "logs" / "run.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertTrue(rows[-1]["notion_ok"])
+            self.assertTrue(rows[-1]["reconciled"])
+            self.assertEqual(rows[-1]["notion_date"], "2026-11-13")
+            # Subsequent --only-failed run finds 0 remaining failed tasks
+            remaining = notion_reconcile.collect_reconcile_tasks(
+                bots_root=root, target_dates={"2026-11-14"}, bot_filter="us-stock", only_failed=True
+            )
+            self.assertEqual(remaining, [])
 
     def test_dry_run_and_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -274,6 +305,47 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
             self.assertEqual(env["B"], "shared")
             self.assertEqual(env["C"], "bot")
             self.assertEqual(env["D"], "shell")
+
+    def test_build_bot_env_plist_fallback_order(self):
+        import plistlib
+        repo_root = SHARED_DIR.parent
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import run as runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            la_dir = fake_home / "Library" / "LaunchAgents"
+            la_dir.mkdir(parents=True)
+            fake_root = fake_home / "repo"
+            (fake_root / "shared").mkdir(parents=True)
+            bot_dir = fake_root / "a-share-bot"
+            bot_dir.mkdir()
+            with open(la_dir / "com.example.cn-hk-stock-bot.plist", "wb") as f:
+                plistlib.dump({"EnvironmentVariables": {"FEISHU_WEBHOOK_CN": "https://legacy.hook"}}, f)
+
+            with patch.object(Path, "home", return_value=fake_home):
+                env = runner.build_bot_env(
+                    bot_dir,
+                    "a-share-bot",
+                    base_env={"BOT_PLIST_PREFIX": "com.example"},
+                    repo_root=fake_root,
+                    plist_fallbacks=("cn-hk-stock-bot",),
+                )
+            self.assertEqual(env["FEISHU_WEBHOOK_CN"], "https://legacy.hook")
+
+            # Primary a-share-bot plist wins over legacy fallback when present
+            with open(la_dir / "com.example.a-share-bot.plist", "wb") as f:
+                plistlib.dump({"EnvironmentVariables": {"FEISHU_WEBHOOK_CN": "https://primary.hook"}}, f)
+            with patch.object(Path, "home", return_value=fake_home):
+                env2 = runner.build_bot_env(
+                    bot_dir,
+                    "a-share-bot",
+                    base_env={"BOT_PLIST_PREFIX": "com.example"},
+                    repo_root=fake_root,
+                    plist_fallbacks=("cn-hk-stock-bot",),
+                )
+            self.assertEqual(env2["FEISHU_WEBHOOK_CN"], "https://primary.hook")
 
 
 if __name__ == "__main__":

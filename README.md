@@ -80,7 +80,7 @@ Two dedicated market bots chained around actual trading hours:
 
 - **Strict Cross-Bot Dedup Without Races**: Atomic file locking (`fcntl.flock` on POSIX / `msvcrt.locking` on Windows) + `os.replace` on `daily_topic_ledger.json` with normalized URL keys (`x.com`/`twitter.com`, HN `?id=`).
 - **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts by mtime/date/bot-identity check and scrubs webhook tokens from error logs before writing.
-- **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional `FEISHU_SECRET` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, and `pending_messages.json` partial-send recovery.
+- **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional `FEISHU_SECRET` / `FEISHU_SECRET_CN` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, rate-limit (`11232`/`9499`) retry backoff, and `pending_messages.json` failed-payload snapshots for manual inspection/recovery.
 - **Idempotent Notion Knowledge Base**: Upserts in place by `(Date, Source, Type)` (preserving URLs and comments), auto-fits 2-column market tables, embeds collapsible interactive market charts for both US & A-Share pages, folds recurring GitHub repos into Toggles, and includes `shared/notion_reconcile.py` for offline backfill.
 - **Anti-Hallucination Exa Verification (Optional, Stock Bots Only)**: Verifies uncovered stock movers with a strict 3-state schema (`confirmed` / `absent` / `cannot_verify`)—only `confirmed` catalysts enter the draft.
 
@@ -99,7 +99,9 @@ daily-bots/
 ├── .env.example                   # Environment configuration template
 ├── .github/workflows/ci.yml       # Ubuntu + Windows × Python 3.11 / 3.12 CI & offline unit tests
 ├── docs/
-│   ├── tv-dashboard.html          # Interactive US & Crypto Notion chart widget (Lightweight Charts)
+│   ├── dashboard.css              # Shared interactive dashboard theme & compact iframe layout
+│   ├── dashboard-core.js          # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
+│   ├── tv-dashboard.html          # Interactive US & Crypto Notion chart widget
 │   ├── cn-dashboard.html          # Interactive China A-Share Notion chart widget (red-up/green-down)
 │   └── launchd-env.plist.example  # Optional macOS LaunchAgent template
 ├── AI Daily News Bot/             # 09:00 Stage 1: Global AI Industry News
@@ -126,7 +128,7 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# Fill in at least FEISHU_WEBHOOK (and FEISHU_WEBHOOK_CN for a-share-bot if using a separate chat)
+# Fill in FEISHU_WEBHOOK (and FEISHU_WEBHOOK_CN — required for a-share-bot, does not fall back to FEISHU_WEBHOOK)
 ```
 
 > - **Per-bot Feishu webhooks**: Place a `.env` inside any bot folder (e.g., `github-hn-bot/.env`); bot-local `.env` overrides the root `.env`.
@@ -152,7 +154,22 @@ python3 run.py ai-news send
 #### Works With Any AI Agent or Scheduler (No Antigravity Required)
 
 - **Antigravity / SKILL.md schedulers**: Point your scheduler directly at [`shared/scheduled-tasks/`](./shared/scheduled-tasks/README.md).
-- **Claude Code / Codex / Gemini CLI / Cursor / cron**: Run `python3 run.py <bot> fetch`, pipe `prompt.md` + `logs/last_context.txt` through your preferred CLI or LLM API script to write `logs/report_draft.txt`, then run `python3 run.py <bot> send`.
+- **Claude Code / Codex / Gemini CLI / Cursor / cron**: Run `python3 run.py <bot> fetch`, let your CLI or a ~15-line LLM script generate `logs/report_draft.txt`, then run `python3 run.py <bot> send`:
+
+```python
+# Minimal Step-2 drafting adapter (works with any OpenAI-compatible or Gemini API)
+from pathlib import Path
+from openai import OpenAI  # or google-genai / anthropic
+
+bot_dir = Path("AI Daily News Bot")
+prompt = (bot_dir / "prompt.md").read_text(encoding="utf-8")
+context = (bot_dir / "logs/last_context.txt").read_text(encoding="utf-8")
+resp = OpenAI().chat.completions.create(
+    model="gpt-4.1",
+    messages=[{"role": "system", "content": prompt}, {"role": "user", "content": context}],
+)
+(bot_dir / "logs/report_draft.txt").write_text(resp.choices[0].message.content, encoding="utf-8")
+```
 
 ---
 
@@ -175,12 +192,14 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 
 | Variable | Used By | Description |
 | :--- | :--- | :--- |
-| `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | All bots / A-Share | Feishu (Lark) custom bot webhook URL |
-| `FEISHU_SECRET` | Optional (all bots) | Feishu webhook HMAC-SHA256 signing secret (automatically signs `timestamp` + `sign`) |
+| `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | All bots / A-Share | Feishu (Lark) custom bot webhook URL (`FEISHU_WEBHOOK_CN` is required for `a-share-bot`, no fallback) |
+| `FEISHU_SECRET` / `FEISHU_SECRET_CN` | Optional (All / A-Share) | Feishu webhook HMAC-SHA256 signing secret (automatically signs `timestamp` + `sign` per webhook) |
 | `TWITTERAPI_IO_KEY` | X Hotspots & AI Builder | Paid API key from [twitterapi.io](https://twitterapi.io/) for public X List fetching |
 | `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
 | `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
 | `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
+| `US_STOCK_NOTION_EMBED_URL` | Optional (US Stock) | Hosted `docs/tv-dashboard.html` URL auto-embedded in a collapsed Toggle under US H1 |
+| `A_SHARE_NOTION_EMBED_URL` | Optional (A-Share) | Hosted `docs/cn-dashboard.html` URL auto-embedded in a collapsed Toggle under A-Share H1 |
 | `WATCHLIST_FILE` | Optional (US Stock) | Custom path to private stratified `watchlist.json` |
 | `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | Optional (Stock bots) | Set `ENABLE_EXA_ENRICH=1` to verify uncovered stock catalysts via Exa |
 | `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` (default) / `high` |

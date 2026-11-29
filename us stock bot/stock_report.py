@@ -48,6 +48,7 @@ from bot_utils import (sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        load_daily_ledger, format_ledger_context,
                        archive_and_sync_notion,
+                       validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output,
@@ -396,7 +397,7 @@ def _fetch_crypto_perp_metrics(spot_chg_map: dict[str, float | None] | None = No
     return out
 
 
-# ===== 加密核心行情（2026-11 合并自 crypto daily bot，仅保留行情指标，不抓加密新闻）=====
+# ===== 加密核心行情（仅保留行情指标，不抓加密新闻）=====
 def fetch_crypto_snapshot() -> dict:
     """抓取核心币价（BTC/ETH/SOL/BNB/XRP/HYPE）、全球加密市值/BTC 市占率、恐惧贪婪指数与永续合约资金费率/OI。
     任一子项失败均降级为“未知”，绝不阻断美股主流程。"""
@@ -2073,24 +2074,44 @@ def run_send() -> int:
         write_log("FAIL", "稿子文件为空（消息①或②）")
         return 1
 
-    # 不再做代理预检：飞书直连可达，推送阶段本来就不需要翻墙代理。
-    # （Telegram 时代代理一挂当天就整个不播，现在只有抓取阶段依赖它。）
-    save_pending([market, news])
-    print("📨 推送到飞书...", file=sys.stderr)
-    send_report(market)
-    save_pending([news])          # 消息①已发：更新缓存，防止重跑时重复推送
-    send_report(news)
-    CACHE_FILE.unlink(missing_ok=True)
-    print("  ✓ 推送成功", file=sys.stderr)
-
     try:
         meta = json.loads(FETCH_META.read_text(encoding="utf-8"))
     except Exception:
         meta = {"log_summary": "AI写稿", "metrics": {}, "session": ""}
     sess_date = meta.get("session") or datetime.now().strftime("%Y-%m-%d")
 
-    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并留存合并文稿
-    combined_report = f"{market}\n\n---\n\n{news}"
+    # 校验两份草稿的新鲜度与栏目身份（防止写稿失败后误把昨日旧稿再推一次）
+    for dp, content, markers, need_hrefs in (
+        (DRAFT_MARKET, market, ("美股收盘", "加密行情"), False),
+        (DRAFT_NEWS, news, ("美股要闻",), True),
+    ):
+        ok_fresh, fresh_err = validate_draft_freshness_and_identity(
+            dp,
+            content,
+            fetch_meta_path=FETCH_META,
+            webhook=FEISHU_WEBHOOK,
+            expected_title_markers=markers,
+            expected_date=sess_date if meta.get("session") else None,
+            require_hrefs=need_hrefs,
+        )
+        if not ok_fresh:
+            write_log("FAIL", f"美股草稿校验拦截（{dp.name}）：{fresh_err}")
+            return 1
+
+    clean_market = sanitize_html(market)
+    clean_news   = sanitize_html(news)
+
+    # 不再做代理预检：飞书直连可达，推送阶段本来就不需要翻墙代理。
+    save_pending([clean_market, clean_news])
+    print("📨 推送到飞书...", file=sys.stderr)
+    send_report(market)
+    save_pending([clean_news])
+    send_report(news)
+    CACHE_FILE.unlink(missing_ok=True)
+    print("  ✓ 推送成功", file=sys.stderr)
+
+    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并留存已清洗合并文稿
+    combined_report = f"{clean_market}\n\n---\n\n{clean_news}"
     notion_meta = archive_and_sync_notion(
         combined_report,
         "🗽 美股与加密",
