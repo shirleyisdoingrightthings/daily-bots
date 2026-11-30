@@ -56,7 +56,7 @@ Runs strictly in sequence inside a single session so later stages read the share
 
 1. **🤖 AI Industry News** ([`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) · [Docs](./AI%20Daily%20News%20Bot/README.md))
    - Pulls TLDR AI + 6 vertical AI media RSS feeds with full-text extraction and 3-day self-deduplication.
-   - Outputs up to 12 concise Chinese-headlined briefs with bold-lead core facts, seeding the daily cross-bot ledger.
+   - Outputs up to 12 concise Chinese-headlined briefs with plain-weight lead facts (no bold first sentence), seeding the daily cross-bot ledger.
 2. **🔥 X Hotspots & AI Builder** ([`ai-builder-bot/`](./ai-builder-bot/) · [Docs](./ai-builder-bot/README.md))
    - Powered exclusively by your curated **X List** via `twitterapi.io` (zero browser login or account-ban risk).
    - Ranks posts using a Hacker News–style discussion score (`likes + replies×12 + retweets×3 + quotes×8`), concurrently fetches ad-filtered high-signal replies (author self-replies capped at 1) plus X Article / external blog full text, and filters out `ICYMI` repeats—covering X debates, builder workflows, and long-form posts in one digest.
