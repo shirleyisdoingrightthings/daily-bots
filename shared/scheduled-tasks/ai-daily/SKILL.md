@@ -36,7 +36,7 @@ python3 run.py ai-news fetch
 - 若有 `=== SOURCE_ALERT ===`，原样记下并在最终汇报单列「源健康」。
 
 ### 步骤 2 — 写稿
-严格按 `AI Daily News Bot/prompt.md` 写稿（≤26 字中文主标题 + 去掉 `📄 The Details：` + 首句不加粗 + 对照 `RECENT_SELF_HEADLINES` 防隔日自重复 + 最多 12 条倒序），用 `write_file`（`Overwrite: true`）写入 `AI Daily News Bot/logs/report_draft.txt`。
+严格按 `AI Daily News Bot/prompt.md` 写稿（≤28 字自洽中文主标题、禁用「后续：」前缀且跟进新闻正文首句补半句前情 + 去掉 `📄 The Details：` + 首句不加粗 + 对照 `RECENT_SELF_HEADLINES` 防隔日自重复 + 最多 12 条倒序），用 `write_file`（`Overwrite: true`）写入 `AI Daily News Bot/logs/report_draft.txt`。
 
 ### 步骤 3 — 发送与核对
 ```bash
@@ -56,7 +56,7 @@ python3 run.py ai-builder fetch
 - `=== FETCH_OK ===`：使用 `read_file` 读取 `ai-builder-bot/logs/last_context.txt` 与 `ai-builder-bot/prompt.md`，进入步骤 2。
 
 ### 步骤 2 — 写稿
-严格按 `ai-builder-bot/prompt.md` 写稿（标题 `<b>🔥 X 热点 & AI Builder · [日期]</b>`；按高赞高评热度筛选 5–7 条、淡日 4–5 条宁缺毋滥；拦截 `ICYMI` 与 `RECENT_SELF_HEADLINES` 冷饭；标题挂主原推直链不重复；每条写透「这帖在聊啥 + 评论区在吵啥 / 评论区亮点与启发」，无评论素材绝不编造；可选文末 `⚡ 短讯雷达`），用 `write_file`（`Overwrite: true`）写入 `ai-builder-bot/logs/report_draft.txt`。
+严格按 `ai-builder-bot/prompt.md` 写稿（标题 `<b>🔥 X 热点 & AI Builder · [日期]</b>`；`⚡ 30秒速览` 直接罗列今日重点、零开篇废话；≤28 字明确直给主标题挂主原推直链不重复；彻底删掉 `👤 人物 + 赞评转` 整行与默认互动数字；正文以 1–2 段自然整段概括原帖与高赞评论/转发交锋、不用固定模板标签和默认 bullet，无评论素材绝不编造；拦截 `ICYMI` 与 `RECENT_SELF_HEADLINES` 冷饭；可选文末 `⚡ 短讯雷达`），用 `write_file`（`Overwrite: true`）写入 `ai-builder-bot/logs/report_draft.txt`。
 
 ### 步骤 3 — 发送与核对
 ```bash
@@ -78,8 +78,8 @@ python3 run.py github-hn fetch
 
 ### 步骤 2 — 写稿
 严格按对应 `prompt.md` / `prompt_weekly.md` 写稿：
-- GitHub 板块：完整展开 `🆕 新上榜项目`（痛点 + 机制 + 对比大白话、敢劝退），将 `🔁 持续霸榜熟面孔` 收拢到文末紧凑折叠区（每条 1 句简述 + `<b>（见 MM月DD日 推送）</b>`）；
-- HN 板块：精选 Top 8，遇到 `🔁 今日 09:00 前序 AI 日报已播` 条目时优先从候选池（#9–#12）递补未播新帖；非争议帖可将 `评论区交锋与避坑` 弹性改名为 `评论区亮点`；
+- GitHub 板块：完整展开 `🆕 新上榜项目`（痛点 + 机制 + 对比大白话、敢劝退），将 `🔁 持续霸榜熟面孔` 收拢到文末折叠三级标题区（每条 1 句简述 + `<b>（见 MM月DD日 推送）</b>`）；
+- HN 板块：精选 Top 8，遇到 `🔁 今日 09:00 前序 AI 日报已播` 条目时优先从候选池（#9–#12）递补未播新帖；标题直给核心主题（≤28 字），删掉 `Original:`/`Best·Top`/赞评灰字行，取消 bullet points 合并为 1–2 段整段呈现并在正文行内挂 `<a href="HN讨论串URL">HN 评论区（N 条）</a>`；
 - 用 `write_file`（`Overwrite: true`）写入 `github-hn-bot/logs/report_draft.txt`。
 
 ### 步骤 3 — 发送与核对

@@ -409,8 +409,8 @@ class TestExtractSummaryBySource(unittest.TestCase):
 正文。
 """
         b_sum = na.extract_summary(builder_doc, source="🔥 X 热点 & AI Builder")
-        self.assertIn("② 硅谷 CEO 联署", b_sum)
-        self.assertIn("今天主要讨论 Agent 基建", b_sum)
+        self.assertEqual(b_sum, "① 硅谷 CEO 联署")
+        self.assertNotIn("今天主要讨论 Agent 基建", b_sum)
         self.assertNotIn("这批推文来自", b_sum)
 
         builder_fullwidth_utc = """<b>🔥 X 热点 & AI Builder · 2026-11-13</b>
@@ -420,7 +420,7 @@ class TestExtractSummaryBySource(unittest.TestCase):
 <b>1. Vercel 探讨 UI 抽象</b>
 """
         b_fw = na.extract_summary(builder_fullwidth_utc, source="🔥 X 热点 & AI Builder")
-        self.assertTrue(b_fw.startswith("① 今天多位一线 Builder 集中探讨了 UI 重构"))
+        self.assertEqual(b_fw, "① Vercel 探讨 UI 抽象")
         self.assertNotIn("（UTC）", b_fw)
 
     def test_us_stock_combined_market_and_news_summary(self):
@@ -959,26 +959,50 @@ class TestTableFitWidth(unittest.TestCase):
 
 
 class TestNotionStructurePolish(unittest.TestCase):
-    def test_x_builder_unified_source_strips_benqi_utc_and_grays_author(self):
+    def test_x_builder_unified_source_extracts_30s_summary_without_fluff_and_prose_body(self):
         self.assertEqual(
-            na.build_clean_title("🔥 X 热点 & AI Builder", "2026-11-29"),
-            "2026-11-29 X 热点 & AI Builder",
+            na.build_clean_title("🔥 X 热点 & AI Builder", "2026-12-01"),
+            "2026-12-01 X 热点 & AI Builder",
         )
-        draft = (
+        # 1. 带显式 30秒速览 + 整段正文（新版格式）：30秒速览仅保留重点要点，正文跳过 30秒速览直接从 H2 开始
+        draft_v2 = (
+            "<b>🔥 X 热点 & AI Builder · 2026-12-01</b>\n\n"
+            "<b>⚡ 30秒速览</b>\n\n"
+            "- Dario Amodei 主张立法限制 AI 递归自我改进速度\n"
+            "- Hugging Face 放出 Inkling-2-Mini 的 Pi 适配版，解题提速超一倍\n\n"
+            '<b>1.</b> <a href="https://x.com/a/status/1"><b>Dario Amodei 主张立法限制 AI 递归自我改进速度</b></a>\n'
+            "Anthropic CEO Dario Amodei 在新政策长文中提出五条立法原则。\n"
+            "@esrtweet 质疑既有厂商会借监管筑起准入壁垒。\n\n"
+            '<b>2.</b> <a href="https://x.com/b/status/2"><b>Hugging Face 放出 Inkling-2-Mini 的 Pi 适配版</b></a>\n'
+            "Hugging Face CEO Clément Delangue 分享了 Terminal-Bench 2.1 的 25 分钟实测结果。\n"
+        )
+        sm2 = na.extract_summary(draft_v2, source="🔥 X 热点 & AI Builder")
+        self.assertTrue(sm2.startswith("① Dario Amodei 主张立法限制"))
+        self.assertIn("② Hugging Face 放出 Inkling-2-Mini", sm2)
+        self.assertNotIn("新政策长文中提出", sm2)
+        blocks2 = na.convert_to_blocks(draft_v2, source="🔥 X 热点 & AI Builder")
+        self.assertEqual(blocks2[0]["type"], "heading_2")
+        self.assertIn("1. Dario Amodei", _block_plain(blocks2[0]))
+        self.assertEqual(blocks2[1]["type"], "paragraph")
+        self.assertIn("Anthropic CEO Dario Amodei", _block_plain(blocks2[1]))
+        self.assertFalse(any("30秒速览" in _block_plain(b) for b in blocks2))
+
+        # 2. 旧版兜底（无显式 30秒速览、带开篇时间导语）：也不再把导语塞进 30秒速览
+        legacy = (
             "<b>🔥 X 热点 & AI Builder · 2026-11-29</b>\n\n"
-            "本期推文覆盖 2026-11-28 07:41 ~ 2026-11-29 04:13 UTC（北京时间 11 月 28 日 15:41 ~ 11 月 29 日 12:13），"
-            "三条主线交锋激烈。\n\n"
+            "本期来自自建 X List，推文发布于 2026-11-28 07:41 ~ 2026-11-29 04:13 UTC，三条主线交锋激烈。\n\n"
             '<b>1.</b> <a href="https://x.com/a/status/1"><b>实测反转争议</b></a>\n'
             "👤 Replit CEO（@amasad）｜🔥 5584 赞 · 💬 252 评\n"
             "· <b>这帖在聊啥</b>：测试内容。\n"
         )
-        sm = na.extract_summary(draft, source="🔥 X 热点 & AI Builder")
-        self.assertTrue(sm.startswith("① 三条主线交锋激烈。"))
-        self.assertNotIn("UTC", sm)
-        blocks = na.convert_to_blocks(draft, source="🔥 X 热点 & AI Builder")
-        self.assertEqual(blocks[0]["type"], "heading_2")
-        self.assertEqual(blocks[1]["type"], "paragraph")
-        self.assertEqual(blocks[1]["paragraph"]["rich_text"][0]["annotations"].get("color"), "gray")
+        sm_legacy = na.extract_summary(legacy, source="🔥 X 热点 & AI Builder")
+        self.assertEqual(sm_legacy, "① 实测反转争议")
+        self.assertNotIn("UTC", sm_legacy)
+        self.assertNotIn("自建 X List", sm_legacy)
+        blocks_legacy = na.convert_to_blocks(legacy, source="🔥 X 热点 & AI Builder")
+        self.assertEqual(blocks_legacy[0]["type"], "heading_2")
+        self.assertEqual(blocks_legacy[1]["type"], "paragraph")
+        self.assertEqual(blocks_legacy[1]["paragraph"]["rich_text"][0]["annotations"].get("color"), "gray")
 
     def test_github_merges_adjacent_scene_and_advice_into_single_gray_line(self):
         draft = (

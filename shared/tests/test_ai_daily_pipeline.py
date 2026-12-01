@@ -244,12 +244,12 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
         self.assertEqual(na.build_clean_title("🔥 X 热点 & AI Builder", "2026-11-28"), "2026-11-28 X 热点 & AI Builder")
         summary = na.extract_summary(draft, source="🔥 X 热点 & AI Builder")
         self.assertNotIn("2026-11-27 12:42", summary)
-        self.assertIn("聚焦沙盒与蒸馏", summary)
+        self.assertNotIn("聚焦沙盒与蒸馏", summary)
         self.assertNotIn("本期焦点：", summary)
         summary_lines = summary.splitlines()
-        self.assertGreaterEqual(len(summary_lines), 3)
-        self.assertTrue(summary_lines[1].startswith("② Hugging Face"))
-        self.assertTrue(summary_lines[2].startswith("③ 不用装新 App"))
+        self.assertEqual(len(summary_lines), 2)
+        self.assertTrue(summary_lines[0].startswith("① Hugging Face"))
+        self.assertTrue(summary_lines[1].startswith("② 不用装新 App"))
 
 
 class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):

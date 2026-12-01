@@ -189,12 +189,42 @@ class TestGitHubHNSourcesAndReport(unittest.TestCase):
             '· <a href="https://github.com/firecrawl/firecrawl"><b>firecrawl/firecrawl</b></a>（TS）—— 网页清洗。<b>（见 11月15日 推送）</b>\n'
         )
         blocks = na.convert_to_blocks(weekly_txt, source="🐙 GitHub & HN")
-        toggles = [b for b in blocks if b["type"] == "toggle"]
+        toggles = [
+            b for b in blocks
+            if b["type"] == "heading_3" and b["heading_3"].get("is_toggleable") is True
+        ]
         self.assertEqual(len(toggles), 1)
-        title = "".join(rt["text"]["content"] for rt in toggles[0]["toggle"]["rich_text"])
+        title = "".join(rt["text"]["content"] for rt in toggles[0]["heading_3"]["rich_text"])
         self.assertIn("共 2 项", title)
-        self.assertEqual(len(toggles[0]["toggle"]["children"]), 2)
-        self.assertTrue(all(c["type"] == "bulleted_list_item" for c in toggles[0]["toggle"]["children"]))
+        self.assertEqual(len(toggles[0]["heading_3"]["children"]), 2)
+        self.assertTrue(all(c["type"] == "bulleted_list_item" for c in toggles[0]["heading_3"]["children"]))
+
+    def test_notion_daily_recurring_h3_toggle_and_hn_prose_inline_link(self):
+        daily_txt = (
+            "<b>🐙 GitHub Trending & Hacker News 早报 · 2026-12-01</b>\n\n"
+            "<b>🚀 一、GitHub 今日新星榜（Daily 新面孔）</b>\n"
+            '<b>1.</b> <a href="https://github.com/foo/bar"><b>foo/bar</b></a>（Python · ★ 500 · 今日 +120）\n'
+            "· <b>它是干嘛的</b>：轻量工具。\n\n"
+            "<b>🔁 持续霸榜熟面孔</b>\n"
+            '· <a href="https://github.com/obra/superpowers"><b>obra/superpowers</b></a>（Shell · 今日 +90）—— 技能库。<b>（见 11月15日 推送）</b>\n\n'
+            "<b>📰 二、Hacker News 热榜 Top 8</b>\n"
+            '<b>1.</b> <a href="https://example.com/nvdriver"><b>开源 Rust 内核驱动 nvdriver 兼容 NVIDIA 用户态</b></a>\n'
+            'nvdriver 声称可用 Rust 替换闭源内核驱动，CUDA 与 PyTorch 可沿用。在 <a href="https://news.ycombinator.com/item?id=999">HN 评论区（399 条）</a> 中，@diydsp 追问未公开硬件细节的处理方式。\n'
+        )
+        blocks = na.convert_to_blocks(daily_txt, source="🐙 GitHub & HN")
+        h3_toggles = [
+            b for b in blocks
+            if b["type"] == "heading_3" and b["heading_3"].get("is_toggleable") is True
+        ]
+        self.assertEqual(len(h3_toggles), 1)
+        t_title = "".join(rt["text"]["content"] for rt in h3_toggles[0]["heading_3"]["rich_text"])
+        self.assertEqual(t_title, "🔁 持续霸榜熟面孔（共 1 项，点击展开）")
+        hn_paras = [
+            b for b in blocks
+            if b["type"] == "paragraph"
+            and any(rt.get("text", {}).get("link", {}).get("url") == "https://news.ycombinator.com/item?id=999" for rt in b["paragraph"]["rich_text"])
+        ]
+        self.assertEqual(len(hn_paras), 1)
 
 
 if __name__ == "__main__":

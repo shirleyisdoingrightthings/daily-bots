@@ -553,7 +553,7 @@ def _extract_us_market_brief(market_text: str) -> str:
 def _extract_summary_bullets(section_text: str) -> list[str]:
     """抽取 30秒速览 区块中的要点列表"""
     m = re.search(
-        r"(?:⚡\s*30秒速览|30秒速览)[\s\S]*?(?=\n\s*(?:<(?:b|strong)\b[^>]*>\s*)*(?:[#🚀🔥❄️⚡🔭🎯📰📎📈🗽🤖🐦🛠️⭐]|<a\s+[^>]*href=|\*\*\[|---)|\Z)",
+        r"(?:⚡\s*30秒速览|30秒速览)[\s\S]*?(?=\n\s*(?:<(?:b|strong)\b[^>]*>\s*)*(?:[#🚀🔥❄️⚡🔭🎯📰📎📈🗽🤖🐦🛠️⭐]|<a\s+[^>]*href=|\*\*\[|---|\d+\.\s*(?:</(?:b|strong)>\s*)?(?:<a\s+[^>]*href=|<(?:b|strong)\b|\*\*))|\Z)",
         section_text,
         re.IGNORECASE,
     )
@@ -730,29 +730,18 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
         if bullet_lines:
             return add_cjk_spacing("\n".join(bullet_lines))
 
-    # 3. X 热点 & AI Builder：首段导语 + 编号主题列表（圆圈序号 ①② 格式）
+    # 3. X 热点 & AI Builder 兜底（无显式 30秒速览 区块时）：仅提取编号主题列表，不拼开篇统领废话
     if "X 热点" in source or "AI Builder" in source or re.search(r"^(?:#+\s*)?(?:<b>)?(?:🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠\uFE0F?\s*AI\s*Builder)", text.strip()):
         plain_lines = [re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(l)).strip() for l in text.splitlines()]
         plain_lines = [l for l in plain_lines if l]
-        overview = ""
         topics: list[str] = []
         for line in plain_lines:
             if re.match(r"^(?:🔥\s*X\s*热点\s*&\s*AI\s*Builder|🛠\uFE0F?\s*AI\s*Builder)", line):
                 continue
             if re.match(r"^\d+\.\s+", line) and len(line) <= 100:
                 topics.append(line)
-            elif not overview and not line.startswith(("原帖：", "原推：", "长文", "素材：", "⚡", "- ", "---")):
-                overview = line
-        if overview:
-            overview = re.sub(
-                r"^(?:这批|本期)(?:推文|动态|讨论)(?:集中)?(?:发布于|来自|涵盖|覆盖)\s*[^\n，。]*?(?:\s*[（(][^）)]*[）)])?\s*(?:[，,]|(?<!\d)[：:](?!\d))\s*",
-                "",
-                overview,
-            ).strip()
         out_lines = []
-        if overview:
-            out_lines.append(f"{_circled(len(out_lines))} {overview}")
-        for t in topics[:6]:
+        for t in topics[:7]:
             clean_t = re.sub(r"^\d+\.\s+", "", t).strip()
             if clean_t:
                 out_lines.append(f"{_circled(len(out_lines))} {clean_t}")
@@ -938,6 +927,19 @@ def _toggle_block(title_text: str, children: list[dict]) -> dict:
         "type": "toggle",
         "toggle": {
             "rich_text": rich_text(title_text, default_bold=True),
+            "children": children,
+        },
+    }
+
+
+def _toggle_heading_block(level: int, title_text: str, children: list[dict]) -> dict:
+    htype = f"heading_{level}"
+    return {
+        "object": "block",
+        "type": htype,
+        htype: {
+            "rich_text": rich_text(title_text),
+            "is_toggleable": True,
             "children": children,
         },
     }
@@ -1344,7 +1346,7 @@ def convert_to_blocks(
                 i += 1
                 continue
             is_topic_h2 = _is_x_builder_topic_heading(line)
-            if is_topic_h2 or plain_clean.startswith("⚡") or line.startswith(("---", "━━━")):
+            if is_topic_h2 or (plain_clean.startswith("⚡") and "30秒速览" not in plain_clean) or line.startswith(("---", "━━━")):
                 seen_first_topic = True
             elif has_x_builder_items and not seen_first_topic:
                 i += 1
@@ -1483,7 +1485,7 @@ def convert_to_blocks(
 
             label_prefix = "🔁 持续霸榜熟面孔" if plain_clean.startswith("🔁") else "🔥 持续霸榜"
             toggle_title = f"{label_prefix}（共 {repo_count} 项，点击展开）" if repo_count else plain_clean
-            blocks.append(_toggle_block(toggle_title, toggle_children[:60]))
+            blocks.append(_toggle_heading_block(3, toggle_title, toggle_children[:60]))
             for extra in toggle_children[60:]:
                 blocks.append(extra)
             i = j
