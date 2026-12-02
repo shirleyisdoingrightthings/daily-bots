@@ -1225,5 +1225,46 @@ class TestNotionStructurePolish(unittest.TestCase):
             self.assertNotIn("1082", " ".join(cmd))
 
 
+class TestNotionClient(unittest.TestCase):
+    def test_parse_curl_headers_resets_on_redirect_and_lowercases_keys(self):
+        raw_hdrs = (
+            "HTTP/1.1 200 Connection established\r\n"
+            "Proxy-Agent: test\r\n"
+            "\r\n"
+            "HTTP/2 429\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            "Retry-After: 7\r\n"
+            "X-Request-Id: req_123\r\n"
+            "\r\n"
+        )
+        parsed = na.NotionClient._parse_curl_headers(raw_hdrs)
+        self.assertNotIn("proxy-agent", parsed)
+        self.assertEqual(parsed["content-type"], "application/json; charset=utf-8")
+        self.assertEqual(parsed["retry-after"], "7")
+        self.assertEqual(parsed["x-request-id"], "req_123")
+
+    def test_context_manager_closes_tracked_sessions_on_exit(self):
+        created_sessions = []
+
+        def _fake_session():
+            s = MagicMock()
+            created_sessions.append(s)
+            return s
+
+        with patch.object(na.requests, "Session", side_effect=_fake_session):
+            with na.NotionClient("secret_test") as client:
+                extra = client._make_session("http://127.0.0.1:1082")
+                self.assertEqual(len(created_sessions), 2)
+                self.assertEqual(len(client._tracked_sessions), 2)
+                self.assertIs(extra, created_sessions[1])
+
+        for s in created_sessions:
+            s.close.assert_called_once()
+        self.assertEqual(client._tracked_sessions, {})
+        client.close()
+        for s in created_sessions:
+            s.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
