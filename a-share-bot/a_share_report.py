@@ -36,10 +36,12 @@ from bot_utils import (
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
     exa_search_fallback,
+    extract_report_date,
     format_exa_catalyst_block,
     get_thread_session,
     make_logger,
     make_pending_saver,
+    redact_secrets,
     sanitize_html,
     send_feishu,
 )
@@ -233,6 +235,11 @@ def _session_meta_path(session_mode: str) -> Path:
 
 def _session_draft_path(session_mode: str) -> Path:
     p = BASE / "logs" / f"report_cn_{session_mode}.txt"
+    if p.exists() and DRAFT_CN.exists():
+        try:
+            return p if p.stat().st_mtime >= DRAFT_CN.stat().st_mtime else DRAFT_CN
+        except OSError:
+            return p
     if p.exists():
         return p
     return DRAFT_CN
@@ -1970,6 +1977,18 @@ def run_send(session_override: str | None = None) -> int:
         write_log("FAIL", err_sess, metrics={"session": sess_mode})
         return 1
 
+    snap = meta.get("snapshot") or {}
+    rtype = {"premarket": "开盘前瞻", "close": "收盘复盘"}.get(sess_mode, "收盘复盘")
+    doc_date = datetime.now().strftime("%Y-%m-%d") if sess_mode == "premarket" else (snap.get("date") or datetime.now().strftime("%Y-%m-%d"))
+    draft_date = extract_report_date(text_cn)
+    if os.getenv("FORCE_RUN") != "1" and draft_date and draft_date != doc_date:
+        write_log(
+            "FAIL",
+            f"A股稿件日期({draft_date})与目标场次日期({doc_date})不一致（{sess_mode}），疑似旧稿残留，已拦截发送",
+            metrics={"session": sess_mode},
+        )
+        return 1
+
     clean_cn = sanitize_html(text_cn)
     save_pending([clean_cn])
 
@@ -1978,10 +1997,6 @@ def run_send(session_override: str | None = None) -> int:
     sent_cn = send_feishu(clean_cn, webhook, secret=secret_cn)
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
     CACHE_FILE.unlink(missing_ok=True)
-
-    snap = meta.get("snapshot") or {}
-    rtype = {"premarket": "开盘前瞻", "close": "收盘复盘"}.get(sess_mode, "收盘复盘")
-    doc_date = datetime.now().strftime("%Y-%m-%d") if sess_mode == "premarket" else (snap.get("date") or datetime.now().strftime("%Y-%m-%d"))
 
     notion_meta = archive_and_sync_notion(
         clean_cn,
@@ -2035,6 +2050,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception:
-        err = traceback.format_exc().strip().splitlines()[-1]
+        err = redact_secrets(traceback.format_exc().strip().splitlines()[-1])
         write_log("FAIL", f"{err} ({_cli_sess})", metrics={"session": _cli_sess})
         raise

@@ -530,6 +530,47 @@ class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
             content = (docs_dir / fname).read_text(encoding="utf-8")
             self.assertIsNone(sink_re.search(content), f"Unsafe DOM sink found in docs/{fname}")
 
+    def test_redact_secrets_masks_proxy_bearer_and_query_keys(self):
+        raw = (
+            "proxy=http://alice:supersecret@127.0.0.1:1082 "
+            "Authorization: Bearer tok_123.abc-XYZ== "
+            "url=https://api.exa.ai/search?exaApiKey=exa-secret-999&q=llm "
+            "next=https://x.test/cb?token=tok999"
+        )
+        redacted = bu.redact_secrets(raw)
+        self.assertNotIn("alice", redacted)
+        self.assertNotIn("supersecret", redacted)
+        self.assertIn("http://***:***@127.0.0.1:1082", redacted)
+        self.assertNotIn("tok_123.abc-XYZ==", redacted)
+        self.assertIn("Authorization: Bearer ***", redacted)
+        self.assertNotIn("exa-secret-999", redacted)
+        self.assertIn("exaApiKey=***", redacted)
+        self.assertNotIn("tok999", redacted)
+        self.assertIn("token=***", redacted)
+
+    def test_sanitize_html_strips_nul_bytes_without_index_error(self):
+        out = bu.sanitize_html("\x000\x00<b>ok</b>")
+        self.assertEqual(out, "0<b>ok</b>")
+
+    def test_ai_builder_run_fetch_returns_1_and_logs_redacted_fail_on_gather_error(self):
+        logged = []
+
+        def fake_log(status, msg, metrics=None):
+            logged.append((status, msg, metrics))
+
+        with patch.object(br, "already_ran_today", return_value=False), \
+             patch.object(br, "_proxy_ok", return_value=True), \
+             patch.object(br, "gather", side_effect=RuntimeError("Bearer secret_tok_abc failed at https://u:p@proxy:8080")), \
+             patch.object(br, "write_log", side_effect=fake_log):
+            rc = br.run_fetch()
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(logged[0][0], "FAIL")
+        self.assertNotIn("secret_tok_abc", logged[0][1])
+        self.assertNotIn("u:p", logged[0][1])
+        self.assertIn("Bearer ***", logged[0][1])
+        self.assertIn("https://***:***@proxy:8080", logged[0][1])
+
 
 if __name__ == "__main__":
     unittest.main()

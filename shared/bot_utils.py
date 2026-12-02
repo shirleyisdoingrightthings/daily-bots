@@ -110,13 +110,27 @@ def get_thread_session(
     return sess
 
 _SECRET_URL_RE = re.compile(r"(/open-apis/bot/v2/hook/)[A-Za-z0-9_-]+")
+_SECRET_USERINFO_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
+_SECRET_BEARER_RE = re.compile(
+    r"(Authorization\s*:\s*Bearer\s+|Bearer\s+)[A-Za-z0-9._~+/-]+=*",
+    re.IGNORECASE,
+)
+_SECRET_QUERY_RE = re.compile(
+    r"([?&](?:exaApiKey|api_key|apikey|token)=)[^&\s'\"]+",
+    re.IGNORECASE,
+)
 
 
 def redact_secrets(text: str) -> str:
-    """脱敏飞书 Webhook token 等敏感串，防止异常 traceback 写入日志或 changelog。"""
+    """脱敏飞书 Webhook token、代理凭据、Bearer 与 URL key 等敏感串，防止写入日志或 changelog。"""
     if not text:
         return ""
-    return _SECRET_URL_RE.sub(r"\1***", str(text))
+    s = str(text)
+    s = _SECRET_URL_RE.sub(r"\1***", s)
+    s = _SECRET_USERINFO_RE.sub(r"\1***:***@", s)
+    s = _SECRET_BEARER_RE.sub(r"\1***", s)
+    s = _SECRET_QUERY_RE.sub(r"\1***", s)
+    return s
 
 
 def atomic_json_update(path, mutator, *, indent=None):
@@ -185,6 +199,7 @@ _UNESCAPED_AMP_RE = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+)
 def sanitize_html(text: str) -> str:
     if not text:
         return ""
+    text = text.replace("\x00", "")
 
     stash: list[str] = []
 
@@ -1121,6 +1136,7 @@ def make_pending_saver(cache_file):
     cache_file = Path(cache_file)
 
     def save_pending(messages: list) -> None:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
         with open(cache_file, "w", encoding="utf-8") as f:
             json.dump({"ts": datetime.now().isoformat(), "messages": messages},
                       f, ensure_ascii=False)

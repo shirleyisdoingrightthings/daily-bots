@@ -51,6 +51,7 @@ from bot_utils import (sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
+                       redact_secrets,
                        emit_fetch_output, get_thread_session,
                        exa_enrich_enabled, exa_fetch_contents,
                        exa_search_fallback, exa_agent_verify_catalysts,
@@ -1992,7 +1993,7 @@ def run_fetch() -> int:
         return 0
 
     if not _proxy_ok():
-        print(f"=== SKIP_PROXY === {_PROXY}")
+        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
         return 0
 
     # 同一个收盘场次只播一次：北京时间周日/周一没有新场次，
@@ -2107,11 +2108,36 @@ def run_send() -> int:
     clean_news   = sanitize_html(news)
 
     # 不再做代理预检：飞书直连可达，推送阶段本来就不需要翻墙代理。
-    save_pending([clean_market, clean_news])
     print("📨 推送到飞书...", file=sys.stderr)
-    send_report(market)
+    market_already_sent = (meta.get("market_sent_session") == sess_date)
+    if not market_already_sent:
+        save_pending([clean_market, clean_news])
+        try:
+            send_report(market)
+        except Exception as e:
+            write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
+            return 1
+        meta["market_sent_session"] = sess_date
+        try:
+            FETCH_META.parent.mkdir(parents=True, exist_ok=True)
+            FETCH_META.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    else:
+        print("  ℹ️ 消息①（行情）本场次已发送，断点续发仅推送消息②（要闻）...", file=sys.stderr)
     save_pending([clean_news])
-    send_report(news)
+    try:
+        send_report(news)
+    except Exception as e:
+        write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
+        return 1
+    if "market_sent_session" in meta:
+        meta.pop("market_sent_session", None)
+        try:
+            FETCH_META.parent.mkdir(parents=True, exist_ok=True)
+            FETCH_META.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
     CACHE_FILE.unlink(missing_ok=True)
     print("  ✓ 推送成功", file=sys.stderr)
 
@@ -2177,6 +2203,6 @@ if __name__ == "__main__":
     try:
         sys.exit(run_fetch() if parsed.mode == "fetch" else run_send())
     except Exception:
-        err = traceback.format_exc().strip().splitlines()[-1]
+        err = redact_secrets(traceback.format_exc().strip().splitlines()[-1])
         write_log("FAIL", err)
         raise

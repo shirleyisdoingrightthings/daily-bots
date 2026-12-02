@@ -1886,12 +1886,15 @@ def archive_to_notion(
                 with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".hdr", delete=False) as hf:
                     hdr_tmp_path = hf.name
 
+                if any(c in api_key for c in ("\r", "\n", '"')):
+                    raise ValueError("Invalid control character in Notion API key")
+
                 last_exc = None
                 for px in candidates:
+                    if px and any(c in px for c in ("\r", "\n", '"')):
+                        raise ValueError("Invalid control character in proxy URL")
                     Path(hdr_tmp_path).write_text("", encoding="utf-8")
                     cmd = ["/usr/bin/curl", "-sS", "--max-time", str(timeout)]
-                    if px:
-                        cmd += ["-x", px]
                     cmd += [
                         "-X", method, url,
                         "-H", f"Notion-Version: {notion_version}",
@@ -1901,9 +1904,12 @@ def archive_to_notion(
                     ]
                     if tmp_path is not None:
                         cmd += ["-H", "Content-Type: application/json", "--data-binary", f"@{tmp_path}"]
+                    curl_cfg = f'header = "Authorization: Bearer {api_key}"\n'
+                    if px:
+                        curl_cfg += f'proxy = "{px}"\n'
                     r = subprocess.run(
                         cmd,
-                        input=f'header = "Authorization: Bearer {api_key}"\n',
+                        input=curl_cfg,
                         text=True,
                         capture_output=True,
                         timeout=timeout + 5,

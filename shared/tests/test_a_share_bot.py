@@ -65,6 +65,50 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
                 rc_wrong = asr.run_send("close")
                 self.assertEqual(rc_wrong, 1)
 
+    def test_session_draft_path_prefers_newer_plain_draft(self):
+        import time as _time
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            logs = tdir / "logs"
+            logs.mkdir()
+            sess_draft = logs / "report_cn_close.txt"
+            plain_draft = logs / "report_cn.txt"
+            sess_draft.write_text("old", encoding="utf-8")
+            plain_draft.write_text("new", encoding="utf-8")
+            now_ts = _time.time()
+            os.utime(sess_draft, (now_ts - 60, now_ts - 60))
+            os.utime(plain_draft, (now_ts, now_ts))
+            with patch.object(asr, "BASE", tdir), patch.object(asr, "DRAFT_CN", plain_draft):
+                picked = asr._session_draft_path("close")
+            self.assertEqual(picked, plain_draft)
+
+    def test_run_send_rejects_mismatched_draft_date_when_not_forced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            logs = tdir / "logs"
+            logs.mkdir()
+            draft = logs / "report_cn_close.txt"
+            meta = logs / "fetch_meta_close.json"
+            draft.write_text("<b>🇨🇳 A股收盘复盘 · 2026-11-26</b>\n旧稿正文", encoding="utf-8")
+            meta.write_text(
+                json.dumps({"metrics": {"session": "close"}, "snapshot": {"date": "2026-11-27"}}),
+                encoding="utf-8",
+            )
+            logged = []
+            with patch.object(asr, "BASE", tdir), \
+                 patch.object(asr, "LOG_FILE", logs / "run.log"), \
+                 patch.object(asr, "write_log", lambda s, m, metrics=None: logged.append((s, m, metrics))), \
+                 patch.object(asr, "FETCH_META", logs / "fetch_meta.json"), \
+                 patch.object(asr, "DRAFT_CN", logs / "report_cn.txt"), \
+                 patch.object(asr, "FEISHU_WEBHOOK_CN", "https://example.test/hook"), \
+                 patch.object(asr, "_session_ran_today", return_value=False), \
+                 patch.object(asr, "send_feishu") as mock_send, \
+                 patch.dict(os.environ, {"FEISHU_WEBHOOK_CN": "https://example.test/hook", "FORCE_RUN": ""}):
+                rc = asr.run_send("close")
+            self.assertEqual(rc, 1)
+            mock_send.assert_not_called()
+            self.assertTrue(any(s == "FAIL" and "2026-11-26" in m and "2026-11-27" in m for s, m, _ in logged))
+
 
 class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
     def test_wilder_rsi_flat_series_returns_50(self):

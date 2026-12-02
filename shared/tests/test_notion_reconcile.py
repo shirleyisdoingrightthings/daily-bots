@@ -347,6 +347,56 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
                 )
             self.assertEqual(env2["FEISHU_WEBHOOK_CN"], "https://primary.hook")
 
+    def test_resolve_python_exe_prefers_bot_python(self):
+        repo_root = SHARED_DIR.parent
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import run as runner
+
+        self.assertEqual(runner._resolve_python_exe({"BOT_PYTHON": "/custom/py"}), "/custom/py")
+        self.assertEqual(runner._resolve_python_exe({"BOT_PYTHON": "  "}), sys.executable)
+
+    def test_health_check_premarket_ignores_close_session_notion_failure(self):
+        import io
+        from contextlib import redirect_stdout
+        repo_root = SHARED_DIR.parent
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        import run as runner
+
+        now_dt = datetime(2026, 11, 27, 17, 0)
+        today = now_dt.strftime("%Y-%m-%d")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            bot_dir = fake_root / "a-share-bot"
+            logs_dir = bot_dir / "logs"
+            logs_dir.mkdir(parents=True)
+            (logs_dir / "run.log").write_text(
+                f"{today} 09:15  [OK]  A股开盘前瞻飞书推送成功 (premarket)\n"
+                f"{today} 16:15  [OK]  A股收盘复盘飞书推送成功 (close)\n",
+                encoding="utf-8",
+            )
+            (logs_dir / "run.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"ts": f"{today} 09:15", "status": "OK", "session": "premarket", "notion_ok": True}, ensure_ascii=False),
+                    json.dumps({"ts": f"{today} 16:15", "status": "OK", "session": "close", "notion_ok": False, "notion_err": "HTTP 502"}, ensure_ascii=False),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = runner.run_health_check(
+                    "a-share",
+                    session_filter="premarket",
+                    now_dt=now_dt,
+                    missed_lookback=0,
+                    missing_wait_sec=0,
+                    repo_root=fake_root,
+                )
+            self.assertEqual(rc, 0)
+            self.assertNotIn("notion_ok=False", buf.getvalue())
+            self.assertIn("OK", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

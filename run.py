@@ -249,6 +249,10 @@ def _normalize_bot_extra_args(bot_key: str, mode: str, extra: list[str]) -> list
     return args
 
 
+def _resolve_python_exe(env: dict[str, str]) -> str:
+    return env.get("BOT_PYTHON", "").strip() or sys.executable
+
+
 def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
     _, spec = resolve_bot(bot_key)
     bot_dir = repo_root / spec["dir"]
@@ -264,7 +268,7 @@ def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *
         plist_fallbacks=tuple(spec.get("plist_fallbacks") or ()),
     )
     env.setdefault("PYTHONUTF8", "1")
-    py_exe = env.get("BOT_PYTHON", "").strip() or sys.executable
+    py_exe = _resolve_python_exe(env)
     forwarded = _normalize_bot_extra_args(bot_key, mode, extra_args or [])
     cmd = [py_exe, str(script_path), "--mode", mode, *forwarded]
     proc = subprocess.run(cmd, cwd=str(bot_dir), env=env)
@@ -288,7 +292,17 @@ def _filter_today_lines(lines: list[str], today: str, session_filter: str = "") 
     return today_lines
 
 
-def _read_last_jsonl_today(jsonl_path: Path, today: str) -> dict:
+def _jsonl_matches_session(row: dict, session_filter: str) -> bool:
+    if not session_filter:
+        return True
+    row_sess = str(row.get("session") or (row.get("metrics") or {}).get("session") or "")
+    if row_sess:
+        return row_sess == session_filter
+    msg = str(row.get("msg") or "")
+    return f"({session_filter})" in msg or f"（{session_filter}）" in msg
+
+
+def _read_last_jsonl_today(jsonl_path: Path, today: str, session_filter: str = "") -> dict:
     if not jsonl_path.is_file():
         return {}
     last: dict = {}
@@ -297,14 +311,18 @@ def _read_last_jsonl_today(jsonl_path: Path, today: str) -> dict:
             continue
         try:
             obj = json.loads(raw)
-            if isinstance(obj, dict) and str(obj.get("ts") or "").startswith(today):
+            if (
+                isinstance(obj, dict)
+                and str(obj.get("ts") or "").startswith(today)
+                and _jsonl_matches_session(obj, session_filter)
+            ):
                 last = obj
         except Exception:
             continue
     return last
 
 
-def _check_notion_failed_today(jsonl_path: Path, today: str) -> str:
+def _check_notion_failed_today(jsonl_path: Path, today: str, session_filter: str = "") -> str:
     if not jsonl_path.is_file():
         return ""
     failed_by_sess: dict[str, str] = {}
@@ -315,10 +333,14 @@ def _check_notion_failed_today(jsonl_path: Path, today: str) -> str:
             d = json.loads(raw)
         except Exception:
             continue
-        if not isinstance(d, dict) or not str(d.get("ts") or "").startswith(today):
+        if (
+            not isinstance(d, dict)
+            or not str(d.get("ts") or "").startswith(today)
+            or not _jsonl_matches_session(d, session_filter)
+        ):
             continue
         if d.get("status") == "OK" and "notion_ok" in d:
-            sess = str(d.get("session") or "")
+            sess = str(d.get("session") or (d.get("metrics") or {}).get("session") or "")
             if d.get("notion_ok") is False:
                 failed_by_sess[sess] = str(d.get("notion_err") or "unknown")[:120]
             elif d.get("notion_ok") is True:
@@ -330,7 +352,11 @@ def _drafts_fresh(bot_dir: Path, draft_rel_paths: list[str], today: str, session
     targets = list(draft_rel_paths)
     if session_filter and "logs/report_cn.txt" in targets:
         sess_path = f"logs/report_cn_{session_filter}.txt"
-        if (bot_dir / sess_path).is_file():
+        sess_file = bot_dir / sess_path
+        plain_file = bot_dir / "logs/report_cn.txt"
+        if sess_file.is_file() and plain_file.is_file():
+            targets = [sess_path if sess_file.stat().st_mtime >= plain_file.stat().st_mtime else "logs/report_cn.txt"]
+        elif sess_file.is_file():
             targets = [sess_path]
     if not targets:
         return False
@@ -466,7 +492,7 @@ def run_health_check(
         return 0
 
     # status == "OK"：内容质量校验 + Notion 同步核查 + 连续零产监控 + OK streak
-    last_j = _read_last_jsonl_today(jsonl_file, today)
+    last_j = _read_last_jsonl_today(jsonl_file, today, session_filter=session_filter)
     if spec.get("check_spx") and last_j and str(last_j.get("spx", "未知")) == "未知":
         print("[health_check] WARN: 标普点位缺失，请检查行情接口")
     for metric_key, min_val, msg_tpl in spec.get("min_metrics", []):
@@ -474,7 +500,7 @@ def run_health_check(
         if isinstance(val, int) and val < min_val:
             print(f"[health_check] WARN: {msg_tpl.format(val=val)}")
 
-    notion_err = _check_notion_failed_today(jsonl_file, today)
+    notion_err = _check_notion_failed_today(jsonl_file, today, session_filter=session_filter)
     if notion_err:
         print(f"[health_check] WARN: notion_ok=False ({notion_err}) — Notion 归档失败，请运行 python3 run.py reconcile 补同步")
 
@@ -544,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         script = SHARED_DIR / "notion_reconcile.py"
         env = build_bot_env(SHARED_DIR, "", repo_root=REPO_ROOT)
         env.setdefault("PYTHONUTF8", "1")
-        return subprocess.run([sys.executable, str(script), *args[1:]], cwd=str(REPO_ROOT), env=env).returncode
+        return subprocess.run([_resolve_python_exe(env), str(script), *args[1:]], cwd=str(REPO_ROOT), env=env).returncode
 
     if cmd == "health":
         p = argparse.ArgumentParser(prog="run.py health")

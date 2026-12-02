@@ -905,16 +905,17 @@ def run_fetch() -> int:
         return 0
 
     if not _proxy_ok():
-        print(f"=== SKIP_PROXY === {_PROXY}")
+        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
         return 0
 
     try:
         context, metrics = gather()
     except Exception as e:
+        safe_err = redact_secrets(str(e))
         print("=== FEED_ERROR ===")
-        print(f"拉取 X List 失败：{e}")
-        write_log("WARN", f"X List 拉取失败，未发送：{e}")
-        return 0
+        print(f"拉取 X List 失败：{safe_err}")
+        write_log("FAIL", f"X List 拉取失败，未发送：{safe_err}")
+        return 1
 
     if metrics["tweets"] == 0:
         print("=== NO_TWEETS ===")
