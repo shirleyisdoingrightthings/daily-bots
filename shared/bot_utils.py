@@ -45,6 +45,8 @@ import hashlib
 import tempfile
 import functools
 import threading
+import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -108,6 +110,45 @@ def get_thread_session(
     if headers:
         sess.headers.update(dict(headers))
     return sess
+
+
+def parallel_map(
+    fn,
+    items,
+    *,
+    max_workers: int = 8,
+    total_timeout: float | None = None,
+    default=None,
+    on_error=None,
+) -> list:
+    """Bounded concurrent map with hard wall-clock total_timeout and non-blocking shutdown."""
+    items_list = list(items)
+    if not items_list:
+        return []
+    workers = max(1, min(int(max_workers), len(items_list)))
+    pool = ThreadPoolExecutor(max_workers=workers)
+    results = [default] * len(items_list)
+    try:
+        fut_to_idx = {pool.submit(fn, item): (idx, item) for idx, item in enumerate(items_list)}
+        done, not_done = concurrent.futures.wait(fut_to_idx.keys(), timeout=total_timeout)
+        for fut in not_done:
+            fut.cancel()
+        ordered_futs = sorted(fut_to_idx.items(), key=lambda kv: kv[1][0])
+        for fut, (idx, item) in ordered_futs:
+            if fut in done:
+                try:
+                    results[idx] = fut.result()
+                except Exception as exc:
+                    if on_error is not None:
+                        on_error(item, exc)
+                    results[idx] = default
+            else:
+                if on_error is not None:
+                    on_error(item, TimeoutError(f"parallel_map timed out after {total_timeout}s"))
+                results[idx] = default
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return results
 
 _SECRET_URL_RE = re.compile(r"(/open-apis/bot/v2/hook/)[A-Za-z0-9_-]+")
 _SECRET_USERINFO_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
@@ -402,6 +443,7 @@ def fetch_article_text(url: str, timeout: int = 10,
     """best-effort 抓文章正文；失败/被墙/非 HTML/超大文件/正文过短一律返回 ""（调用方回退 RSS 摘要）。"""
     if not url:
         return ""
+    deadline = time.monotonic() + max(float(timeout), 3.0)
     try:
         with get_thread_session().get(
             url,
@@ -418,6 +460,8 @@ def fetch_article_text(url: str, timeout: int = 10,
             chunks: list[bytes] = []
             total = 0
             for chunk in resp.iter_content(chunk_size=65536):
+                if time.monotonic() >= deadline:
+                    break
                 if not chunk:
                     continue
                 chunks.append(chunk)

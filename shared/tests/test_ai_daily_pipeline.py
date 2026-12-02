@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -570,6 +571,117 @@ class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
         self.assertNotIn("u:p", logged[0][1])
         self.assertIn("Bearer ***", logged[0][1])
         self.assertIn("https://***:***@proxy:8080", logged[0][1])
+
+
+class TestParallelFetchHardening(unittest.TestCase):
+    def test_parallel_map_enforces_total_timeout_without_blocking_on_hung_worker(self):
+        unblock = threading.Event()
+        errors = []
+
+        def worker(item):
+            if item == "slow":
+                unblock.wait(3.0)
+                return "late"
+            return f"ok-{item}"
+
+        t0 = time.monotonic()
+        try:
+            res = bu.parallel_map(
+                worker,
+                ["slow", "fast"],
+                max_workers=2,
+                total_timeout=0.15,
+                default="TIMED_OUT",
+                on_error=lambda item, exc: errors.append((item, type(exc).__name__)),
+            )
+            elapsed = time.monotonic() - t0
+        finally:
+            unblock.set()
+
+        self.assertLess(elapsed, 0.6)
+        self.assertEqual(res, ["TIMED_OUT", "ok-fast"])
+        self.assertEqual(errors, [("slow", "TimeoutError")])
+
+    def test_parallel_map_isolates_per_item_exceptions(self):
+        errors = []
+
+        def worker(x):
+            if x == 2:
+                raise ValueError("boom")
+            return x * 10
+
+        res = bu.parallel_map(
+            worker,
+            [1, 2, 3],
+            max_workers=3,
+            total_timeout=2.0,
+            default=-1,
+            on_error=lambda item, exc: errors.append((item, type(exc).__name__, str(exc))),
+        )
+        self.assertEqual(res, [10, -1, 30])
+        self.assertEqual(errors, [(2, "ValueError", "boom")])
+
+    def test_fetch_article_text_respects_wall_clock_deadline(self):
+        clock = [1000.0]
+
+        class _FakeTime:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return clock[0]
+
+        chunks_pulled = [0]
+        first_para = b"<html><body><p>" + (b"alpha beta gamma " * 25) + b"</p>"
+
+        def _trickle_chunks(chunk_size=65536):
+            chunks_pulled[0] += 1
+            clock[0] += 1.0
+            yield first_para
+            chunks_pulled[0] += 1
+            clock[0] += 15.0  # sleeps past 10s deadline before yielding chunk 2
+            yield b"<p>should not be appended after deadline</p>"
+            chunks_pulled[0] += 1
+            yield b"<p>must never be pulled</p>"
+
+        mock_resp = MagicMock(
+            status_code=200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            encoding="utf-8",
+        )
+        mock_resp.iter_content.side_effect = _trickle_chunks
+        mock_cm = MagicMock()
+        mock_cm.__enter__.return_value = mock_resp
+        mock_cm.__exit__.return_value = False
+        mock_sess = MagicMock()
+        mock_sess.get.return_value = mock_cm
+
+        with patch.object(bu, "time", _FakeTime()), \
+             patch.object(bu, "get_thread_session", return_value=mock_sess):
+            txt = bu.fetch_article_text("https://example.com/slow-stream", timeout=10, min_chars=50)
+
+        self.assertEqual(chunks_pulled[0], 2)
+        self.assertIn("alpha beta gamma", txt)
+        self.assertNotIn("should not be appended", txt)
+
+        # Also verify if chunk 1 itself arrives after deadline, reading aborts immediately
+        clock[0] = 2000.0
+        stalled_pulled = [0]
+
+        def _stalled_first_chunk(chunk_size=65536):
+            stalled_pulled[0] += 1
+            clock[0] += 15.0
+            yield first_para
+            stalled_pulled[0] += 1
+            yield b"<p>never reached</p>"
+
+        mock_resp.iter_content.side_effect = _stalled_first_chunk
+        with patch.object(bu, "time", _FakeTime()), \
+             patch.object(bu, "get_thread_session", return_value=mock_sess):
+            txt2 = bu.fetch_article_text("https://example.com/stalled", timeout=10, min_chars=50)
+
+        self.assertEqual(stalled_pulled[0], 1)
+        self.assertEqual(txt2, "")
 
 
 if __name__ == "__main__":

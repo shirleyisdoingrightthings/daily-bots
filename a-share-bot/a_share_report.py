@@ -21,6 +21,7 @@ import re
 import sys
 import time
 import traceback
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,7 @@ from bot_utils import (
     get_thread_session,
     make_logger,
     make_pending_saver,
+    parallel_map,
     redact_secrets,
     sanitize_html,
     send_feishu,
@@ -291,10 +293,10 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
     if not codes:
         return {}
     unique_codes = list(dict.fromkeys(codes))
-    out: dict[str, dict[str, Any]] = {}
-    batch_size = 55
-    for i in range(0, len(unique_codes), batch_size):
-        batch = unique_codes[i : i + batch_size]
+    batch_size = 50
+    batches = [unique_codes[i : i + batch_size] for i in range(0, len(unique_codes), batch_size)]
+
+    def _fetch_batch(batch: list[str]) -> dict[str, dict[str, Any]]:
         url = "https://qt.gtimg.cn/q=" + ",".join(batch)
         resp = None
         for attempt in range(3):
@@ -310,7 +312,8 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
                 else:
                     time.sleep(0.8 * (attempt + 1))
         if resp is None:
-            continue
+            return {}
+        batch_out: dict[str, dict[str, Any]] = {}
         for line in resp.text.splitlines():
             line = line.strip()
             if not line.startswith("v_"):
@@ -334,7 +337,7 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
             raw_amount = _safe_float(parts[37]) if len(parts) > 37 else 0.0
             amount_yi = raw_amount / 1e4 if raw_amount else 0.0
 
-            out[code] = {
+            batch_out[code] = {
                 "code": code,
                 "name": name,
                 "last": last,
@@ -349,6 +352,13 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
                 "amount_yi": amount_yi,
                 "time": parts[30] if len(parts) > 30 else "",
             }
+        return batch_out
+
+    parts = parallel_map(_fetch_batch, batches, max_workers=4, total_timeout=20, default={})
+    out: dict[str, dict[str, Any]] = {}
+    for part in parts:
+        if part:
+            out.update(part)
     return out
 
 
@@ -999,63 +1009,74 @@ def fetch_sina_telegraph(
         if session_mode == "premarket"
         else [(10, "A股市场", 30, 1), (4, "公司/行业", 30, 1), (0, "宏观/政策", 40, 1)]
     )
-    for tag_id, tag_label, pg_size, max_pages in feed_specs:
-        for page in range(1, max_pages + 1):
-            url = (
-                "https://zhibo.sina.com.cn/api/zhibo/feed"
-                f"?page={page}&page_size={pg_size}&zhibo_id=152&tag_id={tag_id}&dire=f&dpc=1"
-            )
-            try:
-                resp = _direct_session().get(url, headers={"User-Agent": _UA}, timeout=10)
-                resp.raise_for_status()
-                feed_list = (
-                    resp.json()
-                    .get("result", {})
-                    .get("data", {})
-                    .get("feed", {})
-                    .get("list", [])
-                )
-                for row in feed_list:
-                    rich = row.get("rich_text") or ""
-                    txt = re.sub(r"<[^>]+>", "", html.unescape(rich)).strip()
-                    txt = re.sub(r"\s+", " ", txt)
-                    ctime = (row.get("create_time") or "").strip()
-                    dt = _parse_sina_ctime(ctime)
-                    if dt is not None and dt < cutoff:
-                        continue
-                    # 盘前模式严控上界 <= 今日 09:24，排除午评/盘中快讯混入盘前电报
-                    if session_mode == "premarket" and dt is not None and dt >= premarket_upper:
-                        continue
-                    if len(txt) < 20:
-                        continue
-                    hits_core = any(nm in txt for nm in core_names)
-                    if _SINA_NOISE_RE.search(txt) and not hits_core:
-                        continue
-                    # 全频道封杀非系统性小国利率/外围口水；对非 tag_id=10（A股市场）严格要求命中中国或核心全球宏观白名单
-                    if _SINA_MINOR_COUNTRY_NOISE_RE.search(txt) and not hits_core:
-                        continue
-                    if tag_id != 10 and not (_SINA_GLOBAL_RELEVANT_RE.search(txt) or hits_core):
-                        continue
-                    key = re.sub(r"[【】\[\]\s，。,:：]", "", txt)[:32]
-                    if key in seen:
-                        continue
-                    seen.add(key)
+    tasks = [
+        (tag_id, tag_label, pg_size, page)
+        for tag_id, tag_label, pg_size, max_pages in feed_specs
+        for page in range(1, max_pages + 1)
+    ]
 
-                    sort_dt = dt or datetime.min
-                    in_overnight = bool(
-                        session_mode == "premarket"
-                        and dt is not None
-                        and post_close_start <= dt < premarket_upper
-                    )
-                    win_tag = " · 盘后-盘前" if in_overnight else ""
-                    is_tier0 = bool(_SINA_TIER0_POLICY_RE.search(txt))
-                    is_high = is_tier0 or bool(_SINA_HIGH_SIGNAL_RE.search(txt) or hits_core)
-                    tier = 2 if is_tier0 else (1 if is_high else 0)
-                    max_len = 500 if is_tier0 else 280
-                    tier_tag = " · ★政策/宏观" if is_tier0 else ""
-                    collected.append((tier, sort_dt, ctime, f"[{ctime} · {tag_label}{win_tag}{tier_tag}] {txt[:max_len]}"))
-            except Exception as exc:
-                print(f"[WARN] 新浪 7x24 电报(tag={tag_id}, p={page})抓取异常: {exc}", file=sys.stderr)
+    def _fetch_page(task: tuple[int, str, int, int]) -> list[dict[str, Any]]:
+        tag_id, _tag_label, pg_size, page = task
+        url = (
+            "https://zhibo.sina.com.cn/api/zhibo/feed"
+            f"?page={page}&page_size={pg_size}&zhibo_id=152&tag_id={tag_id}&dire=f&dpc=1"
+        )
+        try:
+            resp = _direct_session().get(url, headers={"User-Agent": _UA}, timeout=10)
+            resp.raise_for_status()
+            return (
+                resp.json()
+                .get("result", {})
+                .get("data", {})
+                .get("feed", {})
+                .get("list", [])
+            ) or []
+        except Exception as exc:
+            print(f"[WARN] 新浪 7x24 电报(tag={tag_id}, p={page})抓取异常: {exc}", file=sys.stderr)
+            return []
+
+    page_results = parallel_map(_fetch_page, tasks, max_workers=5, total_timeout=20, default=[])
+
+    for (tag_id, tag_label, _pg_size, _page), feed_list in zip(tasks, page_results):
+        for row in (feed_list or []):
+            rich = row.get("rich_text") or ""
+            txt = re.sub(r"<[^>]+>", "", html.unescape(rich)).strip()
+            txt = re.sub(r"\s+", " ", txt)
+            ctime = (row.get("create_time") or "").strip()
+            dt = _parse_sina_ctime(ctime)
+            if dt is not None and dt < cutoff:
+                continue
+            # 盘前模式严控上界 <= 今日 09:24，排除午评/盘中快讯混入盘前电报
+            if session_mode == "premarket" and dt is not None and dt >= premarket_upper:
+                continue
+            if len(txt) < 20:
+                continue
+            hits_core = any(nm in txt for nm in core_names)
+            if _SINA_NOISE_RE.search(txt) and not hits_core:
+                continue
+            # 全频道封杀非系统性小国利率/外围口水；对非 tag_id=10（A股市场）严格要求命中中国或核心全球宏观白名单
+            if _SINA_MINOR_COUNTRY_NOISE_RE.search(txt) and not hits_core:
+                continue
+            if tag_id != 10 and not (_SINA_GLOBAL_RELEVANT_RE.search(txt) or hits_core):
+                continue
+            key = re.sub(r"[【】\[\]\s，。,:：]", "", txt)[:32]
+            if key in seen:
+                continue
+            seen.add(key)
+
+            sort_dt = dt or datetime.min
+            in_overnight = bool(
+                session_mode == "premarket"
+                and dt is not None
+                and post_close_start <= dt < premarket_upper
+            )
+            win_tag = " · 盘后-盘前" if in_overnight else ""
+            is_tier0 = bool(_SINA_TIER0_POLICY_RE.search(txt))
+            is_high = is_tier0 or bool(_SINA_HIGH_SIGNAL_RE.search(txt) or hits_core)
+            tier = 2 if is_tier0 else (1 if is_high else 0)
+            max_len = 500 if is_tier0 else 280
+            tier_tag = " · ★政策/宏观" if is_tier0 else ""
+            collected.append((tier, sort_dt, ctime, f"[{ctime} · {tag_label}{win_tag}{tier_tag}] {txt[:max_len]}"))
 
     # 先保底 Tier-0 政策重磅（最多 10 条），再按高优与时间倒序补齐
     tier0 = sorted([c for c in collected if c[0] == 2], key=lambda x: (x[1], x[2]), reverse=True)[:12]
@@ -1489,19 +1510,28 @@ def run_fetch(session_mode: str) -> int:
     for _sec in cn_pool_sectors["gainers"] + cn_pool_sectors["losers"]:
         top_pool_fams.add(_industry_family_key(_sec["name"]))
 
-    # 并行抓取：新浪跨资产/期指 + OKX BTC 24h + 东财宽度/涨跌停 + 东财行业榜(去重) + 东财25日精确两市成交额 + 6大指数255日技术
+    # 并行抓取：新浪跨资产/期指 + OKX BTC 24h + 东财宽度/涨跌停 + 东财行业榜(去重) + 东财25日精确两市成交额 + 新浪7x24电报 + 6大指数255日技术
     trade_date_for_em = (
         _prev_cn_trading_day(now).strftime("%Y%m%d")
         if is_premarket_intraday
         else (sh_date or today_compact)
     )
     ma_detail_map: dict[str, dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=9) as pool:
+    sina_macro: dict[str, dict[str, Any]] = {}
+    btc_rt: dict[str, Any] | None = None
+    em_breadth: dict[str, Any] = {}
+    em_sectors: dict[str, Any] | None = None
+    em_turnover_hist: dict[str, float] = {}
+    telegraph: list[str] = []
+
+    pool = ThreadPoolExecutor(max_workers=12)
+    try:
         fut_macro = pool.submit(fetch_sina_macro_and_futures)
         fut_btc = pool.submit(fetch_btc_realtime)
         fut_em_br = pool.submit(fetch_eastmoney_breadth_and_limits, trade_date_for_em)
         fut_em_sec = pool.submit(fetch_eastmoney_sectors_top3, top_pool_fams)
         fut_em_turn = pool.submit(fetch_eastmoney_turnover_history)
+        fut_tele = pool.submit(fetch_sina_telegraph, limit=35, session_mode=session_mode, now_dt=now)
         ma_futs = {
             c: pool.submit(
                 fetch_ma_trend_detail,
@@ -1514,15 +1544,42 @@ def run_fetch(session_mode: str) -> int:
             )
             for c in MA_TARGET_INDICES
         }
-        sina_macro = fut_macro.result()
-        btc_rt = fut_btc.result()
-        em_breadth = fut_em_br.result()
-        em_sectors = fut_em_sec.result()
-        em_turnover_hist = fut_em_turn.result()
-        for c, fut in ma_futs.items():
-            ma_detail_map[c] = fut.result()
+        all_futs = [
+            fut_macro,
+            fut_btc,
+            fut_em_br,
+            fut_em_sec,
+            fut_em_turn,
+            fut_tele,
+            *ma_futs.values(),
+        ]
+        done, not_done = concurrent.futures.wait(all_futs, timeout=35)
+        for fut in not_done:
+            fut.cancel()
 
-    telegraph = fetch_sina_telegraph(limit=35, session_mode=session_mode, now_dt=now)
+        def _collect_fut(fut, default, label: str, *, allow_none: bool = False):
+            if fut not in done:
+                print(f"[WARN] {label} 抓取超时 (35s)，平滑降级跳过", file=sys.stderr)
+                return default
+            try:
+                res = fut.result()
+                if res is None and not allow_none:
+                    return default
+                return res
+            except Exception as exc:
+                print(f"[WARN] {label} 抓取异常，平滑降级跳过: {exc}", file=sys.stderr)
+                return default
+
+        sina_macro = _collect_fut(fut_macro, {}, "新浪跨资产/期指")
+        btc_rt = _collect_fut(fut_btc, None, "BTC实时行情", allow_none=True)
+        em_breadth = _collect_fut(fut_em_br, {}, "东财市场宽度")
+        em_sectors = _collect_fut(fut_em_sec, None, "东财行业榜", allow_none=True)
+        em_turnover_hist = _collect_fut(fut_em_turn, {}, "东财25日成交额")
+        telegraph = _collect_fut(fut_tele, [], "新浪7x24电报")
+        for c, fut in ma_futs.items():
+            ma_detail_map[c] = _collect_fut(fut, {}, f"255日技术({c})")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     exa_catalyst_block = ""
     exa_macro_lines: list[str] = []

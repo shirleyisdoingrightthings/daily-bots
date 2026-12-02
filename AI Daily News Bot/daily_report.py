@@ -20,7 +20,6 @@ import json
 import argparse
 import traceback
 import requests
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -36,7 +35,7 @@ from bot_utils import (sanitize_html, fetch_rss, parse_entry_date,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, record_daily_ledger,
-                       get_thread_session,
+                       get_thread_session, parallel_map,
                        format_recent_self_headlines,
                        validate_draft_freshness_and_identity,
                        redact_secrets)
@@ -198,55 +197,79 @@ def fetch_tldr() -> list:
     import feedparser
     now = datetime.now(timezone.utc)
     out = []
-    for slug in TLDR_SLUGS:
+
+    def _fetch_slug_rss(slug: str) -> list:
         try:
-            issues = fetch_rss(f"https://tldr.tech/api/rss/{slug}", limit=5)
+            return fetch_rss(f"https://tldr.tech/api/rss/{slug}", limit=5)
         except Exception as exc:
             print(f"  ✗ TLDR/{slug} RSS 失败：{exc}", file=sys.stderr)
-            continue
-        for issue in issues:
+            return []
+
+    rss_lists = parallel_map(
+        _fetch_slug_rss,
+        TLDR_SLUGS,
+        max_workers=2,
+        total_timeout=20,
+        default=[],
+    )
+
+    page_jobs = []
+    for slug, issues in zip(TLDR_SLUGS, rss_lists):
+        for issue in (issues or []):
             dt = parse_entry_date(issue)
             if not dt or dt < now - timedelta(hours=TLDR_WINDOW_H):
                 continue
             page_url = getattr(issue, "link", "") or ""
             if not page_url:
                 continue
-            try:
-                page_html = _fetch_tldr_page(page_url, retries=2)
-            except Exception as exc:
-                print(f"  ✗ TLDR 落地页 {page_url} 失败：{exc}", file=sys.stderr)
+            page_jobs.append((slug, issue, page_url))
+
+    if not page_jobs:
+        return out
+
+    page_htmls = parallel_map(
+        lambda job: _fetch_tldr_page(job[2], retries=2),
+        page_jobs,
+        max_workers=6,
+        total_timeout=25,
+        default="",
+        on_error=lambda job, exc: print(f"  ✗ TLDR 落地页 {job[2]} 失败：{exc}", file=sys.stderr),
+    )
+
+    for (slug, issue, page_url), page_html in zip(page_jobs, page_htmls):
+        if not page_html:
+            continue
+        n = 0
+        for art in _TLDR_ART_RE.findall(page_html):
+            h3 = _TLDR_H3_RE.search(art)
+            href = _TLDR_HREF_RE.search(art)
+            if not (h3 and href):
                 continue
-            n = 0
-            for art in _TLDR_ART_RE.findall(page_html):
-                h3 = _TLDR_H3_RE.search(art)
-                href = _TLDR_HREF_RE.search(art)
-                if not (h3 and href):
-                    continue
-                raw_title = _tldr_text(h3.group(1))
-                # 广告条目：标题里带 (Sponsor)
-                if not raw_title or "(sponsor)" in raw_title.lower():
-                    continue
-                title = _strip_tldr_read_time(raw_title)
-                if not title:
-                    continue
-                link = _clean_tldr_link(href.group(1))
-                if not link:
-                    continue
-                body = _tldr_text(art)
-                # 摘要 = 去掉原始标题后的剩余正文
-                snippet = body.replace(raw_title, "", 1).strip()
-                e = feedparser.util.FeedParserDict({
-                    "title": title,
-                    "link": link,
-                    "summary": snippet[:1200],
-                    # 用当期的发布时间，落地页里没有逐条时间
-                    "published_parsed": getattr(issue, "published_parsed", None),
-                })
-                out.append(e)
-                n += 1
-                if n >= TLDR_MAX_PER_ISSUE:
-                    break
-            print(f"  ✓ {n} 条  TLDR/{slug} {page_url}", file=sys.stderr)
+            raw_title = _tldr_text(h3.group(1))
+            # 广告条目：标题里带 (Sponsor)
+            if not raw_title or "(sponsor)" in raw_title.lower():
+                continue
+            title = _strip_tldr_read_time(raw_title)
+            if not title:
+                continue
+            link = _clean_tldr_link(href.group(1))
+            if not link:
+                continue
+            body = _tldr_text(art)
+            # 摘要 = 去掉原始标题后的剩余正文
+            snippet = body.replace(raw_title, "", 1).strip()
+            e = feedparser.util.FeedParserDict({
+                "title": title,
+                "link": link,
+                "summary": snippet[:1200],
+                # 用当期的发布时间，落地页里没有逐条时间
+                "published_parsed": getattr(issue, "published_parsed", None),
+            })
+            out.append(e)
+            n += 1
+            if n >= TLDR_MAX_PER_ISSUE:
+                break
+        print(f"  ✓ {n} 条  TLDR/{slug} {page_url}", file=sys.stderr)
     return out
 
 
@@ -361,9 +384,17 @@ def build_ai_context(all_entries: list) -> tuple:
         src  = "正文" if body else "摘要"
         return f"[原始英文标题] {title}\n[链接] {url}\n[来源域名] {url_lower}\n[正文/摘要（{src}）] {text}\n----"
 
+    def _material_fallback(item):
+        title, url, url_lower, snippet = item
+        text = snippet[:500]
+        return f"[原始英文标题] {title}\n[链接] {url}\n[来源域名] {url_lower}\n[正文/摘要（摘要）] {text}\n----"
+
     if picked:
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            lines = list(ex.map(_material, picked))
+        raw_lines = parallel_map(_material, picked, max_workers=8, total_timeout=35, default=None)
+        lines = [
+            ln if ln is not None else _material_fallback(item)
+            for item, ln in zip(picked, raw_lines)
+        ]
 
     return "\n".join(lines), kept_per_source, drops
 
@@ -395,26 +426,43 @@ def fetch_news() -> tuple:
     # TLDR 排在最前：它是人工精选，且 build_ai_context 的单次运行内 URL 去重
     # 是"先到先得"——同一条新闻若 TLDR 和别的源都收了，先入列的这份会被保留，
     # 后面重复的直接丢。所以放最前 = 优先用 TLDR 那份（它指向一手源、带精选摘要）。
-    tldr_entries = fetch_tldr()
-    for e in tldr_entries:
-        e["__src"] = "tldr.tech"
-        e["__window_h"] = TLDR_WINDOW_H
-    all_entries.extend(tldr_entries)
-    fetched_counts["tldr.tech"] = len(tldr_entries)
-
+    fetch_tasks = [("tldr", None, None, TLDR_WINDOW_H)]
     for src in RSS_SOURCES:
         feed_url, limit = src[0], src[1]
         window_h = src[2] if len(src) > 2 else DEFAULT_WINDOW_H
-        entries = fetch_rss(feed_url, limit)
-        domain  = _source_label(feed_url)
-        # 给条目打上来源标记，供后续统计"过滤后每个源还剩几条"
-        for e in entries:
-            e["__src"]      = domain
-            e["__window_h"] = window_h
-        all_entries.extend(entries)
-        fetched_counts[domain] = fetched_counts.get(domain, 0) + len(entries)
-        note = "" if window_h == DEFAULT_WINDOW_H else f"（窗口 {window_h}h）"
-        print(f"  ✓ {len(entries)} 条  {feed_url}{note}", file=sys.stderr)
+        fetch_tasks.append(("rss", feed_url, limit, window_h))
+
+    def _run_source_task(task):
+        kind, feed_url, limit, _window_h = task
+        if kind == "tldr":
+            return fetch_tldr()
+        return fetch_rss(feed_url, limit)
+
+    source_results = parallel_map(
+        _run_source_task,
+        fetch_tasks,
+        max_workers=7,
+        total_timeout=35,
+        default=[],
+    )
+
+    for (kind, feed_url, _limit, window_h), entries in zip(fetch_tasks, source_results):
+        entries = entries or []
+        if kind == "tldr":
+            for e in entries:
+                e["__src"] = "tldr.tech"
+                e["__window_h"] = TLDR_WINDOW_H
+            all_entries.extend(entries)
+            fetched_counts["tldr.tech"] = len(entries)
+        else:
+            domain = _source_label(feed_url)
+            for e in entries:
+                e["__src"] = domain
+                e["__window_h"] = window_h
+            all_entries.extend(entries)
+            fetched_counts[domain] = fetched_counts.get(domain, 0) + len(entries)
+            note = "" if window_h == DEFAULT_WINDOW_H else f"（窗口 {window_h}h）"
+            print(f"  ✓ {len(entries)} 条  {feed_url}{note}", file=sys.stderr)
 
     print(f"\n📰 共抓取 {len(all_entries)} 条，整理过滤中...", file=sys.stderr)
     ai_context, kept_per_source, drops = build_ai_context(all_entries)

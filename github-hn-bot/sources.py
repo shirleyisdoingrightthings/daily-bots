@@ -18,6 +18,7 @@ import html
 import re
 import sys
 import time
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from typing import Any
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import X_POST_RE, fetch_article_text, get_thread_session
+from bot_utils import X_POST_RE, fetch_article_text, get_thread_session, parallel_map
 from bot_utils import url_key as _base_url_key
 
 
@@ -224,23 +225,35 @@ def fetch_github_trending(
 
     # 全局榜新星不足时，自动补抓 Python / TypeScript 趋势榜挖掘新面孔
     if len(fresh_repos) < min_fresh:
-        for lang_slug, tag in (("python", "Python 趋势补盲"), ("typescript", "TypeScript 趋势补盲")):
+        lang_specs = (("python", "Python 趋势补盲"), ("typescript", "TypeScript 趋势补盲"))
+
+        def _fetch_lang_sub(spec: tuple[str, str]) -> list[dict[str, Any]]:
+            lang_slug, tag = spec
+            sub_url = f"https://github.com/trending/{lang_slug}?since={since}"
+            sub_resp = _get_with_retry(sub_url, timeout=20, retries=1)
+            return _parse_trending_html(sub_resp.text, seen_history, source_tag=tag)
+
+        lang_results = parallel_map(
+            _fetch_lang_sub,
+            lang_specs,
+            max_workers=2,
+            total_timeout=25,
+            default=[],
+            on_error=lambda spec, exc: print(
+                f"  [WARN] GitHub 补盲分榜 {spec[0]} 抓取失败：{exc}", file=sys.stderr
+            ),
+        )
+        for sub_repos in lang_results:
+            for sr in (sub_repos or []):
+                rk = sr["repo"].lower()
+                if rk in seen_repo_names or sr.get("prev_date"):
+                    continue
+                seen_repo_names.add(rk)
+                fresh_repos.append(sr)
+                if len(fresh_repos) >= max_fresh:
+                    break
             if len(fresh_repos) >= max_fresh:
                 break
-            sub_url = f"https://github.com/trending/{lang_slug}?since={since}"
-            try:
-                sub_resp = _get_with_retry(sub_url, timeout=20, retries=1)
-                sub_repos = _parse_trending_html(sub_resp.text, seen_history, source_tag=tag)
-                for sr in sub_repos:
-                    rk = sr["repo"].lower()
-                    if rk in seen_repo_names or sr.get("prev_date"):
-                        continue
-                    seen_repo_names.add(rk)
-                    fresh_repos.append(sr)
-                    if len(fresh_repos) >= max_fresh:
-                        break
-            except Exception as exc:
-                print(f"  [WARN] GitHub 补盲分榜 {lang_slug} 抓取失败：{exc}", file=sys.stderr)
 
     fresh_repos = fresh_repos[:max_fresh]
     for idx, r in enumerate(fresh_repos, 1):
@@ -249,13 +262,15 @@ def fetch_github_trending(
     # 仅对新面孔并发拉取 README（若当天实在一个新面孔都没有，才兜底拉取前 3 个熟面孔）
     readme_targets = fresh_repos if fresh_repos else recurring_repos[:3]
     if readme_targets:
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            futs = [(r, pool.submit(_fetch_repo_readme, r["repo"])) for r in readme_targets]
-            for r, fut in futs:
-                try:
-                    r["readme_excerpt"] = fut.result(timeout=12)
-                except Exception:
-                    r["readme_excerpt"] = ""
+        readmes = parallel_map(
+            lambda r: _fetch_repo_readme(r["repo"]),
+            readme_targets,
+            max_workers=5,
+            total_timeout=25,
+            default="",
+        )
+        for r, txt in zip(readme_targets, readmes):
+            r["readme_excerpt"] = txt or ""
 
     combined = fresh_repos + recurring_repos
     return {
@@ -272,38 +287,65 @@ def _fetch_hn_item_details(item: dict[str, Any]) -> None:
     """补充单条 HN 帖子的外链正文摘要 + 按子回复热度重排的前 4 条核心评论。"""
     oid = item["id"]
     ext_url = item.get("url", "")
+    need_article = bool(ext_url and not ext_url.startswith("https://news.ycombinator.com"))
 
-    if ext_url and not ext_url.startswith("https://news.ycombinator.com"):
+    def _get_article() -> str:
         try:
-            item["article_excerpt"] = fetch_article_text(ext_url, timeout=8, max_chars=1000, min_chars=120)
+            return fetch_article_text(ext_url, timeout=8, max_chars=1000, min_chars=120)
         except Exception:
-            item["article_excerpt"] = ""
+            return ""
 
-    try:
-        resp = _http_session().get(
-            f"https://hn.algolia.com/api/v1/items/{oid}",
-            timeout=10,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if not item.get("article_excerpt") and data.get("text"):
-                item["article_excerpt"] = _clean_text(data.get("text", ""))[:1000]
-            children = data.get("children") or []
-            scored_comments: list[tuple[int, int, str]] = []
-            for idx, ch in enumerate(children):
-                c_text = _clean_text(ch.get("text") or "")
-                author = ch.get("author") or "anon"
-                if len(c_text) < 50:
-                    continue
-                sub_replies = len(ch.get("children") or [])
-                reply_tag = f"（{sub_replies} 条追评）" if sub_replies else ""
-                # 综合排序：有追评的争议/高互动评论优先，其次保持原始靠前位置
-                weight = sub_replies * 100 + min(len(c_text), 300) // 10 - idx * 3
-                scored_comments.append((weight, idx, f"@{author}{reply_tag}：{c_text[:360]}"))
-            scored_comments.sort(key=lambda x: (-x[0], x[1]))
-            item["top_comments"] = [c[2] for c in scored_comments[:4]]
-    except Exception:
-        pass
+    def _get_algolia():
+        try:
+            resp = _http_session().get(
+                f"https://hn.algolia.com/api/v1/items/{oid}",
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception:
+            pass
+        return None
+
+    data = None
+    if need_article:
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            fut_art = pool.submit(_get_article)
+            fut_alg = pool.submit(_get_algolia)
+            done, not_done = concurrent.futures.wait([fut_art, fut_alg], timeout=14)
+            for fut in not_done:
+                fut.cancel()
+            try:
+                item["article_excerpt"] = fut_art.result() if fut_art in done else ""
+            except Exception:
+                item["article_excerpt"] = ""
+            try:
+                data = fut_alg.result() if fut_alg in done else None
+            except Exception:
+                data = None
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    else:
+        data = _get_algolia()
+
+    if isinstance(data, dict):
+        if not item.get("article_excerpt") and data.get("text"):
+            item["article_excerpt"] = _clean_text(data.get("text", ""))[:1000]
+        children = data.get("children") or []
+        scored_comments: list[tuple[int, int, str]] = []
+        for idx, ch in enumerate(children):
+            c_text = _clean_text(ch.get("text") or "")
+            author = ch.get("author") or "anon"
+            if len(c_text) < 50:
+                continue
+            sub_replies = len(ch.get("children") or [])
+            reply_tag = f"（{sub_replies} 条追评）" if sub_replies else ""
+            # 综合排序：有追评的争议/高互动评论优先，其次保持原始靠前位置
+            weight = sub_replies * 100 + min(len(c_text), 300) // 10 - idx * 3
+            scored_comments.append((weight, idx, f"@{author}{reply_tag}：{c_text[:360]}"))
+        scored_comments.sort(key=lambda x: (-x[0], x[1]))
+        item["top_comments"] = [c[2] for c in scored_comments[:4]]
 
 
 def fetch_hn_top8(
@@ -328,26 +370,30 @@ def fetch_hn_top8(
         r.raise_for_status()
         return r.json()
 
-    api_tasks = {
-        "top": ("https://hacker-news.firebaseio.com/v0/topstories.json", 8),
-        "best": ("https://hacker-news.firebaseio.com/v0/beststories.json", 8),
-        "story": (f"https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i>{cutoff}&hitsPerPage=30", 15),
-        "front": ("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30", 15),
-    }
+    api_tasks = [
+        ("top", "https://hacker-news.firebaseio.com/v0/topstories.json", 8),
+        ("best", "https://hacker-news.firebaseio.com/v0/beststories.json", 8),
+        ("story", f"https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i>{cutoff}&hitsPerPage=30", 15),
+        ("front", "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30", 15),
+    ]
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futs = {k: pool.submit(_get_json, u, to) for k, (u, to) in api_tasks.items()}
-        for k, fut in futs.items():
-            try:
-                data = fut.result(timeout=16)
-                if k == "top" and isinstance(data, list):
-                    top_ids = {str(x) for x in data[:25]}
-                elif k == "best" and isinstance(data, list):
-                    best_ids = {str(x) for x in data[:25]}
-                elif isinstance(data, dict):
-                    algolia_hits.extend(data.get("hits") or [])
-            except Exception as exc:
-                print(f"[sources] HN API 请求异常 ({k}): {exc}", file=sys.stderr)
+    api_results = parallel_map(
+        lambda t: _get_json(t[1], t[2]),
+        api_tasks,
+        max_workers=4,
+        total_timeout=25,
+        default=None,
+        on_error=lambda t, exc: print(f"[sources] HN API 请求异常 ({t[0]}): {exc}", file=sys.stderr),
+    )
+    for (k, _u, _to), data in zip(api_tasks, api_results):
+        if data is None:
+            continue
+        if k == "top" and isinstance(data, list):
+            top_ids = {str(x) for x in data[:25]}
+        elif k == "best" and isinstance(data, list):
+            best_ids = {str(x) for x in data[:25]}
+        elif isinstance(data, dict):
+            algolia_hits.extend(data.get("hits") or [])
 
     by_id: dict[str, dict[str, Any]] = {}
     for h in algolia_hits:
@@ -416,13 +462,7 @@ def fetch_hn_top8(
     top_items = deduped[:fetch_cap]
 
     if top_items:
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            futs = [pool.submit(_fetch_hn_item_details, item) for item in top_items]
-            for fut in futs:
-                try:
-                    fut.result(timeout=18)
-                except Exception:
-                    pass
+        parallel_map(_fetch_hn_item_details, top_items, max_workers=6, total_timeout=25)
 
     return {
         "items": top_items,

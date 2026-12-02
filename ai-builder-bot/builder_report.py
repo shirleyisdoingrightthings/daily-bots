@@ -23,8 +23,10 @@ import os
 import plistlib
 import re
 import sys
+import threading
 import time
 import traceback
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -672,16 +674,6 @@ def _fetch_x_list_twitterapi(
     enriched_replies = 0
     if enrich_details and rows:
         article_rows = [r for r in rows if r.get("has_article") and not r.get("article_full_text")][:6]
-        for r in article_rows:
-            try:
-                a_title, full_art = _fetch_twitterapi_article(str(r["id"]), api_key)
-                if full_art:
-                    r["article_full_text"] = full_art[:_ARTICLE_EXCERPT_CHARS]
-                    if a_title and not r.get("article_title"):
-                        r["article_title"] = a_title
-                    enriched_articles += 1
-            except Exception as exc:
-                print(f"  [WARN] 拉取 X Article 详情失败 ({r['url']}): {exc}", file=sys.stderr)
 
         # 参照 HN 抓取评论区高赞回复：对讨论热度最高、且非冷饭的前 N 条高互动帖并发抓 Relevance 顶层回复
         # 同时限制单作者最多占 2 个评论抓槽，防止单个高频账号挤出其他高讨论帖
@@ -699,20 +691,6 @@ def _fetch_x_list_twitterapi(
             reply_candidates.append(r)
             if len(reply_candidates) >= _TOP_REPLY_FETCH_LIMIT:
                 break
-        if reply_candidates:
-            with ThreadPoolExecutor(max_workers=4) as ex:
-                rfuts = [
-                    (r, ex.submit(_fetch_tweet_top_replies, str(r["id"]), r["handle"], api_key))
-                    for r in reply_candidates
-                ]
-                for r, fut in rfuts:
-                    try:
-                        reps = fut.result(timeout=22) or []
-                        if reps:
-                            r["top_replies"] = reps
-                            enriched_replies += 1
-                    except Exception as exc:
-                        print(f"  [WARN] 拉取高赞评论失败 ({r['url']}): {exc}", file=sys.stderr)
 
         ext_tasks: list[tuple[dict, str]] = []
         seen_ext: set[str] = set()
@@ -729,20 +707,68 @@ def _fetch_x_list_twitterapi(
             if len(ext_tasks) >= 8:
                 break
 
-        if ext_tasks:
-            with ThreadPoolExecutor(max_workers=5) as ex:
-                fut_map = [
-                    (r, u, ex.submit(fetch_article_text, u, 10, _EXT_BLOG_EXCERPT_CHARS, 180))
-                    for r, u in ext_tasks
-                ]
-                for r, u, fut in fut_map:
+        if article_rows or reply_candidates or ext_tasks:
+            twitter_sem = threading.Semaphore(5)
+
+            def _fetch_article_limited(row_obj: dict):
+                with twitter_sem:
+                    return _fetch_twitterapi_article(str(row_obj["id"]), api_key)
+
+            def _fetch_replies_limited(row_obj: dict):
+                with twitter_sem:
+                    return _fetch_tweet_top_replies(str(row_obj["id"]), row_obj["handle"], api_key)
+
+            def _fetch_ext_blog(ext_u: str):
+                return fetch_article_text(ext_u, 10, _EXT_BLOG_EXCERPT_CHARS, 180)
+
+            pool = ThreadPoolExecutor(max_workers=8)
+            try:
+                art_futs = [(r, pool.submit(_fetch_article_limited, r)) for r in article_rows]
+                rep_futs = [(r, pool.submit(_fetch_replies_limited, r)) for r in reply_candidates]
+                ext_futs = [(r, u, pool.submit(_fetch_ext_blog, u)) for r, u in ext_tasks]
+                all_futs = [f for _, f in art_futs] + [f for _, f in rep_futs] + [f for _, _, f in ext_futs]
+                done, not_done = concurrent.futures.wait(all_futs, timeout=45)
+                for fut in not_done:
+                    fut.cancel()
+
+                for r, fut in art_futs:
+                    if fut not in done:
+                        print(f"  [WARN] 拉取 X Article 详情超时 ({r['url']})", file=sys.stderr)
+                        continue
                     try:
-                        txt = (fut.result(timeout=12) or "").strip()
+                        a_title, full_art = fut.result()
+                        if full_art:
+                            r["article_full_text"] = full_art[:_ARTICLE_EXCERPT_CHARS]
+                            if a_title and not r.get("article_title"):
+                                r["article_title"] = a_title
+                            enriched_articles += 1
+                    except Exception as exc:
+                        print(f"  [WARN] 拉取 X Article 详情失败 ({r['url']}): {exc}", file=sys.stderr)
+
+                for r, fut in rep_futs:
+                    if fut not in done:
+                        print(f"  [WARN] 拉取高赞评论超时 ({r['url']})", file=sys.stderr)
+                        continue
+                    try:
+                        reps = fut.result() or []
+                        if reps:
+                            r["top_replies"] = reps
+                            enriched_replies += 1
+                    except Exception as exc:
+                        print(f"  [WARN] 拉取高赞评论失败 ({r['url']}): {exc}", file=sys.stderr)
+
+                for r, u, fut in ext_futs:
+                    if fut not in done:
+                        continue
+                    try:
+                        txt = (fut.result() or "").strip()
                         if txt:
                             r["ext_excerpts"].append((u, txt))
                             enriched_blogs += 1
                     except Exception:
                         pass
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
     stats = {
         "backend": "twitterapi.io",

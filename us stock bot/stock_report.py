@@ -35,6 +35,7 @@ import json
 import argparse
 import traceback
 import requests
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,6 +54,7 @@ from bot_utils import (sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        make_logger, make_pending_saver, proxy_ok,
                        redact_secrets,
                        emit_fetch_output, get_thread_session,
+                       parallel_map,
                        exa_enrich_enabled, exa_fetch_contents,
                        exa_search_fallback, exa_agent_verify_catalysts,
                        format_exa_catalyst_block)
@@ -228,10 +230,13 @@ def _num(s):
 @with_retry(max_retries=2, base_delay=5, exceptions=(Exception,))
 def fetch_quotes(symbols: list) -> dict:
     """分批取回全部标的行情（每批最多 50 个，防止加入大型自选股池后 URL 超长），返回 {symbol: quote_dict}。"""
-    merged: dict = {}
+    if not symbols:
+        return {}
     batch_size = 50
-    for i in range(0, len(symbols), batch_size):
-        chunk = symbols[i:i + batch_size]
+    batches = [symbols[i:i + batch_size] for i in range(0, len(symbols), batch_size)]
+    errors: list[Exception] = []
+
+    def _fetch_batch(chunk: list) -> dict:
         url = CNBC_QUOTE_URL.format(syms="|".join(chunk))
         resp = _http_session().get(url, headers={"User-Agent": _UA}, timeout=20)
         resp.raise_for_status()
@@ -239,10 +244,27 @@ def fetch_quotes(symbols: list) -> dict:
         quotes = data.get("FormattedQuoteResult", {}).get("FormattedQuote", [])
         if isinstance(quotes, dict):          # 单标的时 CNBC 返回对象而非数组
             quotes = [quotes]
+        batch_out: dict = {}
         for q in quotes:
             sym = q.get("symbol")
             if sym:
-                merged[sym] = q
+                batch_out[sym] = q
+        return batch_out
+
+    parts = parallel_map(
+        _fetch_batch,
+        batches,
+        max_workers=4,
+        total_timeout=18,
+        default=None,
+        on_error=lambda _chunk, exc: errors.append(exc),
+    )
+    if errors:
+        raise errors[0]
+    merged: dict = {}
+    for part in parts:
+        if part:
+            merged.update(part)
     return merged
 
 
@@ -334,58 +356,94 @@ def session_date(quotes: dict) -> str:
     return ""
 
 
+def _format_oi_chg_str(oi_usd_chg: float | None, spot_chg: float | None) -> str:
+    if oi_usd_chg is None:
+        return "未知"
+    if spot_chg is not None and (1.0 + spot_chg / 100.0) > 0:
+        oi_coin_chg = ((1.0 + oi_usd_chg / 100.0) / (1.0 + spot_chg / 100.0) - 1.0) * 100.0
+        return f"币本位{oi_coin_chg:+.2f}% (USD {oi_usd_chg:+.2f}%)"
+    return f"USD {oi_usd_chg:+.2f}%"
+
+
+def _apply_spot_to_perp_oi(perp: dict, spot_map: dict[str, float | None]) -> None:
+    for ccy, pm in (perp or {}).items():
+        if not isinstance(pm, dict):
+            continue
+        oi_str = str(pm.get("oi_24h_chg") or "")
+        m = re.match(r"^USD\s+([+-]?\d+(?:\.\d+)?)%$", oi_str)
+        if not m:
+            continue
+        spot_chg = spot_map.get(ccy)
+        if spot_chg is not None:
+            pm["oi_24h_chg"] = _format_oi_chg_str(float(m.group(1)), spot_chg)
+
+
 def _fetch_crypto_perp_metrics(spot_chg_map: dict[str, float | None] | None = None) -> dict:
     """抓取 BTC/ETH 永续合约年化资金费率与 24h 持仓量（OI）变化%（显式按时间戳排序并换算币本位 OI 剔除币价涨跌错觉）。"""
     spot_map = spot_chg_map or {}
     out: dict = {}
-    for ccy, inst in (("BTC", "BTC-USDT-SWAP"), ("ETH", "ETH-USDT-SWAP")):
-        try:
-            r_fr = _http_session().get(
-                f"https://www.okx.com/api/v5/public/funding-rate?instId={inst}",
-                headers={"User-Agent": _UA},
-                timeout=8,
-            )
-            r_fr.raise_for_status()
-            fr_rows = r_fr.json().get("data") or []
-            if not fr_rows:
-                continue
-            ann_fr = float(fr_rows[0]["fundingRate"]) * 3.0 * 365.0 * 100.0
 
-            oi_chg_str = "未知"
+    def _fetch_okx_part(task: tuple[str, str, str]):
+        ccy, inst, kind = task
+        if kind == "fr":
             try:
-                r_oi = _http_session().get(
-                    f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy={ccy}&period=1H",
+                r_fr = _http_session().get(
+                    f"https://www.okx.com/api/v5/public/funding-rate?instId={inst}",
                     headers={"User-Agent": _UA},
                     timeout=8,
                 )
-                r_oi.raise_for_status()
-                raw_rows = r_oi.json().get("data") or []
-                parsed_rows = []
-                for row in raw_rows:
-                    if len(row) >= 2:
-                        try:
-                            parsed_rows.append((int(row[0]), float(row[1])))
-                        except (TypeError, ValueError):
-                            continue
-                # 显式按毫秒时间戳降序排列，精确匹配最接近 24 小时前的数据点（杜绝索引偏移）
-                parsed_rows.sort(key=lambda x: x[0], reverse=True)
-                if len(parsed_rows) >= 2:
-                    ts_now, oi_now = parsed_rows[0]
-                    target_ts = ts_now - 86_400_000
-                    prev_row = min(parsed_rows[1:], key=lambda x: abs(x[0] - target_ts))
-                    if abs(prev_row[0] - target_ts) <= 3 * 3_600_000 and prev_row[1] > 0:
-                        oi_usd_chg = (oi_now - prev_row[1]) / prev_row[1] * 100.0
-                        spot_chg = spot_map.get(ccy)
-                        if spot_chg is not None and (1.0 + spot_chg / 100.0) > 0:
-                            oi_coin_chg = ((1.0 + oi_usd_chg / 100.0) / (1.0 + spot_chg / 100.0) - 1.0) * 100.0
-                            oi_chg_str = f"币本位{oi_coin_chg:+.2f}% (USD {oi_usd_chg:+.2f}%)"
-                        else:
-                            oi_chg_str = f"USD {oi_usd_chg:+.2f}%"
+                r_fr.raise_for_status()
+                fr_rows = r_fr.json().get("data") or []
+                if not fr_rows:
+                    return None
+                return float(fr_rows[0]["fundingRate"]) * 3.0 * 365.0 * 100.0
             except Exception:
-                pass
-            out[ccy] = {"ann_funding": f"{ann_fr:+.2f}%", "oi_24h_chg": oi_chg_str, "venue": "OKX"}
+                return None
+
+        try:
+            r_oi = _http_session().get(
+                f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy={ccy}&period=1H",
+                headers={"User-Agent": _UA},
+                timeout=8,
+            )
+            r_oi.raise_for_status()
+            raw_rows = r_oi.json().get("data") or []
+            parsed_rows = []
+            for row in raw_rows:
+                if len(row) >= 2:
+                    try:
+                        parsed_rows.append((int(row[0]), float(row[1])))
+                    except (TypeError, ValueError):
+                        continue
+            # 显式按毫秒时间戳降序排列，精确匹配最接近 24 小时前的数据点（杜绝索引偏移）
+            parsed_rows.sort(key=lambda x: x[0], reverse=True)
+            if len(parsed_rows) >= 2:
+                ts_now, oi_now = parsed_rows[0]
+                target_ts = ts_now - 86_400_000
+                prev_row = min(parsed_rows[1:], key=lambda x: abs(x[0] - target_ts))
+                if abs(prev_row[0] - target_ts) <= 3 * 3_600_000 and prev_row[1] > 0:
+                    return (oi_now - prev_row[1]) / prev_row[1] * 100.0
         except Exception:
             pass
+        return None
+
+    okx_tasks = [
+        ("BTC", "BTC-USDT-SWAP", "fr"),
+        ("BTC", "BTC-USDT-SWAP", "oi"),
+        ("ETH", "ETH-USDT-SWAP", "fr"),
+        ("ETH", "ETH-USDT-SWAP", "oi"),
+    ]
+    okx_res = parallel_map(_fetch_okx_part, okx_tasks, max_workers=4, total_timeout=12, default=None)
+    for idx, ccy in enumerate(("BTC", "ETH")):
+        ann_fr = okx_res[idx * 2]
+        oi_usd_chg = okx_res[idx * 2 + 1]
+        if ann_fr is None:
+            continue
+        out[ccy] = {
+            "ann_funding": f"{ann_fr:+.2f}%",
+            "oi_24h_chg": _format_oi_chg_str(oi_usd_chg, spot_map.get(ccy)),
+            "venue": "OKX",
+        }
 
     if len(out) < 2:
         try:
@@ -414,55 +472,129 @@ def fetch_crypto_snapshot() -> dict:
     """抓取核心币价（BTC/ETH/SOL/BNB/XRP/HYPE）、全球加密市值/BTC 市占率、恐惧贪婪指数与永续合约资金费率/OI。
     任一子项失败均降级为“未知”，绝不阻断美股主流程。"""
     cg_headers = {"x-cg-demo-api-key": COINGECKO_API_KEY} if COINGECKO_API_KEY else {}
-    prices = {k: "未知" for k in ("BTC", "ETH", "SOL", "BNB", "XRP", "HYPE")}
-    btc_chg_num: float | None = None
-    eth_chg_num: float | None = None
-    try:
-        url = (
-            "https://api.coingecko.com/api/v3/simple/price"
-            "?ids=bitcoin,ethereum,solana,binancecoin,ripple,hyperliquid"
-            "&vs_currencies=usd&include_24hr_change=true"
-        )
-        resp = _http_session().get(url, headers=cg_headers, timeout=15)
-        resp.raise_for_status()
-        pdata = resp.json()
-        btc_chg_num = pdata.get("bitcoin", {}).get("usd_24h_change")
-        eth_chg_num = pdata.get("ethereum", {}).get("usd_24h_change")
-
-        def _fmt_cg(key: str) -> str:
-            d = pdata.get(key, {})
-            price = d.get("usd", 0)
-            change = d.get("usd_24h_change", 0) or 0
-            if not price:
-                return "未知"
-            sign = "+" if change >= 0 else ""
-            return f"${price:,.2f} ({sign}{change:.2f}%)"
-
-        prices = {
-            "BTC":  _fmt_cg("bitcoin"),
-            "ETH":  _fmt_cg("ethereum"),
-            "SOL":  _fmt_cg("solana"),
-            "BNB":  _fmt_cg("binancecoin"),
-            "XRP":  _fmt_cg("ripple"),
-            "HYPE": _fmt_cg("hyperliquid"),
-        }
-    except Exception as e:
-        print(f"[WARN] 加密币价抓取失败: {e}", file=sys.stderr)
-
-    global_mkt = {
+    default_prices = {k: "未知" for k in ("BTC", "ETH", "SOL", "BNB", "XRP", "HYPE")}
+    default_global = {
         "btc_dominance": "未知",
         "total_market_cap_b": "未知",
         "market_cap_change_24h": "未知",
         "bull_bear_label": "未知",
     }
+
+    def _fetch_cg_prices() -> tuple[dict, float | None, float | None]:
+        try:
+            url = (
+                "https://api.coingecko.com/api/v3/simple/price"
+                "?ids=bitcoin,ethereum,solana,binancecoin,ripple,hyperliquid"
+                "&vs_currencies=usd&include_24hr_change=true"
+            )
+            resp = _http_session().get(url, headers=cg_headers, timeout=15)
+            resp.raise_for_status()
+            pdata = resp.json()
+            btc_chg = pdata.get("bitcoin", {}).get("usd_24h_change")
+            eth_chg = pdata.get("ethereum", {}).get("usd_24h_change")
+
+            def _fmt_cg(key: str) -> str:
+                d = pdata.get(key, {})
+                price = d.get("usd", 0)
+                change = d.get("usd_24h_change", 0) or 0
+                if not price:
+                    return "未知"
+                sign = "+" if change >= 0 else ""
+                return f"${price:,.2f} ({sign}{change:.2f}%)"
+
+            p_out = {
+                "BTC":  _fmt_cg("bitcoin"),
+                "ETH":  _fmt_cg("ethereum"),
+                "SOL":  _fmt_cg("solana"),
+                "BNB":  _fmt_cg("binancecoin"),
+                "XRP":  _fmt_cg("ripple"),
+                "HYPE": _fmt_cg("hyperliquid"),
+            }
+            return p_out, btc_chg, eth_chg
+        except Exception as e:
+            print(f"[WARN] 加密币价抓取失败: {e}", file=sys.stderr)
+            return dict(default_prices), None, None
+
+    def _fetch_cg_global_raw() -> tuple[float, float, float] | None:
+        try:
+            resp = _http_session().get("https://api.coingecko.com/api/v3/global",
+                                       headers=cg_headers, timeout=15)
+            resp.raise_for_status()
+            d = resp.json().get("data", {})
+            btc_dom = d.get("market_cap_percentage", {}).get("btc", 0) or 0
+            total_mc = d.get("total_market_cap", {}).get("usd", 0) or 0
+            mc_chg = d.get("market_cap_change_percentage_24h_usd", 0) or 0
+            return float(btc_dom), float(total_mc), float(mc_chg)
+        except Exception as e:
+            print(f"[WARN] 加密全球市值抓取失败: {e}", file=sys.stderr)
+            return None
+
+    def _fetch_fng() -> tuple[str, str]:
+        try:
+            resp = _http_session().get("https://api.alternative.me/fng/", timeout=10)
+            resp.raise_for_status()
+            item = resp.json()["data"][0]
+            return item["value"], item["value_classification"]
+        except Exception as e:
+            print(f"[WARN] 恐惧贪婪主源(alternative.me)失败: {e}，改用 CMC 备用源", file=sys.stderr)
+            try:
+                now_ts = int(time.time())
+                resp = _http_session().get(
+                    "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
+                    f"?start={now_ts - 86400 * 2}&end={now_ts}",
+                    headers={"User-Agent": _UA}, timeout=10)
+                resp.raise_for_status()
+                point = resp.json()["data"]["dataList"][-1]
+                return str(point["score"]), point["name"]
+            except Exception as e2:
+                print(f"[WARN] 恐惧贪婪备用源(CMC)也失败: {e2}", file=sys.stderr)
+                return "未知", "未知"
+
+    prices = dict(default_prices)
+    btc_chg_num: float | None = None
+    eth_chg_num: float | None = None
+    global_raw: tuple[float, float, float] | None = None
+    fear_val, fear_label = "未知", "未知"
+    perp: dict = {}
+
+    pool = ThreadPoolExecutor(max_workers=4)
     try:
-        resp = _http_session().get("https://api.coingecko.com/api/v3/global",
-                                   headers=cg_headers, timeout=15)
-        resp.raise_for_status()
-        d = resp.json().get("data", {})
-        btc_dom = d.get("market_cap_percentage", {}).get("btc", 0) or 0
-        total_mc = d.get("total_market_cap", {}).get("usd", 0) or 0
-        mc_chg = d.get("market_cap_change_percentage_24h_usd", 0) or 0
+        fut_prices = pool.submit(_fetch_cg_prices)
+        fut_global = pool.submit(_fetch_cg_global_raw)
+        fut_fng = pool.submit(_fetch_fng)
+        fut_perp = pool.submit(_fetch_crypto_perp_metrics)
+        done, not_done = concurrent.futures.wait(
+            [fut_prices, fut_global, fut_fng, fut_perp],
+            timeout=20,
+        )
+        for fut in not_done:
+            fut.cancel()
+        if fut_prices in done:
+            try:
+                prices, btc_chg_num, eth_chg_num = fut_prices.result()
+            except Exception:
+                pass
+        if fut_global in done:
+            try:
+                global_raw = fut_global.result()
+            except Exception:
+                pass
+        if fut_fng in done:
+            try:
+                fear_val, fear_label = fut_fng.result()
+            except Exception:
+                pass
+        if fut_perp in done:
+            try:
+                perp = fut_perp.result() or {}
+            except Exception:
+                perp = {}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    global_mkt = dict(default_global)
+    if global_raw is not None:
+        btc_dom, total_mc, mc_chg = global_raw
         lag_tag = ""
         if btc_chg_num is not None and btc_dom >= 50:
             if (btc_chg_num * mc_chg < 0 and abs(btc_chg_num - mc_chg) >= 2.0) or abs(btc_chg_num - mc_chg) >= 3.5:
@@ -482,30 +614,8 @@ def fetch_crypto_snapshot() -> dict:
             "market_cap_change_24h": f"{'+' if mc_chg >= 0 else ''}{mc_chg:.2f}%{lag_tag}",
             "bull_bear_label": label,
         }
-    except Exception as e:
-        print(f"[WARN] 加密全球市值抓取失败: {e}", file=sys.stderr)
 
-    fear_val, fear_label = "未知", "未知"
-    try:
-        resp = _http_session().get("https://api.alternative.me/fng/", timeout=10)
-        resp.raise_for_status()
-        item = resp.json()["data"][0]
-        fear_val, fear_label = item["value"], item["value_classification"]
-    except Exception as e:
-        print(f"[WARN] 恐惧贪婪主源(alternative.me)失败: {e}，改用 CMC 备用源", file=sys.stderr)
-        try:
-            now_ts = int(time.time())
-            resp = _http_session().get(
-                "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
-                f"?start={now_ts - 86400 * 2}&end={now_ts}",
-                headers={"User-Agent": _UA}, timeout=10)
-            resp.raise_for_status()
-            point = resp.json()["data"]["dataList"][-1]
-            fear_val, fear_label = str(point["score"]), point["name"]
-        except Exception as e2:
-            print(f"[WARN] 恐惧贪婪备用源(CMC)也失败: {e2}", file=sys.stderr)
-
-    perp = _fetch_crypto_perp_metrics({"BTC": btc_chg_num, "ETH": eth_chg_num})
+    _apply_spot_to_perp_oi(perp, {"BTC": btc_chg_num, "ETH": eth_chg_num})
     return {
         "prices": prices,
         "global": global_mkt,
@@ -619,10 +729,17 @@ def build_news_context(
         kind = "正文" if body else "摘要"
         return {"src": src, "title": title, "url": url, "text": text, "kind": kind, "pub_date": pub_date}
 
+    def _material_fallback(item):
+        title, url, src, snippet, pub_date = item
+        return {"src": src, "title": title, "url": url, "text": snippet[:500], "kind": "摘要", "pub_date": pub_date}
+
     lines = []
     if picked:
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            rows = list(ex.map(_material, picked))
+        raw_rows = parallel_map(_material, picked, max_workers=8, total_timeout=30, default=None)
+        rows = [
+            r if r is not None else _material_fallback(item)
+            for item, r in zip(picked, raw_rows)
+        ]
 
         # Exa 轻量补全：按宏观/信用/自选股/聪明钱信号优先级排序，优先补全核心 PCE、对冲基金爆仓与 WSJ 独家
         if exa_enrich_enabled(default_enabled=True):
@@ -699,8 +816,7 @@ def build_news_context(
                         need = 2 if len(set(toks)) >= 3 else 1
                         return matched >= need
 
-                    searched = 0
-                    for r in still_short:
+                    def _search_one_short(r: dict) -> tuple[str, str] | None:
                         is_fin_report = (
                             (
                                 "earnings" in r["src"].lower()
@@ -743,8 +859,23 @@ def build_news_context(
                             ):
                                 snippets.append(f"{h['title']}：{clean_t[:460]}")
                         if snippets:
-                            r["text"] = f"{r['text']}\n[Exa补充背景] " + " | ".join(snippets)
-                            r["kind"] = "摘要+Exa财报补充" if is_fin_report else "摘要+Exa补充"
+                            kind = "摘要+Exa财报补充" if is_fin_report else "摘要+Exa补充"
+                            return (" | ".join(snippets), kind)
+                        return None
+
+                    search_res = parallel_map(
+                        _search_one_short,
+                        still_short,
+                        max_workers=4,
+                        total_timeout=25,
+                        default=None,
+                    )
+                    searched = 0
+                    for r, res in zip(still_short, search_res):
+                        if res:
+                            joined, kind = res
+                            r["text"] = f"{r['text']}\n[Exa补充背景] {joined}"
+                            r["kind"] = kind
                             searched += 1
                     if searched:
                         print(f"  ✓ Exa /search 补全 {searched}/{len(still_short)} 条付费墙/短摘要背景", file=sys.stderr)
@@ -988,10 +1119,9 @@ def _compute_hv20(closes: list[float]) -> float | None:
 
 def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = None) -> tuple[dict, dict]:
     """拉取腾讯 220 日美股日 K，计算双维度趋势(MA50/MA200 + MA20/HV20标准化Z-score)、HV20/VRP、RVOL、RSI(14) 与布林 %B，并校验 K 线日期。"""
-    out: dict = {}
-    rvols: dict = {}
-    s = get_thread_session(direct=True)
-    for cnbc_sym, (gt_code, label) in _US_MA_MAP.items():
+    def _fetch_one(entry: tuple[str, tuple[str, str]]) -> tuple[str, str | None, float | None]:
+        cnbc_sym, (gt_code, label) = entry
+        s = get_thread_session(direct=True)
         klines = None
         last_err = None
         for ep in ("usfqkline/get", "fqkline/get"):
@@ -1010,7 +1140,7 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                 last_err = str(exc)
         if not klines:
             print(f"[WARN] {label}({gt_code}) 日K抓取失败: {last_err}", file=sys.stderr)
-            continue
+            return cnbc_sym, None, None
 
         try:
             last_bar_date = str(klines[-1][0])[:10] if klines and len(klines[-1]) >= 1 else ""
@@ -1026,7 +1156,7 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                     if cv is not None and cv > 0:
                         closes.append(cv)
             if len(closes) < 20:
-                continue
+                return cnbc_sym, None, None
 
             cur = closes[-1]
             ma20 = sum(closes[-20:]) / 20.0
@@ -1067,6 +1197,7 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
 
             # 相对量比 RVOL：严格校验末根 K 线本身有有效成交量，杜绝零值前移错位
             rvol_str = ""
+            rv_val: float | None = None
             last_vol = _num(klines[-1][5]) if len(klines[-1]) >= 6 else None
             if last_vol is not None and last_vol > 0 and len(klines) >= 21:
                 prev_vols = []
@@ -1077,9 +1208,8 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                 if len(prev_vols) >= 15:
                     avg_v20 = sum(prev_vols) / len(prev_vols)
                     if avg_v20 > 0:
-                        rv = last_vol / avg_v20
-                        rvols[cnbc_sym] = rv
-                        rvol_str = f"RVOL={rv:.2f}x"
+                        rv_val = last_vol / avg_v20
+                        rvol_str = f"RVOL={rv_val:.2f}x"
 
             extra_parts = []
             if ma50 is not None:
@@ -1124,12 +1254,23 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                 extra_parts.append(f"布林%B={pct_b_r:.2f}({bb_lbl}, 上轨{upper:,.1f}/下轨{lower:,.1f})")
 
             extra_str = (" | " + " | ".join(extra_parts)) if extra_parts else ""
-            out[cnbc_sym] = (
-                f"{date_warn}{mid_trend} | MA20={ma20:,.2f}({bias20:+.2f}%{z_str}){extra_str}"
-            )
+            text_val = f"{date_warn}{mid_trend} | MA20={ma20:,.2f}({bias20:+.2f}%{z_str}){extra_str}"
+            return cnbc_sym, text_val, rv_val
         except Exception as exc:
             print(f"[WARN] {label}({gt_code}) 日K解析计算异常: {exc}", file=sys.stderr)
+            return cnbc_sym, None, None
+
+    out: dict = {}
+    rvols: dict = {}
+    rows = parallel_map(_fetch_one, list(_US_MA_MAP.items()), max_workers=4, total_timeout=20, default=None)
+    for row in rows:
+        if not row:
             continue
+        sym, text_val, rv_val = row
+        if text_val is not None:
+            out[sym] = text_val
+        if rv_val is not None:
+            rvols[sym] = rv_val
     return out, rvols
 
 
@@ -1302,9 +1443,8 @@ def fetch_financial_events(
             pass
         return out_act
 
-    def _fetch_day(dt_str: str) -> tuple[list[dict], list[dict]]:
+    def _fetch_day_earnings(dt_str: str) -> list[dict]:
         day_earn: list[dict] = []
-        day_econ: list[dict] = []
         try:
             r = _http_session().get(
                 f"https://api.nasdaq.com/api/calendar/earnings?date={dt_str}",
@@ -1335,7 +1475,10 @@ def fetch_financial_events(
                     })
         except Exception:
             pass
+        return day_earn
 
+    def _fetch_day_econ(dt_str: str) -> list[dict]:
+        day_econ: list[dict] = []
         try:
             r2 = _http_session().get(
                 f"https://api.nasdaq.com/api/calendar/economicevents?date={dt_str}",
@@ -1369,18 +1512,38 @@ def fetch_financial_events(
                     })
         except Exception:
             pass
-        return day_earn, day_econ
+        return day_econ
 
     all_earnings: list[dict] = []
     all_macro: list[dict] = []
     today_actuals: list[dict] = []
+    tasks = [("actuals", session_str)] + [("earnings", d) for d in target_dates] + [("econ", d) for d in target_dates]
+
+    def _run_event_task(task: tuple[str, str]) -> list[dict]:
+        kind, dt_str = task
+        if kind == "actuals":
+            return _fetch_today_actuals(dt_str)
+        if kind == "earnings":
+            return _fetch_day_earnings(dt_str)
+        return _fetch_day_econ(dt_str)
+
     try:
-        with ThreadPoolExecutor(max_workers=6) as ex:
-            act_fut = ex.submit(_fetch_today_actuals, session_str)
-            for e_list, m_list in ex.map(_fetch_day, target_dates):
-                all_earnings.extend(e_list)
-                all_macro.extend(m_list)
-            today_actuals = act_fut.result()
+        task_results = parallel_map(
+            _run_event_task,
+            tasks,
+            max_workers=8,
+            total_timeout=20,
+            default=[],
+        )
+        for (kind, _dt_str), res in zip(tasks, task_results):
+            if not res:
+                continue
+            if kind == "actuals":
+                today_actuals = res
+            elif kind == "earnings":
+                all_earnings.extend(res)
+            else:
+                all_macro.extend(res)
     except Exception as e:
         print(f"[WARN] Financial Events 抓取失败: {e}", file=sys.stderr)
 
@@ -1656,61 +1819,118 @@ def gather(*, skip_if_session: str = "") -> dict | None:
     if skip_if_session and sess == skip_if_session:
         return {"skipped_session": sess, "session": sess}
 
-    print("\n📡 抓取 RSS 源...", file=sys.stderr)
-    entries = []
-    fetched_counts: dict = {}
-    for url, limit in RSS_SOURCES:
-        es = fetch_rss(url, limit)
-        domain = url.split("/")[2]
-        for e in es:
-            e["__src"] = domain
-        entries.extend(es)
-        fetched_counts[domain] = fetched_counts.get(domain, 0) + len(es)
-        print(f"  ✓ {len(es)} 条  {url}", file=sys.stderr)
-
+    vix_num, _ = _resolve_session_vix(quotes, sess)
     ledger = load_daily_ledger(exclude_bot="🗽 美股与加密")
     today_ledger_urls = ledger.get("urls") or set()
     ledger_block = format_ledger_context(exclude_bot="🗽 美股与加密")
 
-    news_lines, kept_per_source, drops = build_news_context(
-        entries,
-        custom_wl_syms=custom_wl_syms,
-        today_ledger_urls=today_ledger_urls,
-        session_str=sess,
-    )
-    news_count = len(news_lines)
+    default_crypto = {
+        "prices": {k: "未知" for k in ("BTC", "ETH", "SOL", "BNB", "XRP", "HYPE")},
+        "global": {
+            "btc_dominance": "未知",
+            "total_market_cap_b": "未知",
+            "market_cap_change_24h": "未知",
+            "bull_bear_label": "未知",
+        },
+        "fear_val": "未知",
+        "fear_label": "未知",
+        "perp": {},
+    }
+    default_events = {"window": "", "holiday_alerts": [], "today_actuals": [], "earnings": [], "macro": []}
+    crypto = dict(default_crypto)
+    fin_events = dict(default_events)
+    ma_trends: dict = {}
+    rvols: dict = {}
 
-    source_stats = {d: {"fetched": n, "kept": kept_per_source.get(d, 0)}
-                    for d, n in fetched_counts.items()}
-    zero_sources = [d for d, s in source_stats.items() if s["kept"] == 0]
-    stale_sources = update_zero_streak(ZERO_STREAK, zero_sources, list(source_stats),
-                                       threshold=ZERO_STREAK_THRESHOLD)
+    bg_pool = ThreadPoolExecutor(max_workers=3)
     try:
-        streak_now = json.loads(ZERO_STREAK.read_text(encoding="utf-8"))
-    except Exception:
-        streak_now = {}
+        fut_crypto = bg_pool.submit(fetch_crypto_snapshot)
+        fut_events = bg_pool.submit(fetch_financial_events, sess, set(custom_wl_syms))
+        fut_ma = bg_pool.submit(fetch_us_ma_trends_detail, session_str=sess, vix_val=vix_num)
 
-    print(f"\n📰 共抓取 {len(entries)} 条 → 保留 {news_count} 条有效新闻", file=sys.stderr)
-    print(f"   过滤明细：重复 {drops['dup']} · 已播过 {drops['already_sent']} · "
-          f"超 48h {drops['stale']} · 非美股 {drops.get('off_topic', 0)} · "
-          f"无正文 {drops.get('no_content', 0)}", file=sys.stderr)
-    for d, s in sorted(source_stats.items(), key=lambda kv: -kv[1]["kept"]):
-        n = streak_now.get(d, 0)
-        flag = f"  ⚠️ 零产（连续 {n} 天）" if s["kept"] == 0 else ""
-        print(f"   {d:26s} 抓{s['fetched']:>2} → 留{s['kept']:>2}{flag}", file=sys.stderr)
+        print("\n📡 抓取 RSS 源...", file=sys.stderr)
+        rss_lists = parallel_map(
+            lambda src_item: fetch_rss(src_item[0], src_item[1]),
+            RSS_SOURCES,
+            max_workers=6,
+            total_timeout=35,
+            default=[],
+        )
+        entries = []
+        fetched_counts: dict = {}
+        for (url, _limit), es in zip(RSS_SOURCES, rss_lists):
+            es = es or []
+            domain = url.split("/")[2]
+            for e in es:
+                e["__src"] = domain
+            entries.extend(es)
+            fetched_counts[domain] = fetched_counts.get(domain, 0) + len(es)
+            print(f"  ✓ {len(es)} 条  {url}", file=sys.stderr)
+
+        news_lines, kept_per_source, drops = build_news_context(
+            entries,
+            custom_wl_syms=custom_wl_syms,
+            today_ledger_urls=today_ledger_urls,
+            session_str=sess,
+        )
+        news_count = len(news_lines)
+
+        source_stats = {d: {"fetched": n, "kept": kept_per_source.get(d, 0)}
+                        for d, n in fetched_counts.items()}
+        zero_sources = [d for d, s in source_stats.items() if s["kept"] == 0]
+        stale_sources = update_zero_streak(ZERO_STREAK, zero_sources, list(source_stats),
+                                           threshold=ZERO_STREAK_THRESHOLD)
+        try:
+            streak_now = json.loads(ZERO_STREAK.read_text(encoding="utf-8"))
+        except Exception:
+            streak_now = {}
+
+        print(f"\n📰 共抓取 {len(entries)} 条 → 保留 {news_count} 条有效新闻", file=sys.stderr)
+        print(f"   过滤明细：重复 {drops['dup']} · 已播过 {drops['already_sent']} · "
+              f"超 48h {drops['stale']} · 非美股 {drops.get('off_topic', 0)} · "
+              f"无正文 {drops.get('no_content', 0)}", file=sys.stderr)
+        for d, s in sorted(source_stats.items(), key=lambda kv: -kv[1]["kept"]):
+            n = streak_now.get(d, 0)
+            flag = f"  ⚠️ 零产（连续 {n} 天）" if s["kept"] == 0 else ""
+            print(f"   {d:26s} 抓{s['fetched']:>2} → 留{s['kept']:>2}{flag}", file=sys.stderr)
+
+        done, not_done = concurrent.futures.wait([fut_crypto, fut_events, fut_ma], timeout=45)
+        for fut in not_done:
+            fut.cancel()
+
+        if fut_crypto in done:
+            try:
+                crypto = fut_crypto.result() or dict(default_crypto)
+            except Exception as exc:
+                print(f"[WARN] 加密行情抓取异常: {exc}", file=sys.stderr)
+        else:
+            print("[WARN] 加密行情抓取超时 (45s)，使用默认降级值", file=sys.stderr)
+
+        if fut_events in done:
+            try:
+                fin_events = fut_events.result() or dict(default_events)
+            except Exception as exc:
+                print(f"[WARN] 财报与宏观日程抓取异常: {exc}", file=sys.stderr)
+        else:
+            print("[WARN] 财报与宏观日程抓取超时 (45s)，使用默认降级值", file=sys.stderr)
+
+        if fut_ma in done:
+            try:
+                ma_trends, rvols = fut_ma.result() or ({}, {})
+            except Exception as exc:
+                print(f"[WARN] 美股均线/技术指标抓取异常: {exc}", file=sys.stderr)
+        else:
+            print("[WARN] 美股均线/技术指标抓取超时 (45s)，使用默认降级值", file=sys.stderr)
+    finally:
+        bg_pool.shutdown(wait=False, cancel_futures=True)
 
     print("\n🪙 抓取加密核心行情...", file=sys.stderr)
-    crypto = fetch_crypto_snapshot()
     print(f"  ✓ BTC {crypto['prices'].get('BTC', '未知')} | 恐贪指数 {crypto['fear_val']} ({crypto['fear_label']})",
           file=sys.stderr)
 
     print("\n📅 抓取未来 5 个交易日重大财报与宏观日程...", file=sys.stderr)
-    fin_events = fetch_financial_events(sess, set(custom_wl_syms))
     print(f"  ✓ 财报 {len(fin_events.get('earnings') or [])} 条 | 宏观 {len(fin_events.get('macro') or [])} 条",
           file=sys.stderr)
-
-    vix_num, _ = _resolve_session_vix(quotes, sess)
-    ma_trends, rvols = fetch_us_ma_trends_detail(session_str=sess, vix_val=vix_num)
 
     exa_catalysts = []
     exa_macro_lines = []
@@ -1722,13 +1942,39 @@ def gather(*, skip_if_session: str = "") -> dict | None:
                 + "、".join(f"{u['symbol']}({u['pct_change']})" for u in uncovered),
                 file=sys.stderr,
             )
-            exa_catalysts = exa_agent_verify_catalysts(
-                uncovered,
-                market_label="美股",
-                session_date=sess,
-                max_entities=6,
-            )
-        exa_macro_lines = _exa_macro_surprise_check(sess, quotes, fin_events, news_lines)
+            exa_pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                fut_cat = exa_pool.submit(
+                    exa_agent_verify_catalysts,
+                    uncovered,
+                    market_label="美股",
+                    session_date=sess,
+                    max_entities=6,
+                )
+                fut_mac = exa_pool.submit(
+                    _exa_macro_surprise_check,
+                    sess,
+                    quotes,
+                    fin_events,
+                    news_lines,
+                )
+                done_e, not_done_e = concurrent.futures.wait([fut_cat, fut_mac], timeout=195)
+                for fut in not_done_e:
+                    fut.cancel()
+                if fut_cat in done_e:
+                    try:
+                        exa_catalysts = fut_cat.result() or []
+                    except Exception as exc:
+                        print(f"[WARN] Exa Agent 异动核查异常: {exc}", file=sys.stderr)
+                if fut_mac in done_e:
+                    try:
+                        exa_macro_lines = fut_mac.result() or []
+                    except Exception as exc:
+                        print(f"[WARN] Exa 宏观冲击补查异常: {exc}", file=sys.stderr)
+            finally:
+                exa_pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            exa_macro_lines = _exa_macro_surprise_check(sess, quotes, fin_events, news_lines)
         if exa_macro_lines:
             print(f"  ✓ Exa 高波动当日宏观冲击补查命中 {len(exa_macro_lines)} 条", file=sys.stderr)
 
