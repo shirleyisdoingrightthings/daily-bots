@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1200 428" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-zh-dark-title architecture-zh-dark-desc" id="architecture-zh-dark-root">
+        <title id="architecture-zh-dark-title">Daily Bots 横向系统架构图</title>
+        <desc id="architecture-zh-dark-desc">五个模块化 Bot 按三条定时流水线横向运行，经共享引擎与跨栏目去重账本统一推送至飞书卡片 2.0 与 Notion 知识库。</desc>
+        <defs>
+      <style>#architecture-zh-dark-root { --color-paper: #161b22;
+      --color-ink: #f0f6fc;
+      --color-muted: #9aa5b1;
+      --color-accent: #58a6ff;
+      --font-sans: 'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-serif: 'Instrument Serif', 'PingFang SC', 'Noto Serif SC', Georgia, serif;
+      --font-mono: 'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; }
+      #architecture-zh-dark-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #architecture-zh-dark-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#architecture-zh-dark-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="architecture-zh-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#9aa5b1"/>
+          </marker>
+          <marker id="architecture-zh-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#58a6ff"/>
+          </marker>
+          <marker id="architecture-zh-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#58a6ff"/>
+          </marker>
+        </defs>
+
+        <!-- Layer 1: Background -->
+        <rect width="100%" height="100%" fill="#161b22"/>
+
+        <!-- Layer 2: Zones -->
+        <rect x="28" y="24" width="640" height="116" rx="8" fill="#f0f6fc" stroke="#f0f6fc" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.15"/>
+        <rect x="28" y="164" width="640" height="164" rx="8" fill="#f0f6fc" stroke="#f0f6fc" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.15"/>
+        <rect x="968" y="24" width="204" height="304" rx="8" fill="#f0f6fc" stroke="#f0f6fc" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.15"/>
+        <text x="44" y="44" fill="#8b949e" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">09:00 每日 · AI Daily 三合一（串行去重）</text>
+        <text x="44" y="184" fill="#8b949e" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">09:05 &amp; 16:15 · 金融行情闭环（美股 → A 股盘前 ↔ 收盘记忆）</text>
+        <text x="984" y="44" fill="#8b949e" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">统一投递与归档</text>
+
+        <!-- Layer 3: Orthogonal Connectors -->
+        <line x1="220" y1="92" x2="260" y2="92" stroke="#9aa5b1" stroke-width="1.2" marker-end="url(#architecture-zh-dark-arrow)"/>
+        <line x1="436" y1="92" x2="476" y2="92" stroke="#9aa5b1" stroke-width="1.2" marker-end="url(#architecture-zh-dark-arrow)"/>
+        <line x1="220" y1="232" x2="260" y2="232" stroke="#9aa5b1" stroke-width="1.2" marker-end="url(#architecture-zh-dark-arrow)"/>
+        <path d="M 564,264 V 292 Q 564,300 556,300 H 356 Q 348,300 348,292 V 264" fill="none" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-zh-dark-arrow)"/>
+        <path d="M 652,92 H 696 Q 704,92 704,100 V 152 Q 704,160 712,160 H 740" fill="none" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#architecture-zh-dark-arrow-accent)"/>
+        <path d="M 652,232 H 696 Q 704,232 704,224 V 200 Q 704,192 712,192 H 740" fill="none" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#architecture-zh-dark-arrow-accent)"/>
+        <path d="M 900,160 H 932 Q 940,160 940,152 V 104 Q 940,96 948,96 H 984" fill="none" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#architecture-zh-dark-arrow-accent)"/>
+        <path d="M 900,192 H 932 Q 940,192 940,200 V 228 Q 940,236 948,236 H 984" fill="none" stroke="#9aa5b1" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#architecture-zh-dark-arrow)"/>
+
+        <!-- Layer 4: Connector Label -->
+        <text x="456" y="288" fill="#8b949e" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">次日盘前记忆</text>
+
+        <!-- Layer 5: Nodes -->
+        <rect x="44" y="60" width="176" height="64" rx="6" fill="#161b22"/>
+        <rect x="44" y="60" width="176" height="64" rx="6" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <rect x="52" y="68" width="60" height="12" rx="2" fill="none" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.30"/>
+        <text x="82" y="77" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">01 · 09:00</text>
+        <text x="132" y="98" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">AI 产业日报</text>
+        <text x="132" y="114" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">TLDR + 6 AI RSS</text>
+        <rect x="260" y="60" width="176" height="64" rx="6" fill="#161b22"/>
+        <rect x="260" y="60" width="176" height="64" rx="6" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <rect x="268" y="68" width="60" height="12" rx="2" fill="none" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.30"/>
+        <text x="298" y="77" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">02 · DEDUP</text>
+        <text x="348" y="98" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">X 热点 &amp; Builder</text>
+        <text x="348" y="114" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">X List · Top Replies</text>
+        <rect x="476" y="60" width="176" height="64" rx="6" fill="#161b22"/>
+        <rect x="476" y="60" width="176" height="64" rx="6" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <rect x="484" y="68" width="60" height="12" rx="2" fill="none" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.30"/>
+        <text x="514" y="77" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">03 · DEDUP</text>
+        <text x="564" y="98" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">GitHub &amp; HN 早报</text>
+        <text x="564" y="114" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">New Repos + HN Top 8</text>
+        <rect x="44" y="200" width="176" height="64" rx="6" fill="#161b22"/>
+        <rect x="44" y="200" width="176" height="64" rx="6" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <rect x="52" y="208" width="60" height="12" rx="2" fill="none" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.30"/>
+        <text x="82" y="217" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">01 · 09:05</text>
+        <text x="132" y="238" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">美股 &amp; 加密收盘</text>
+        <text x="132" y="254" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">Tue-Sat · 220d Quant</text>
+        <rect x="260" y="200" width="176" height="64" rx="6" fill="#161b22"/>
+        <rect x="260" y="200" width="176" height="64" rx="6" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <rect x="268" y="208" width="64" height="12" rx="2" fill="none" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.30"/>
+        <text x="300" y="217" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">02 · &lt;09:30</text>
+        <text x="348" y="238" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">A 股开盘前瞻</text>
+        <text x="348" y="254" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">Mon-Fri · Chains US</text>
+        <rect x="476" y="200" width="176" height="64" rx="6" fill="#161b22"/>
+        <rect x="476" y="200" width="176" height="64" rx="6" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <rect x="484" y="208" width="64" height="12" rx="2" fill="none" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.30"/>
+        <text x="516" y="217" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">16:15 CLOSE</text>
+        <text x="564" y="238" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">A 股收盘复盘</text>
+        <text x="564" y="254" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">Mon-Fri · 255d Quant</text>
+
+        <!-- Focal Node: Shared Runtime -->
+        <rect x="740" y="128" width="160" height="96" rx="6" fill="#161b22"/>
+        <rect x="740" y="128" width="160" height="96" rx="6" fill="#1a2b3d" stroke="#58a6ff" stroke-width="1.2"/>
+        <rect x="748" y="136" width="36" height="12" rx="2" fill="none" stroke="#58a6ff" stroke-width="0.8" stroke-opacity="0.50"/>
+        <text x="766" y="145" fill="#58a6ff" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
+        <text x="820" y="172" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">共享引擎与账本</text>
+        <text x="820" y="190" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">run.py · shared/</text>
+        <text x="820" y="206" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">prefetch · ledger · send</text>
+
+        <!-- Output Sink Nodes -->
+        <rect x="984" y="60" width="172" height="72" rx="6" fill="#161b22"/>
+        <rect x="984" y="60" width="172" height="72" rx="6" fill="#f0f6fc" stroke="#9aa5b1" stroke-width="1" fill-opacity="0.05"/>
+        <rect x="992" y="68" width="36" height="12" rx="2" fill="none" stroke="#9aa5b1" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text x="1010" y="77" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">PUSH</text>
+        <text x="1070" y="102" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">飞书卡片 2.0</text>
+        <text x="1070" y="118" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">HMAC · 20KB Split</text>
+        <rect x="984" y="200" width="172" height="72" rx="6" fill="#161b22"/>
+        <rect x="984" y="200" width="172" height="72" rx="6" fill="#f0f6fc" stroke="#9aa5b1" stroke-width="1" fill-opacity="0.05"/>
+        <rect x="992" y="208" width="40" height="12" rx="2" fill="none" stroke="#9aa5b1" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text x="1012" y="217" fill="#8b949e" font-size="7" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text x="1070" y="242" fill="#f0f6fc" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Notion 知识库</text>
+        <text x="1070" y="258" fill="#9aa5b1" font-size="9" font-family="'Geist Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace" text-anchor="middle">upsert · charts · async</text>
+
+        <!-- Layer 6: Legend Strip -->
+        <line x1="28" y1="356" x2="1172" y2="356" stroke="#f0f6fc" stroke-width="0.8" stroke-opacity="0.14"/>
+        <text x="28" y="376" fill="#8b949e" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">图例</text>
+        <rect x="28" y="392" width="16" height="10" rx="2" fill="#1a2b3d" stroke="#58a6ff" stroke-width="1"/>
+        <text x="50" y="400" fill="#9aa5b1" font-size="12" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">共享引擎（核心节点）</text>
+        <rect x="216" y="392" width="16" height="10" rx="2" fill="#21262d" stroke="#f0f6fc" stroke-width="1" stroke-opacity="0.32"/>
+        <text x="238" y="400" fill="#9aa5b1" font-size="12" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">定时 Bot 阶段</text>
+        <rect x="376" y="392" width="16" height="10" rx="2" fill="#f0f6fc" stroke="#9aa5b1" stroke-width="1" fill-opacity="0.05"/>
+        <text x="398" y="400" fill="#9aa5b1" font-size="12" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">消息推送 / 知识归档</text>
+        <line x1="564" y1="396" x2="592" y2="396" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#architecture-zh-dark-arrow-accent)"/>
+        <text x="600" y="400" fill="#9aa5b1" font-size="12" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">主干投递流</text>
+        <line x1="704" y1="396" x2="732" y2="396" stroke="#9aa5b1" stroke-width="1.2" marker-end="url(#architecture-zh-dark-arrow)"/>
+        <text x="740" y="400" fill="#9aa5b1" font-size="12" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">串行流水线</text>
+        <line x1="844" y1="396" x2="872" y2="396" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#architecture-zh-dark-arrow)"/>
+        <text x="880" y="400" fill="#9aa5b1" font-size="12" font-family="'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif">收盘记忆 / 异步归档</text>
+      </svg>

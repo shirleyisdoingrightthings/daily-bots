@@ -19,29 +19,11 @@
 
 所有定时任务严格按 **北京时间（UTC+8）** 先后触发，各板块之间零冲突、跨栏目自动去重：
 
-```mermaid
-flowchart LR
-    subgraph S1["09:00 每日 · AI Daily 三合一（串行去重）"]
-        direction LR
-        A1["① AI 产业日报<br/>TLDR + 6 大 AI 媒体"] --> A2["② X 热点 &amp; AI Builder<br/>纯自建 X List 高赞热评"] --> A3["③ GitHub &amp; HN 早报<br/>每日新星 + 极客热榜"]
-    end
-
-    subgraph S2["09:05 周一至周六 · 早间行情流水线（09:30 前送达）"]
-        direction LR
-        M1["① 美股收盘 &amp; 加密日报<br/>周二至周六 · 周一自动跳过"] --> M2["② A 股开盘前瞻<br/>周一至周五 · 承接美股与盘前电报"]
-    end
-
-    subgraph S3["16:15 周一至周五 · A 股收盘复盘"]
-        direction LR
-        C1["A 股收盘量化复盘<br/>沉淀收盘记忆供次日盘前联动"]
-    end
-
-    OUT["统一输出与知识沉淀<br/>飞书卡片 2.0 自动推送 + Notion 数据库原位归档"]
-
-    S1 --> OUT
-    S2 --> OUT
-    S3 --> OUT
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-zh-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-zh-light.svg">
+  <img alt="Daily Bots 横向系统架构图" src="./docs/assets/architecture-zh-light.svg" width="100%">
+</picture>
 
 ### 每个 Bot 怎么工作？（单模块三步 & 多模块高速流水线）
 
@@ -104,6 +86,7 @@ daily-bots/
 ├── .env.example                   # 环境变量配置模板
 ├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 项离线测试 CI
 ├── docs/
+│   ├── assets/                    # 中英双语浅/深色模式横向系统架构 SVG
 │   ├── dashboard.css              # 共享交互看板样式与紧凑 iframe 布局
 │   ├── dashboard-core.js          # 共享行情图核心引擎（Lightweight Charts、安全 DOM 与源站兜底）
 │   ├── tv-dashboard.html          # Notion 嵌入式美股 & 加密实时交互行情看板

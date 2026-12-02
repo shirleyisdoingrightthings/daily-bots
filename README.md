@@ -16,29 +16,11 @@
 
 Everything runs in strict chronological order (Asia/Shanghai `UTC+8`) with zero overlapping schedules:
 
-```mermaid
-flowchart LR
-    subgraph S1["09:00 Daily · AI Daily 3-in-1 (Sequential Dedup)"]
-        direction LR
-        A1["1. AI Industry News<br/>TLDR + 6 AI Media RSS"] --> A2["2. X Hotspots &amp; AI Builder<br/>Curated X List · Top Replies"] --> A3["3. GitHub &amp; HN<br/>Fresh Repos + HN Top 8"]
-    end
-
-    subgraph S2["09:05 Mon-Sat · Morning Market Pipeline (Before 09:30 Open)"]
-        direction LR
-        M1["1. US Stock &amp; Crypto Close<br/>Tue-Sat (Auto-skip Mon)"] --> M2["2. China A-Share Premarket<br/>Mon-Fri (Chains US Close + News)"]
-    end
-
-    subgraph S3["16:15 Mon-Fri · China A-Share Close Review"]
-        direction LR
-        C1["A-Share Quant Close Review<br/>Saves Memory for Next Premarket"]
-    end
-
-    OUT["Unified Delivery &amp; Archive<br/>Feishu Card 2.0 + Notion Database"]
-
-    S1 --> OUT
-    S2 --> OUT
-    S3 --> OUT
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-en-light.svg">
+  <img alt="Daily Bots Horizontal System Architecture" src="./docs/assets/architecture-en-light.svg" width="100%">
+</picture>
 
 ### How Each Bot Works (`fetch → draft → send` & Fast `prefetch → render` Pipeline)
 
@@ -103,6 +85,7 @@ daily-bots/
 ├── .env.example                   # Environment configuration template
 ├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 offline tests
 ├── docs/
+│   ├── assets/                    # Bilingual light/dark horizontal system architecture SVGs
 │   ├── dashboard.css              # Shared interactive dashboard theme & compact iframe layout
 │   ├── dashboard-core.js          # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
 │   ├── tv-dashboard.html          # Interactive US & Crypto Notion chart widget
