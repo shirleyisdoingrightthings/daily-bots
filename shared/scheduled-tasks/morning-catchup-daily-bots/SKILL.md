@@ -9,18 +9,22 @@ description: 每周一至周六早 09:05 严格串行运行：第 1 棒《美股
 
 > **执行与模型调度原则**：
 > - 本任务对 **09:05 → 09:30 时效窗口**要求极高，建议由当前主控模型直接高效完成两棒串行写稿与核校；所有写稿口径、星级标准与排版细则**一律以各 bot 目录下的 `prompt_*.md` 为唯一真相源**。
-> - **防截断**：执行 `fetch` 后直接使用 `read_file` 读取 `logs/last_context.txt`，严禁重跑 `fetch`。
+> - **防截断**：执行 `prefetch` / `render` / `fetch` 后直接使用 `read_file` 读取 `logs/last_context.txt`，严禁重跑抓取。
 > - **防 `$` 吞字**：写稿落盘一律使用 `write_file`（`Overwrite: true`），严禁 `cat <<EOF` 或 `echo`。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+## 步骤 0 — 09:05 并行预抓取（美股完整上下文 + A 股盘前原始行情/电报/K 线）
+执行命令（遇沙盒拦截网络/本地代理 `127.0.0.1:1082` 时使用 `BypassSandbox: true`）：
+```bash
+python3 run.py prefetch morning-catchup
+```
+该命令会并发拉取 `us-stock fetch` 与 `a-share raw-fetch premarket`（原子落盘 `a-share-bot/logs/raw_cache_premarket.json`，零美股正稿依赖）。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 第一棒（09:05）：美股收盘 & 加密行情日报（`us stock bot`）
 
-### 步骤 1 — 抓取
-执行命令（遇沙盒拦截网络/本地代理 `127.0.0.1:1082` 时使用 `BypassSandbox: true`）：
-```bash
-python3 run.py us-stock fetch
-```
-按 stdout 标记决定：
+### 步骤 1 — 读取预抓取素材
+对照步骤 0 中 `us-stock` 的状态标记决定：
 - `=== SKIP_ALREADY_RAN ===`：今天已推送过 → 记「已跳过」，**立即进入第二棒（A 股开盘前瞻）**。
 - `=== SKIP_NO_NEW_SESSION ===`：无新美股交易日（周一或美股假期）→ 记「无新交易日，已跳过」，**立即进入第二棒（A 股开盘前瞻）**。
 - `=== SKIP_PROXY ===` / `=== SKIP_NO_QUOTES ===`：记未推送原因，**仍继续执行第二棒（A 股开盘前瞻）**。
@@ -30,19 +34,19 @@ python3 run.py us-stock fetch
 1. 按 `us stock bot/prompt_market.md` 写出《美股收盘 & 加密行情日报》并 `write_file`（`Overwrite: true`）写入 `us stock bot/logs/report_market.txt`。
 2. 按 `us stock bot/prompt_news.md` 写出《美股要闻》（仅选 4–5 星高价值要闻，日期明确、严禁相对星期词）并 `write_file`（`Overwrite: true`）写入 `us stock bot/logs/report_news.txt`。
 
-### 步骤 3 — 发送与核对
+### 步骤 3 — 发送与核对（后台异步 Notion 归档，无需 `tail`）
 ```bash
-python3 run.py us-stock send
+BOT_ASYNC_NOTION=1 python3 run.py us-stock send
 ```
-执行 `tail -1 "us stock bot/logs/run.log"` 确认 `[OK]`，随即**立即进入第二棒**（此时 `us stock bot/logs/report_market.txt` 与 `report_news.txt` 已落盘就绪，供 A 股开盘前瞻直接承接）。
+命令退出 `0` 时会自动打印 `us stock bot/logs/run.log` 末行 `[OK]` 状态，且 `us stock bot/logs/report_market.txt` 与 `report_news.txt` 已落盘就绪，随即**立即进入第二棒**。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 第二棒（紧接第一棒，09:30 前完成）：🇨🇳 A股开盘前瞻（`a-share-bot`）
 
-### 步骤 1 — 抓取（自动承接第一棒美股日报 + 前日 A 股收盘 + 盘后至盘前电报）
-执行命令（遇沙盒拦截网络时使用 `BypassSandbox: true`）：
+### 步骤 1 — 本地渲染（<50ms 自动承接第一棒刚写入的美股正稿 + 前日 A 股收盘 + 电报）
+执行命令（若 `raw_cache_premarket.json` 缺失或过期会自动平滑回退至完整 `fetch`）：
 ```bash
-python3 run.py a-share fetch premarket
+python3 run.py render a-share premarket
 ```
 按 stdout 标记决定：
 - `=== SKIP_ALREADY_RAN ===`：今日盘前已推送 → 记「已跳过」，进入汇报。
@@ -62,7 +66,7 @@ python3 run.py a-share fetch premarket
 ```bash
 python3 run.py a-share send premarket
 ```
-执行 `tail -1 "a-share-bot/logs/run.log"` 确认 `[OK]`。
+命令退出 `0` 时会自动打印 `a-share-bot/logs/run.log` 末行 `[OK]` 状态（无需额外 `tail`）。
 
 ━━━━━━━━━━━━━━━
 ## 汇报格式

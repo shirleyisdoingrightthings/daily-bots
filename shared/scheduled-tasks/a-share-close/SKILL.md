@@ -25,4 +25,4 @@ python3 run.py a-share fetch close
 ```bash
 python3 run.py a-share send close
 ```
-执行 `tail -1 "a-share-bot/logs/run.log"` 核对 `[OK]` 并简报结果。
+命令退出 `0` 时会自动打印 `a-share-bot/logs/run.log` 末行 `[OK]` 状态，核对后简报结果（无需额外 `tail`）。
