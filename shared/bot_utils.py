@@ -18,15 +18,13 @@ bot_utils.py — Daily Bots Monorepo（5 个现役自动化日报 Bot）共用�
   - load_sent_urls(path)           读出最近 N 天已推送过的 URL 键集合
   - record_sent_urls(path, urls)   记录本次实际推送的 URL 并按保留期裁剪
   - extract_hrefs(html_text)       从稿件里抽出 <a href="..."> 的 URL
-  选题过滤（泛源闸门，垂直源不过闸）
-  - is_ai_relevant(title, summary)      AI 相关性（X 热点 / 泛源用）
   推送与监控（飞书自定义机器人 webhook）
   - html_to_lark_md(text)          HTML 稿件 → 飞书卡片 markdown 行列表
   - paginate_feishu(lines)         按 20KB 请求体上限切分 + (n/N) 页码
   - send_feishu(text, ...)         整套推送：转换 → 分页 → POST（直连不走代理）
   - update_zero_streak(...)        RSS 源连续零产追踪，达阈值返回建议淘汰的源
   - resolve_proxy(configured)      代理端口自愈，返回 (可用代理, 是否切换)
-  主脚本公共构件（三个 bot 曾各抄一份）
+  主脚本公共构件
   - make_logger(log, jsonl)        返回该 bot 的 write_log(status, msg, metrics)
   - make_pending_saver(cache)      返回该 bot 的 save_pending(messages)
   - proxy_ok(configured, session)  代理预检 + 端口自愈，返回 (是否放行, 生效代理)
@@ -428,7 +426,7 @@ def fetch_article_text(url: str, timeout: int = 10,
 # ───────────────────────────────────────────────
 # 7) 跨天去重 — 记住"真正推送过"的 URL
 # ───────────────────────────────────────────────
-# 背景：三个 bot 的时间窗口（AI 24h / Crypto 3 天 / 美股 48h）都可能让同一条新闻在连续
+# 背景：各 bot 的时间窗口（AI 24h / 美股 48h 等）都可能让同一条新闻在连续
 # 多天进入 context——各脚本内的 seen_urls 只在单次运行内有效，拦不住跨天重复。
 # 策略：send 成功后，从稿件里抽出实际用到的 <a href> 记进 logs/sent_urls.json；
 # 下次 fetch 时据此排除。记录点选在 send 成功之后而不是 fetch 时，这样发送失败
@@ -548,41 +546,7 @@ X_POST_RE = re.compile(
 
 
 # ───────────────────────────────────────────────
-# 8) AI 相关性闸门 — 只给泛科技源用
-# ───────────────────────────────────────────────
-# 背景：engadget.com/rss.xml 这类全站源里大量条目与 AI 无关（游戏机 demo、
-# Steam 功能更新、影视并购），白白占掉抓取额度并污染写稿素材。垂直 AI 源
-# （theverge AI 频道、the-decoder 等）不过这道闸，避免误伤不含关键词的正当选题。
-
-_AI_KEYWORDS = (
-    "ai", "a.i.", "artificial intelligence", "machine learning", "deep learning",
-    "neural", "llm", "large language model", "chatbot", "generative",
-    "openai", "chatgpt", "gpt", "anthropic", "claude", "gemini", "deepmind",
-    "llama", "mistral", "moonshot", "deepseek", "qwen", "copilot", "midjourney",
-    "stable diffusion", "hugging face", "nvidia", "gpu", "tpu", "data center",
-    "datacenter", "robot", "humanoid", "autonomous", "self-driving",
-    "transformer model", "inference", "training run", "agentic",
-)
-
-# 单独成词才算命中的短词，避免 "ai" 匹配到 "said/certain"、"gpu" 之外的噪音
-_AI_WORD_RE = re.compile(
-    r"\b(?:ai|a\.i\.|llm|gpt|gpu|tpu|robot|robots|robotics|humanoid|neural|agentic)\b",
-    re.IGNORECASE,
-)
-
-
-def is_ai_relevant(title: str, summary: str = "") -> bool:
-    """判断一条泛科技源新闻是否与 AI 相关。标题或摘要命中即通过。"""
-    blob = f"{title or ''} {summary or ''}".lower()
-    if not blob.strip():
-        return False
-    if _AI_WORD_RE.search(blob):
-        return True
-    return any(kw in blob for kw in _AI_KEYWORDS if " " in kw or len(kw) > 4)
-
-
-# ───────────────────────────────────────────────
-# 9) 飞书推送 — HTML 稿件 → 卡片 markdown → 自定义机器人 webhook
+# 8) 飞书推送 — HTML 稿件 → 卡片 markdown → 自定义机器人 webhook
 # ───────────────────────────────────────────────
 # 2026-08 从 Telegram 迁过来时踩的坑，按顺序记下来，别再走回头路：
 #
@@ -905,7 +869,7 @@ def paginate_feishu(lines: list, max_bytes: int = 0, secret: str = "") -> list:
     raise ValueError("分页失败：单行内容超出飞书 20KB 请求体上限，无法再切分")
 
 
-# 发送走独立 Session 并显式关掉 trust_env：三个 bot 为了抓墙外 RSS 会把
+# 发送走独立 Session 并显式关掉 trust_env：各 bot 为了抓墙外 RSS 会把
 # HTTP_PROXY/HTTPS_PROXY 写进 os.environ，而飞书本来就直连可达，绕代理只是
 # 平白多一个故障点——代理挂掉的日子不该连播报一起停摆。
 _FEISHU_SESSION = requests.Session()
@@ -1116,14 +1080,12 @@ def resolve_proxy_cached(
 
 
 # ───────────────────────────────────────────────
-# 13) 主脚本公共构件 — 三个 bot 逐字重复的那几块
+# 13) 主脚本公共构件
 # ───────────────────────────────────────────────
-# 背景：write_log / save_pending / _proxy_ok 三份逐字相同（_proxy_ok 已经开始漂移：
-# us stock 版与另两份不一致），run_fetch 的收尾也是同构的。每加一个 bot 就再抄一遍，
-# 且抄完各自演化。这里把它们收进共享层，各 bot 只留一行绑定。
+# 背景：write_log / save_pending / _proxy_ok 原先在各 bot 脚本间逐字重复，
+# run_fetch 的收尾也是同构的。这里把它们收进共享层，各 bot 只留一行绑定。
 #
-# 用工厂函数而不是"多传两个路径参数"，是为了让各 bot 的调用点一个字都不用改
-# ——write_log("WARN", ...) 在三个脚本里共有 22 处。
+# 用工厂函数而不是"多传两个路径参数"，是为了让各 bot 的调用点一个字都不用改。
 
 def make_logger(log_file, jsonl_file):
     """返回绑定到指定路径的 write_log(status, message, metrics=None)。
@@ -1535,7 +1497,7 @@ def extract_report_headlines(report_text: str) -> list[str]:
         return []
     headlines: list[str] = []
     skip_prefixes = (
-        "📋", "🔥", "🛠", "🛠️", "🚀", "⚡", "📎", "🗣️", "🔧", "👤", "素材", "数据来源",
+        "📋", "🔥", "🛠", "🛠️", "🚀", "⚡", "📎", "🔧", "👤", "素材", "数据来源",
         "一、", "二、", "今日", "本周", "Original:",
     )
     for raw_line in report_text.splitlines():
@@ -1551,7 +1513,6 @@ def extract_report_headlines(report_text: str) -> list[str]:
             continue
         if (
             re.match(r"^\d+\.\s+\S+", plain)
-            or re.match(r"^\[r/[A-Za-z0-9_]+\]\s+\S+", plain)
             or ("<a href=" in line and "<b>" in line)
         ):
             headlines.append(plain[:140] + ("…" if len(plain) > 140 else ""))
@@ -1851,13 +1812,6 @@ def _resolve_exa_proxy_candidates() -> list[str | None]:
         if c not in dedup:
             dedup.append(c)
     return dedup
-
-
-def _make_exa_session() -> requests.Session:
-    """构建面向海外 api.exa.ai 的默认 Session（优先走可用本地代理，回退直连）。"""
-    cands = _resolve_exa_proxy_candidates()
-    px = cands[0] if cands else None
-    return get_thread_session(direct=(px is None), proxy_url=px)
 
 
 def _exa_headers(api_key: str) -> dict[str, str]:
@@ -2204,14 +2158,14 @@ def exa_agent_verify_catalysts(
             f"for each listed company in input.data around trading date {session_date} ({market_label}, within +/- 36 hours). "
             f"Companies to check: {entity_desc}. "
             f"Prioritize authoritative financial reports, earnings releases & earnings call transcripts, "
-            f"SEC/HKEX/exchange filings (8-K/6-K/10-Q), credit rating agency actions (S&P/Moody's/Fitch CreditWatch) or CDS spread spikes / bond debt concerns, "
+            f"SEC/exchange filings (8-K/6-K/10-Q), credit rating agency actions (S&P/Moody's/Fitch CreditWatch) or CDS spread spikes / bond debt concerns, "
             f"guidance revisions, analyst upgrades/downgrades, M&A/divestitures, share offerings/buybacks, regulatory/legal actions, "
             f"or major contracts/product launches. Ignore routine small 10b5-1 insider sales (<$5M for mega-caps) and generic broad-market sector selloffs."
         )
         system_prompt = (
             "You are a strict financial fact-verification agent. Evaluate ONLY the companies in input.data "
             f"for news published around {session_date} (within 36 hours). "
-            "Use verdict='confirmed' ONLY when an authoritative financial news report, exchange filing (SEC/HKEX/SSE/SZSE), "
+            "Use verdict='confirmed' ONLY when an authoritative financial news report, exchange filing (SEC/SSE/SZSE), "
             "credit rating/CDS alert, earnings release/transcript, or broker research report directly explains the SPECIFIC company's move, "
             "and write catalyst_summary in concise Simplified Chinese (<= 110 Chinese characters) including concrete "
             "numbers/dates/entities from the source. "

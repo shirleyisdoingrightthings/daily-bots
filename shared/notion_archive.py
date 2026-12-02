@@ -1237,7 +1237,7 @@ def _split_metric_row(raw_line: str) -> tuple[str, str] | None:
     plain = _strip_tags_plain(raw_line).lstrip("·•-* ").strip()
     if not plain or len(plain) < 6 or not plain.startswith(_METRIC_PREFIXES):
         return None
-    if re.match(r"^(?:📊\s*美股收盘|🇨🇳\s*A\s*股|🇭🇰\s*港股)", plain):
+    if re.match(r"^(?:📊\s*美股收盘|🇨🇳\s*A\s*股)", plain):
         return None
 
     m_plain = re.match(r"^(.{2,28}?)\s*(?:：|(?<!\d):(?!\d)|—|–)\s*(.+)$", plain)

@@ -906,17 +906,6 @@ def fetch_ma_trend_detail(
         return {"text": "", "bar": None}
 
 
-def fetch_ma_trend(
-    code: str,
-    live_last: float = 0.0,
-    today_str: str = "",
-    live_date_compact: str = "",
-) -> str:
-    """兼容旧签名，返回格式化量化技术文本。"""
-    q_stub = {"last": live_last} if live_last > 0 else None
-    return fetch_ma_trend_detail(code, q_stub, today_str, live_date_compact)["text"]
-
-
 _SINA_NOISE_RE = re.compile(
     r"(?:互动平台|投资者关系|答复称|股票交易异常波动|股票交易严重异常波动|"
     r"解除质押|补充质押|股东户数|召开.*股东大会|大宗交易成交|龙虎榜营业部|"

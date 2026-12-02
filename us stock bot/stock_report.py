@@ -192,16 +192,16 @@ WATCHLIST = ["NVDA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "AVGO",
              "PLTR", "SMCI", "ARM", "TSM", "JPM", "BRK.B", "LLY", "UNH",
              "XOM", "WMT", "COIN", "MSTR"]
 
-# (feed_url, limit, is_general)
+# (feed_url, limit)
 # 2026-11-26 量化审阅提纯：撤除充斥 Motley Fool / MarketBeat 荐股软文的 Nasdaq 双源，
 # 替换为经实测高信噪比的 CNBC Economy + WSJ US Business + 美联储官方 Press Releases：
 RSS_SOURCES = [
-    ("https://www.cnbc.com/id/100003114/device/rss/rss.html",        10, False),  # CNBC 财经头条
-    ("https://www.cnbc.com/id/20910258/device/rss/rss.html",          8, False),  # CNBC 宏观经济与央行/关税
-    ("https://www.cnbc.com/id/15839135/device/rss/rss.html",          8, False),  # CNBC 盈利/财报
-    ("https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",   6, False),  # WSJ Markets（配 Exa 补全付费墙正文）
-    ("https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness", 6, False),  # WSJ US Business（公司/司法/并购独家）
-    ("https://www.federalreserve.gov/feeds/press_all.xml",            5, False),  # 美联储官方声明与监管发布
+    ("https://www.cnbc.com/id/100003114/device/rss/rss.html",        10),  # CNBC 财经头条
+    ("https://www.cnbc.com/id/20910258/device/rss/rss.html",          8),  # CNBC 宏观经济与央行/关税
+    ("https://www.cnbc.com/id/15839135/device/rss/rss.html",          8),  # CNBC 盈利/财报
+    ("https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",   6),  # WSJ Markets（配 Exa 补全付费墙正文）
+    ("https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness", 6),  # WSJ US Business（公司/司法/并购独家）
+    ("https://www.federalreserve.gov/feeds/press_all.xml",            5),  # 美联储官方声明与监管发布
 ]
 
 # ===== P2: 消息缓存（降级策略）=====
@@ -1132,12 +1132,6 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
     return out, rvols
 
 
-def fetch_us_ma_trends(session_str: str = "", vix_val: float | None = None) -> dict:
-    """兼容旧签名，返回 {cnbc_sym: trend_str}。"""
-    trends, _ = fetch_us_ma_trends_detail(session_str=session_str, vix_val=vix_val)
-    return trends
-
-
 # ===== Financial Events（当日已公布实际值 + NYSE 休市/半日市 + 未来 5 交易日财报与宏观）=====
 _NYSE_HOLIDAYS = {
     "2026-01-01": "元旦",
@@ -1664,12 +1658,11 @@ def gather(*, skip_if_session: str = "") -> dict | None:
     print("\n📡 抓取 RSS 源...", file=sys.stderr)
     entries = []
     fetched_counts: dict = {}
-    for url, limit, is_general in RSS_SOURCES:
+    for url, limit in RSS_SOURCES:
         es = fetch_rss(url, limit)
         domain = url.split("/")[2]
         for e in es:
             e["__src"] = domain
-            e["__general"] = is_general
         entries.extend(es)
         fetched_counts[domain] = fetched_counts.get(domain, 0) + len(es)
         print(f"  ✓ {len(es)} 条  {url}", file=sys.stderr)

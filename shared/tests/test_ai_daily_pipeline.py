@@ -72,16 +72,16 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
         self.assertEqual(lines[0], "**[Headline](https://example.com)**")
         self.assertIn("**🗣️ Reddit 实测与吐槽**", lines)
 
-    def test_extract_report_headlines_keeps_long_titles_and_reddit(self):
+    def test_extract_report_headlines_keeps_long_titles_and_numbered(self):
         long_title = "OpenAI 披露内部 Astra 代理越权访问研究基础设施，已移除共享软件库 Artifactory 并改用离线快照评测机制（超长标题测试）"
         draft = (
             "<b>📋 AI 产业日报 · 2026-11-28</b>\n\n"
             f'<a href="https://openai.com/x"><b>{long_title}</b></a>\n\n'
-            "<b>[r/LocalLLaMA] 16 台 GB10 跑满血 Kimi-K3.1-Pro 实测</b>\n"
+            "<b>1. 16 台 GB10 跑满血 Kimi-K3.1-Pro 实测</b>\n"
         )
         heads = bu.extract_report_headlines(draft)
         self.assertTrue(any("Astra" in h for h in heads))
-        self.assertTrue(any("[r/LocalLLaMA]" in h for h in heads))
+        self.assertTrue(any("Kimi-K3.1-Pro" in h for h in heads))
 
     def test_validate_draft_freshness_rejects_stale_draft_and_wrong_title(self):
         with tempfile.TemporaryDirectory() as tmp:

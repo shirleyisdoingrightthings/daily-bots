@@ -82,23 +82,21 @@ write_log = make_logger(LOG_FILE, JSONL_FILE)
 # 里取得。
 FEISHU_WEBHOOK = os.getenv("FEISHU_WEBHOOK", "")
 
-# (feed_url, limit, is_general[, window_h])
-# is_general=True 表示这是泛科技源而非 AI 垂直源，条目要过 is_ai_relevant 闸门。
-# 垂直源不过闸，避免误伤标题里不含关键词的正当 AI 选题。
-# window_h 可选，缺省用 DEFAULT_WINDOW_H；只给发文慢的源单独放宽。
+# (feed_url, limit[, window_h])
+# 仅保留 AI / 机器人垂直源；window_h 可选，缺省用 DEFAULT_WINDOW_H，只给发文慢的源单独放宽。
 RSS_SOURCES = [
-    ("https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",    5, False),
-    ("https://techcrunch.com/category/artificial-intelligence/feed/",        5, False),
-    ("https://www.wired.com/feed/tag/ai/latest/rss",                         3, False),
+    ("https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",    5),
+    ("https://techcrunch.com/category/artificial-intelligence/feed/",        5),
+    ("https://www.wired.com/feed/tag/ai/latest/rss",                         3),
     # 2026-11-06：移除 SemiAnalysis（newsletter.semianalysis.com/feed）。
     # 原因：它是 Substack 周更深度长文，放入日更产业日报会导致发稿次日起连续 4-6 天零产并反复触发告警。
-    ("https://the-decoder.com/feed/",                                        3, False),
-    ("https://arstechnica.com/ai/feed/",                                     4, False),
+    ("https://the-decoder.com/feed/",                                        3),
+    ("https://arstechnica.com/ai/feed/",                                     4),
     # 2026-08-06：移除全部厂商官方博客（openai.com/blog、blog.google/technology/ai，
     # 更早还有 deepmind.google）。这类源发文稀疏、软文占比高，长期零产；真正重要的
     # 官宣一定会被上面的垂直媒体源当天覆盖，留着只是白占抓取额度。不要再加回来。
     # 2026-09-04：撤掉两个泛科技源（Engadget、Tom's Hardware 全站）。
-    # 它们的定位是"用抓取额度换覆盖面，再靠 is_ai_relevant + _LOW_VALUE_RE 两道
+    # 它们的定位是"用抓取额度换覆盖面，再靠关键词与 _LOW_VALUE_RE 两道
     # 闸门收敛"，但闸门本身很吃力——Tom's Hardware 全站日发 30+ 条，游戏硬件评测
     # 和显卡促销占大头，而闸门关键词里恰好有 nvidia/gpu，促销稿会直接骗过去。
     # TLDR（见下面的 fetch_tldr）是人工精选、已经做过一轮筛选，用它替代这种
@@ -112,7 +110,7 @@ RSS_SOURCES = [
     # 但它同时是 RoboBusiness 大会的主办方媒体，feed 里常年混着"Learn why … at
     # RoboBusiness"这类会议引流稿——实测 24h 内 3 条里有 2 条是——全靠 _LOW_VALUE_RE
     # 拦，所以那道闸门改成了对垂直源也生效，别再改回只管泛科技源。
-    ("https://www.therobotreport.com/feed/",                                 6, False),
+    ("https://www.therobotreport.com/feed/",                                 6),
     # 2026-09-07：移除 TechCrunch 机器人分类（techcrunch.com/category/robotics/feed/，
     # 曾配 limit 4 / 48h 窗口）。加它是想补「机器人作为生意」这个角度（车企转产机器人、
     # 无人机管制），但实际发文一天 0-2 条，且与已有的 TechCrunch AI 分类源大量重叠，
@@ -272,7 +270,7 @@ def _source_label(feed_url: str) -> str:
 # 低价值条目闸门：促销 / 评测 / 会议推广。**对所有源生效，不分垂直源与泛科技源。**
 #
 # 两批不同的噪音，都得拦：
-#  ① 促销与硬件评测——is_ai_relevant 只看"提没提 AI"，而 Tom's Hardware 这类硬件站
+#  ① 促销与硬件评测——关键词闸门只看"提没提 AI"，而 Tom's Hardware 这类硬件站
 #     的促销稿必带 RTX/GPU/Nvidia，天然能过关键词闸门（实测 40 条里 15 条"AI 相关"，
 #     其中 4 条是显卡笔记本打折和机箱评测）。
 #  ② 会议/网络研讨会推广——2026-09-03 加机器人源时发现的：The Robot Report 24h 窗口
@@ -406,7 +404,7 @@ def fetch_news() -> tuple:
 
     for src in RSS_SOURCES:
         feed_url, limit = src[0], src[1]
-        window_h = src[3] if len(src) > 3 else DEFAULT_WINDOW_H
+        window_h = src[2] if len(src) > 2 else DEFAULT_WINDOW_H
         entries = fetch_rss(feed_url, limit)
         domain  = _source_label(feed_url)
         # 给条目打上来源标记，供后续统计"过滤后每个源还剩几条"
