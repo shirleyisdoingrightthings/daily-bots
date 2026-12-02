@@ -8,7 +8,7 @@ description: 每天 09:00 按 1. AI 产业日报 → 2. X 热点 & AI Builder（
 - **模型识别与自主 Orchestrate 原则**：主会话直接识别并运行在用户在 Automations 界面为本任务选定的最新模型上（不硬编码模型版本）。主 Agent 拥有**自主 Orchestrate 权**：若第 3 棒上下文偏长，可按需通过 `invoke_subagent(TypeName="self", Model="flash")` 委派独立子会话起草初稿，避免单会话尾段上下文过载；主 Agent 须在 `send` 前完成事实、链接保真与排版把关。
 
 > **⚠️ 为什么采用 09:00 三合一串行（极简 + 零重复 + 零唤醒竞态）？**
-> 1. **第 1 棒《AI 产业日报》**：客观事实雷达（≤26 字中文主标题 + 首句不加粗 + 3 日自重复拦截），`send` 原子加锁写入当日共享账本 `shared/logs/daily_topic_ledger.json`。
+> 1. **第 1 棒《AI 产业日报》**：客观事实雷达（≤28 字中文主标题 + 首句不加粗 + 3 日自重复拦截），`send` 原子加锁写入当日共享账本 `shared/logs/daily_topic_ledger.json`。
 > 2. **第 2 棒《X 热点 & AI Builder》**（目录：`ai-builder-bot/`）：纯自建 X List（`twitterapi.io` 直连），按 HN 风格综合讨论热度分（`赞 + 评×12 + 转×3 + 引×8`）排序，并发抓取去广告 Relevance 高赞评论区（单帖作者自评限 1 席）、X Article 全文与外链博客正文，拦截 `ICYMI` 与近 5 天自重复；一站式覆盖 X 全网焦点争论、一线 Builder 实操工具与深度长文。
 > 3. **第 3 棒《GitHub Trending & Hacker News 早报》**：读取近 4 天跨 Bot 共享账本（零唤醒竞态 & 防跨日冷饭），GitHub 全页新星优先挖掘（全局不足自动补抓 Python/TS 分榜，熟面孔折叠）+ HN Top 8 自动从 `#9–#12` 递补，且仅记实发条目进 `seen_history.json`。周一至周六出日榜（`=== FETCH_OK ===`），周日出周榜（`=== WEEKLY_OK ===`）。
 

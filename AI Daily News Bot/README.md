@@ -63,5 +63,5 @@ python3 run.py health ai-news
 ## Key Files & Environment Variables
 
 - `daily_report.py` — Deterministic fetch, filter, deliver, and ledger writer
-- `prompt.md` — Editorial spec (5-star to 3-star ordering, 30-second overview, ≤26-char Chinese headlines, non-bold lead sentences, 3-day self-dedup, controlled HTML tags)
+- `prompt.md` — Editorial spec (5-star to 3-star ordering, 30-second overview, ≤28-char Chinese headlines, non-bold lead sentences, 3-day self-dedup, controlled HTML tags)
 - **Env Vars**: `FEISHU_WEBHOOK` (required), `FEISHU_SECRET` (optional), `NOTION_ARCHIVE_API_KEY` & `NOTION_ARCHIVE_DATABASE_ID` (optional), `HTTPS_PROXY` (optional).
