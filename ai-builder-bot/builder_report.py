@@ -6,8 +6,10 @@ AI Builder 日报
 播报，**每条话题都带原推直链**，由 AI 定时任务写稿后推送到飞书并归档至 Notion。本脚本只负责取材与推送，
 不含写稿用的第三方大模型 API。
 
-四种运行模式（--mode）：
+五种运行模式（--mode）：
 - fetch       ：通过 twitterapi.io 拉取自建 X List 过去 24h 原创与引用推文 → 落盘 logs/last_context.txt
+- raw-fetch   ：仅拉取 X List 原始推文与正文并原子落盘 logs/raw_cache.json（供并行预抓取）
+- render      ：基于 logs/raw_cache.json 与实时共享账本本地过滤组装 logs/last_context.txt（过期则回退 fetch）
 - send        ：读取写好的稿子文件 → 清洗 HTML → 推送飞书 + 同步 Notion + 写日志
 - archive-only：读取写好的稿子文件 → 清洗 HTML → 仅归档本地与 Notion + 写日志（不推飞书）
 - test-list   ：只读测试 X List 与数据源连通性，不写 run.log 或 last_context.txt
@@ -55,6 +57,8 @@ LOG_FILE.parent.mkdir(exist_ok=True)
 CACHE_FILE = BASE / "pending_messages.json"
 DRAFT_FILE = BASE / "logs" / "report_draft.txt"
 FETCH_META = BASE / "logs" / "fetch_meta.json"
+RAW_CACHE = BASE / "logs" / "raw_cache.json"
+RAW_CACHE_TTL_SEC = 2 * 3600
 LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 SENT_URLS = BASE / "logs" / "sent_urls.json"
 
@@ -595,6 +599,7 @@ def _fetch_x_list_twitterapi(
                 "article_title": art_title,
                 "article_full_text": initial_full[:_ARTICLE_EXCERPT_CHARS] if art_has_blocks else "",
                 "ext_urls": ext_urls,
+                "qt_url": qt_url,
                 "ext_excerpts": [],
                 "top_replies": [],
                 "is_repeat_ext": is_repeat_ext,
@@ -829,27 +834,22 @@ def _format_context(rows: list[dict], stats: dict) -> str:
     return "\n".join(lines)
 
 
-def gather() -> tuple[str, dict]:
-    """拉取自建 X List 过去 WINDOW_H 小时推文，返回 (context, metrics)。"""
-    list_id = _parse_list_id(os.getenv("X_LIST_ID", ""))
-    if list_id is None:
-        raise RuntimeError(
-            "未配置 X_LIST_ID：请在环境变量、.env 或 LaunchAgent plist 中填入 X_LIST_ID"
-        )
+_BUILDER_LEDGER_EXCLUDE = ("🔥 X 热点 & AI Builder", "🛠️ AI Builder", "🐙 GitHub & HN")
 
-    # 显式排除本栏目与 GitHub & HN（防止手动乱序跑时反向污染第 3 棒）
-    ledger = load_daily_ledger(exclude_bots=("🔥 X 热点 & AI Builder", "🛠️ AI Builder", "🐙 GitHub & HN"))
-    sent_before = load_sent_urls(SENT_URLS) | ledger["urls"]
-    rows, stats = _fetch_x_list(
-        list_id,
-        sent_before,
-        ledger_x_ids=ledger["x_status_ids"],
-        enrich_details=True,
-    )
-    fetched_at = stats["fetched_at"]
-    context = _format_context(rows, stats)
+
+def _assemble_context_and_metrics(rows: list[dict], stats: dict) -> tuple[str, dict]:
+    """将已抓取的推文列表与统计信息组装为上下文文本及 metrics 字典。"""
+    stats_norm = dict(stats)
+    fetched_at = stats_norm.get("fetched_at")
+    if isinstance(fetched_at, str):
+        fetched_at = _iso(fetched_at)
+    if not isinstance(fetched_at, datetime):
+        fetched_at = datetime.now(timezone.utc)
+    stats_norm["fetched_at"] = fetched_at
+
+    context = _format_context(rows, stats_norm)
     prefix_blocks = []
-    ledger_block = format_ledger_context(exclude_bots=("🔥 X 热点 & AI Builder", "🛠️ AI Builder", "🐙 GitHub & HN"))
+    ledger_block = format_ledger_context(exclude_bots=_BUILDER_LEDGER_EXCLUDE)
     if ledger_block:
         prefix_blocks.append(ledger_block)
     recent_self = format_recent_self_headlines("🔥 X 热点 & AI Builder", days=5)
@@ -859,43 +859,24 @@ def gather() -> tuple[str, dict]:
         context = "\n\n".join(prefix_blocks) + "\n\n" + context
     metrics = {
         "source_mode": "x_list",
-        "list_id": list_id,
+        "list_id": stats_norm["list_id"],
         "tweets": len(rows),
-        "builders": stats["builders"],
-        "dropped_rt": stats["dropped_rt"],
-        "dropped_reply": stats["dropped_reply"],
-        "dropped_old": stats["dropped_old"],
-        "dropped_dup": stats["dropped_dup"],
-        "dropped_cap": stats["dropped_cap"],
-        "enriched_articles": stats.get("enriched_articles", 0),
-        "enriched_blogs": stats.get("enriched_blogs", 0),
-        "enriched_replies": stats.get("enriched_replies", 0),
+        "builders": stats_norm["builders"],
+        "dropped_rt": stats_norm["dropped_rt"],
+        "dropped_reply": stats_norm["dropped_reply"],
+        "dropped_old": stats_norm["dropped_old"],
+        "dropped_dup": stats_norm["dropped_dup"],
+        "dropped_cap": stats_norm["dropped_cap"],
+        "enriched_articles": stats_norm.get("enriched_articles", 0),
+        "enriched_blogs": stats_norm.get("enriched_blogs", 0),
+        "enriched_replies": stats_norm.get("enriched_replies", 0),
         "feed_lag_h": 0.0,
         "feed_generated_at": fetched_at.isoformat(),
     }
     return context, metrics
 
 
-# ===== 模式 1：fetch =====
-
-def run_fetch() -> int:
-    if already_ran_today(LOG_FILE):
-        print("=== SKIP_ALREADY_RAN ===")
-        return 0
-
-    if not _proxy_ok():
-        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
-        return 0
-
-    try:
-        context, metrics = gather()
-    except Exception as e:
-        safe_err = redact_secrets(str(e))
-        print("=== FEED_ERROR ===")
-        print(f"拉取 X List 失败：{safe_err}")
-        write_log("FAIL", f"X List 拉取失败，未发送：{safe_err}")
-        return 1
-
+def _emit_fetch_success(context: str, metrics: dict) -> int:
     if metrics["tweets"] == 0:
         print("=== NO_TWEETS ===")
         write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
@@ -918,6 +899,190 @@ def run_fetch() -> int:
     ]
     emit_fetch_output(out, LAST_CONTEXT)
     return 0
+
+
+def _is_raw_cache_valid(cache_data: object, today_str: str) -> tuple[bool, str]:
+    if not isinstance(cache_data, dict):
+        return False, "缓存格式非法"
+    if cache_data.get("date_str") != today_str:
+        return False, f"日期不匹配({cache_data.get('date_str')} != {today_str})"
+    if not isinstance(cache_data.get("rows"), list) or not isinstance(cache_data.get("stats"), dict):
+        return False, "缺少 rows/stats 字段"
+
+    ts_val = cache_data.get("fetched_at_ts")
+    if isinstance(ts_val, (int, float)):
+        age = time.time() - float(ts_val)
+    else:
+        raw_iso = cache_data.get("fetched_at") or (cache_data.get("stats") or {}).get("fetched_at")
+        if not isinstance(raw_iso, str) or not raw_iso.strip():
+            return False, "缺少 fetched_at 时间戳"
+        try:
+            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
+        except ValueError:
+            dt = _iso(raw_iso.strip())
+        if dt is None:
+            return False, "fetched_at 无法解析"
+        if dt.tzinfo is not None:
+            age = time.time() - dt.timestamp()
+        else:
+            age = (datetime.now() - dt).total_seconds()
+
+    if age >= RAW_CACHE_TTL_SEC:
+        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
+    return True, ""
+
+
+def gather() -> tuple[str, dict]:
+    """拉取自建 X List 过去 WINDOW_H 小时推文，返回 (context, metrics)。"""
+    list_id = _parse_list_id(os.getenv("X_LIST_ID", ""))
+    if list_id is None:
+        raise RuntimeError(
+            "未配置 X_LIST_ID：请在环境变量、.env 或 LaunchAgent plist 中填入 X_LIST_ID"
+        )
+
+    # 显式排除本栏目与 GitHub & HN（防止手动乱序跑时反向污染第 3 棒）
+    ledger = load_daily_ledger(exclude_bots=_BUILDER_LEDGER_EXCLUDE)
+    sent_before = load_sent_urls(SENT_URLS) | ledger["urls"]
+    rows, stats = _fetch_x_list(
+        list_id,
+        sent_before,
+        ledger_x_ids=ledger["x_status_ids"],
+        enrich_details=True,
+    )
+    return _assemble_context_and_metrics(rows, stats)
+
+
+# ===== 模式 1：fetch / raw-fetch / render =====
+
+def run_fetch() -> int:
+    if already_ran_today(LOG_FILE):
+        print("=== SKIP_ALREADY_RAN ===")
+        return 0
+
+    if not _proxy_ok():
+        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
+        return 0
+
+    try:
+        context, metrics = gather()
+    except Exception as e:
+        safe_err = redact_secrets(str(e))
+        print("=== FEED_ERROR ===")
+        print(f"拉取 X List 失败：{safe_err}")
+        write_log("FAIL", f"X List 拉取失败，未发送：{safe_err}")
+        return 1
+
+    return _emit_fetch_success(context, metrics)
+
+
+def run_raw_fetch() -> int:
+    """仅执行网络抓取并原子落盘 raw_cache.json（不读当日跨 Bot 账本）。"""
+    if already_ran_today(LOG_FILE):
+        print("=== SKIP_ALREADY_RAN ===")
+        return 0
+
+    if not _proxy_ok():
+        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
+        return 0
+
+    try:
+        list_id = _parse_list_id(os.getenv("X_LIST_ID", ""))
+        if list_id is None:
+            raise RuntimeError(
+                "未配置 X_LIST_ID：请在环境变量、.env 或 LaunchAgent plist 中填入 X_LIST_ID"
+            )
+        sent_before = load_sent_urls(SENT_URLS)
+        rows, stats = _fetch_x_list(
+            list_id,
+            sent_before,
+            ledger_x_ids=None,
+            enrich_details=True,
+        )
+    except Exception as e:
+        safe_err = redact_secrets(str(e))
+        print("=== FEED_ERROR ===")
+        print(f"拉取 X List 失败：{safe_err}")
+        write_log("FAIL", f"X List 拉取失败，未发送：{safe_err}")
+        return 1
+
+    now_local = datetime.now()
+    stats_serial = dict(stats)
+    if isinstance(stats_serial.get("fetched_at"), datetime):
+        stats_serial["fetched_at"] = stats_serial["fetched_at"].isoformat()
+
+    atomic_json_write(
+        RAW_CACHE,
+        {
+            "date_str": now_local.strftime("%Y-%m-%d"),
+            "fetched_at": now_local.isoformat(),
+            "fetched_at_ts": time.time(),
+            "rows": rows,
+            "stats": stats_serial,
+        },
+        indent=2,
+    )
+
+    if len(rows) == 0:
+        print("=== NO_TWEETS ===")
+        write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
+        return 0
+
+    print(f"=== RAW_FETCH_OK === builder {stats['builders']} 位 / 推文 {len(rows)} 条（X List 直连）")
+    return 0
+
+
+def run_render() -> int:
+    """读取 logs/raw_cache.json 与实时共享账本，在本地组装 last_context.txt 与 fetch_meta.json。"""
+    if already_ran_today(LOG_FILE):
+        print("=== SKIP_ALREADY_RAN ===")
+        return 0
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    cache_data = None
+    reason = "缓存文件不存在"
+    if RAW_CACHE.is_file():
+        try:
+            cache_data = json.loads(RAW_CACHE.read_text(encoding="utf-8"))
+            ok, reason = _is_raw_cache_valid(cache_data, today_str)
+        except Exception as exc:
+            ok, reason = False, f"缓存解析失败: {exc}"
+    else:
+        ok = False
+
+    if not ok or cache_data is None:
+        print(f"[render] raw_cache 不可用 ({reason})，回退至完整 fetch...", file=sys.stderr)
+        return run_fetch()
+
+    ledger = load_daily_ledger(exclude_bots=_BUILDER_LEDGER_EXCLUDE)
+    sent_before = load_sent_urls(SENT_URLS) | ledger["urls"]
+    ledger_x_ids = ledger["x_status_ids"]
+
+    raw_rows = cache_data["rows"]
+    filtered_rows: list[dict] = []
+    dropped_extra = 0
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        r = dict(row)
+        r_id = str(r.get("id") or "")
+        uk = url_key(r.get("url") or "")
+        if (uk and uk in sent_before) or (r_id and r_id in ledger_x_ids):
+            dropped_extra += 1
+            continue
+        qt_u = r.get("qt_url") or ""
+        r["is_repeat_ext"] = (
+            bool(r.get("is_repeat_ext"))
+            or any(url_key(u) in sent_before for u in (r.get("ext_urls") or []))
+            or bool(qt_u and url_key(qt_u) in sent_before)
+        )
+        filtered_rows.append(r)
+
+    stats = dict(cache_data["stats"])
+    stats["dropped_dup"] = int(stats.get("dropped_dup", 0)) + dropped_extra
+    stats["builders"] = len({r.get("handle") for r in filtered_rows if r.get("handle")})
+
+    context, metrics = _assemble_context_and_metrics(filtered_rows, stats)
+    return _emit_fetch_success(context, metrics)
 
 
 # ===== 模式 2：test-list =====
@@ -1028,12 +1193,16 @@ def run_archive_only(draft_path: Path) -> int:
 if __name__ == "__main__":
     _load_plist_env_if_needed()
     parser = argparse.ArgumentParser(description="AI Builder 日报")
-    parser.add_argument("--mode", choices=["fetch", "send", "test-list", "archive-only"], required=True)
+    parser.add_argument("--mode", choices=["fetch", "raw-fetch", "render", "send", "test-list", "archive-only"], required=True)
     parser.add_argument("--draft", default=str(DRAFT_FILE))
     args = parser.parse_args()
     try:
         if args.mode == "fetch":
             sys.exit(run_fetch())
+        if args.mode == "raw-fetch":
+            sys.exit(run_raw_fetch())
+        if args.mode == "render":
+            sys.exit(run_render())
         if args.mode == "test-list":
             sys.exit(run_test_list())
         if args.mode == "archive-only":

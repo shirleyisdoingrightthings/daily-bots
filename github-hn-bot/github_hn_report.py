@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from bot_utils import (
+    X_POST_RE,
     already_ran_today,
     archive_and_sync_notion,
     atomic_json_update,
@@ -58,6 +59,8 @@ ARCHIVE_DIR.mkdir(exist_ok=True)
 CACHE_FILE = BASE / "pending_messages.json"
 DRAFT_FILE = BASE / "logs" / "report_draft.txt"
 FETCH_META = BASE / "logs" / "fetch_meta.json"
+RAW_CACHE = BASE / "logs" / "raw_cache.json"
+RAW_CACHE_TTL_SEC = 2 * 3600
 LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 SEEN_HISTORY = BASE / "logs" / "seen_history.json"
 HISTORY_KEEP_DAYS = 30
@@ -137,29 +140,26 @@ def record_seen_history(path: Path, urls: list[str]) -> int:
         return 0
 
 
-def run_fetch(since_override: str | None = None) -> int:
-    if already_ran_today(LOG_FILE):
-        emit_fetch_output(["=== SKIP_ALREADY_RAN ==="], LAST_CONTEXT)
-        return 0
-
-    if not _proxy_ok():
-        write_log("WARN", f"代理不可用（{_PROXY}），跳过抓取")
-        emit_fetch_output(["=== SKIP_PROXY ==="], LAST_CONTEXT)
-        return 0
-
-    now = datetime.now()
-    today_str = f"{now.year}年{now.month}月{now.day}日"
-    is_sunday = (now.weekday() == 6)
-
-    since = since_override or os.getenv("GH_TRENDING_SINCE", "").strip().lower()
+def _resolve_since(since_override: str | None = None, now: datetime | None = None) -> str:
+    cur = now or datetime.now()
+    since = (since_override or os.getenv("GH_TRENDING_SINCE", "")).strip().lower()
     if since not in ("daily", "weekly"):
-        since = "weekly" if is_sunday else "daily"
+        since = "weekly" if cur.weekday() == 6 else "daily"
+    return since
 
+
+def _collect_raw_payload(
+    since: str,
+    *,
+    hn_limit: int = 12,
+    today_ledger_urls: set[str] | None = None,
+    today_ledger_x_ids: set[str] | None = None,
+) -> dict:
+    now = datetime.now()
     seen = load_seen_history(SEEN_HISTORY)
-    ledger = load_daily_ledger(days=4, exclude_bot="🐙 GitHub & HN")
-    today_ledger_urls = ledger["urls"]
-    today_ledger_x_ids = ledger["x_status_ids"]
     gh_limit = 10 if since == "daily" else 12
+    ledger_urls = today_ledger_urls or set()
+    ledger_x_ids = today_ledger_x_ids or set()
 
     print(
         f"📡 正在并发抓取 GitHub Trending (since={since}, 新星优先) 与 Hacker News (Best+Top) Top 8...",
@@ -168,7 +168,14 @@ def run_fetch(since_override: str | None = None) -> int:
 
     gh_err = ""
     hn_err = ""
-    gh_data: dict = {"since": since, "url": f"https://github.com/trending?since={since}", "repos": [], "fresh_repos": [], "recurring_repos": [], "raw_count": 0}
+    gh_data: dict = {
+        "since": since,
+        "url": f"https://github.com/trending?since={since}",
+        "repos": [],
+        "fresh_repos": [],
+        "recurring_repos": [],
+        "raw_count": 0,
+    }
     hn_data: dict = {"items": [], "raw_count": 0}
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -176,10 +183,10 @@ def run_fetch(since_override: str | None = None) -> int:
         f_hn = pool.submit(
             sources.fetch_hn_top8,
             window_h=36,
-            limit=8,
+            limit=hn_limit,
             seen_history=seen,
-            today_ledger_urls=today_ledger_urls,
-            today_ledger_x_ids=today_ledger_x_ids,
+            today_ledger_urls=ledger_urls,
+            today_ledger_x_ids=ledger_x_ids,
         )
         try:
             gh_data = f_gh.result(timeout=45)
@@ -192,10 +199,50 @@ def run_fetch(since_override: str | None = None) -> int:
             hn_err = str(exc)
             print(f"  ⚠️ Hacker News 抓取异常：{exc}", file=sys.stderr)
 
+    return {
+        "date_str": now.strftime("%Y-%m-%d"),
+        "fetched_at": now.isoformat(),
+        "fetched_at_ts": time.time(),
+        "since": since,
+        "gh_data": gh_data,
+        "hn_data": hn_data,
+        "gh_err": gh_err,
+        "hn_err": hn_err,
+    }
+
+
+def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: datetime | None = None) -> int:
+    cur = now or datetime.now()
+    today_str = f"{cur.year}年{cur.month}月{cur.day}日"
+    since = str(payload.get("since") or "daily")
+    gh_data = payload.get("gh_data") or {}
+    hn_data = payload.get("hn_data") or {}
+    gh_err = str(payload.get("gh_err") or "")
+    hn_err = str(payload.get("hn_err") or "")
+
+    if ledger is None:
+        ledger = load_daily_ledger(days=4, exclude_bot="🐙 GitHub & HN")
+    today_ledger_urls = ledger["urls"]
+    today_ledger_x_ids = ledger["x_status_ids"]
+
     repos = gh_data.get("repos") or []
     fresh_repos = gh_data.get("fresh_repos") if "fresh_repos" in gh_data else [r for r in repos if not r.get("prev_date")]
     recurring_repos = gh_data.get("recurring_repos") if "recurring_repos" in gh_data else [r for r in repos if r.get("prev_date")]
-    hn_items = hn_data.get("items") or []
+
+    raw_hn_items = [dict(it) for it in (hn_data.get("items") or []) if isinstance(it, dict)]
+    for item in raw_hn_items:
+        ext_u = item.get("url") or ""
+        hn_u = item.get("hn_url") or ""
+        m_x = X_POST_RE.search(ext_u)
+        x_id_hit = bool(m_x and m_x.group(2) in today_ledger_x_ids)
+        item["in_today_ledger"] = (
+            bool(item.get("in_today_ledger"))
+            or (bool(ext_u) and url_key(ext_u) in today_ledger_urls)
+            or (bool(hn_u) and url_key(hn_u) in today_ledger_urls)
+            or x_id_hit
+        )
+    ledger_overlap_cnt = sum(1 for it in raw_hn_items[:8] if it.get("in_today_ledger"))
+    hn_items = raw_hn_items[:min(8 + ledger_overlap_cnt, 12)]
 
     if not repos and not hn_items:
         write_log("WARN", "GitHub Trending 与 Hacker News 均未抓到有效条目")
@@ -213,7 +260,7 @@ def run_fetch(since_override: str | None = None) -> int:
         "=== CONTEXT_BEGIN ===",
         f"今天日期：{today_str}",
         f"榜单模式：{'GitHub Weekly 本周趋势榜 + Hacker News (Best+Top) 热榜 Top 8' if since == 'weekly' else 'GitHub Daily 今日飙升榜（新星优先） + Hacker News (Best+Top) 热榜 Top 8'}",
-        f"GitHub 源地址：{gh_data['url']}",
+        f"GitHub 源地址：{gh_data.get('url') or f'https://github.com/trending?since={since}'}",
     ]
     if not repos:
         out.append("⚠️ 【单源降级声明】今日 GitHub Trending 抓取失败/为空，写稿时请如实注明「今日 GitHub Trending 暂不可用」，严禁编造仓库。")
@@ -282,9 +329,9 @@ def run_fetch(since_override: str | None = None) -> int:
         out.append(f"- 榜单来源：{item.get('badge', '热榜')}")
         out.append(f"- 状态：{status_str}")
         out.append(f"- 热度：{item['points']} points | {item['num_comments']} 条评论 | 发布者：{item['author']}")
-        if item["article_excerpt"]:
+        if item.get("article_excerpt"):
             out.append(f"- 原文内容摘要：{item['article_excerpt']}")
-        if item["top_comments"]:
+        if item.get("top_comments"):
             out.append("- 评论区高赞观点：")
             for c in item["top_comments"]:
                 out.append(f"  * {c}")
@@ -297,8 +344,8 @@ def run_fetch(since_override: str | None = None) -> int:
     out.append("=== CONTEXT_END ===")
 
     meta = {
-        "date_str": now.strftime("%Y-%m-%d"),
-        "fetch_date": now.strftime("%Y-%m-%d"),
+        "date_str": cur.strftime("%Y-%m-%d"),
+        "fetch_date": cur.strftime("%Y-%m-%d"),
         "log_summary": f"GitHub({since}) 新{len(fresh_repos)}+熟{len(recurring_repos)} + HN候选{len(hn_items)}条(含重{repeat_hn})",
         "metrics": {
             "since": since,
@@ -313,6 +360,112 @@ def run_fetch(since_override: str | None = None) -> int:
     atomic_json_write(FETCH_META, meta, indent=2)
     emit_fetch_output(out, LAST_CONTEXT)
     return 0
+
+
+def _is_raw_cache_valid(cache_data: object, today_iso: str, expected_since: str) -> tuple[bool, str]:
+    if not isinstance(cache_data, dict):
+        return False, "缓存格式非法"
+    if cache_data.get("date_str") != today_iso:
+        return False, f"日期不匹配({cache_data.get('date_str')} != {today_iso})"
+    if cache_data.get("since") != expected_since:
+        return False, f"since不匹配({cache_data.get('since')} != {expected_since})"
+    if not isinstance(cache_data.get("gh_data"), dict) or not isinstance(cache_data.get("hn_data"), dict):
+        return False, "缺少 gh_data/hn_data 字段"
+
+    ts_val = cache_data.get("fetched_at_ts")
+    if isinstance(ts_val, (int, float)):
+        age = time.time() - float(ts_val)
+    else:
+        raw_iso = cache_data.get("fetched_at")
+        if not isinstance(raw_iso, str) or not raw_iso.strip():
+            return False, "缺少 fetched_at 时间戳"
+        try:
+            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return False, "fetched_at 无法解析"
+        if dt.tzinfo is not None:
+            age = time.time() - dt.timestamp()
+        else:
+            age = (datetime.now() - dt).total_seconds()
+
+    if age >= RAW_CACHE_TTL_SEC:
+        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
+    return True, ""
+
+
+def run_fetch(since_override: str | None = None) -> int:
+    if already_ran_today(LOG_FILE):
+        emit_fetch_output(["=== SKIP_ALREADY_RAN ==="], LAST_CONTEXT)
+        return 0
+
+    if not _proxy_ok():
+        write_log("WARN", f"代理不可用（{_PROXY}），跳过抓取")
+        emit_fetch_output(["=== SKIP_PROXY ==="], LAST_CONTEXT)
+        return 0
+
+    since = _resolve_since(since_override)
+    ledger = load_daily_ledger(days=4, exclude_bot="🐙 GitHub & HN")
+    payload = _collect_raw_payload(
+        since,
+        hn_limit=8,
+        today_ledger_urls=ledger["urls"],
+        today_ledger_x_ids=ledger["x_status_ids"],
+    )
+    return _render_from_payload(payload, ledger=ledger)
+
+
+def run_raw_fetch(since_override: str | None = None) -> int:
+    """仅执行网络抓取并原子落盘 raw_cache.json（预设 HN 12 条候选以备后续账本去重递补）。"""
+    if already_ran_today(LOG_FILE):
+        emit_fetch_output(["=== SKIP_ALREADY_RAN ==="], LAST_CONTEXT)
+        return 0
+
+    if not _proxy_ok():
+        write_log("WARN", f"代理不可用（{_PROXY}），跳过抓取")
+        emit_fetch_output(["=== SKIP_PROXY ==="], LAST_CONTEXT)
+        return 0
+
+    since = _resolve_since(since_override)
+    payload = _collect_raw_payload(since, hn_limit=12)
+    atomic_json_write(RAW_CACHE, payload, indent=2)
+
+    repos = (payload.get("gh_data") or {}).get("repos") or []
+    hn_items = (payload.get("hn_data") or {}).get("items") or []
+    if not repos and not hn_items:
+        write_log("WARN", "GitHub Trending 与 Hacker News 均未抓到有效条目")
+        emit_fetch_output(["=== NO_DATA ==="], LAST_CONTEXT)
+        return 0
+
+    print(f"=== RAW_FETCH_OK === GitHub({since}) {len(repos)} 个 + HN 候选 {len(hn_items)} 条")
+    return 0
+
+
+def run_render(since_override: str | None = None) -> int:
+    """读取 logs/raw_cache.json 与实时共享账本，在本地组装 last_context.txt 与 fetch_meta.json。"""
+    if already_ran_today(LOG_FILE):
+        emit_fetch_output(["=== SKIP_ALREADY_RAN ==="], LAST_CONTEXT)
+        return 0
+
+    now = datetime.now()
+    since = _resolve_since(since_override, now=now)
+    today_iso = now.strftime("%Y-%m-%d")
+
+    cache_data = None
+    reason = "缓存文件不存在"
+    if RAW_CACHE.is_file():
+        try:
+            cache_data = json.loads(RAW_CACHE.read_text(encoding="utf-8"))
+            ok, reason = _is_raw_cache_valid(cache_data, today_iso, since)
+        except Exception as exc:
+            ok, reason = False, f"缓存解析失败: {exc}"
+    else:
+        ok = False
+
+    if not ok or cache_data is None:
+        print(f"[render] raw_cache 不可用 ({reason})，回退至完整 fetch...", file=sys.stderr)
+        return run_fetch(since_override=since_override)
+
+    return _render_from_payload(cache_data, now=now)
 
 
 def run_send(since_override: str | None = None) -> int:
@@ -365,12 +518,16 @@ def run_send(since_override: str | None = None) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="GitHub Trending & Hacker News 早报")
-    parser.add_argument("--mode", choices=["fetch", "send"], required=True)
+    parser.add_argument("--mode", choices=["fetch", "raw-fetch", "render", "send"], required=True)
     parser.add_argument("--since", choices=["daily", "weekly"], default=None,
                         help="强制指定 GitHub Trending 时间跨度（默认周一至周六 daily，周日 weekly）")
     args = parser.parse_args()
     if args.mode == "fetch":
         return run_fetch(since_override=args.since)
+    if args.mode == "raw-fetch":
+        return run_raw_fetch(since_override=args.since)
+    if args.mode == "render":
+        return run_render(since_override=args.since)
     return run_send(since_override=args.since)
 
 

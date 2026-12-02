@@ -4,12 +4,17 @@ run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容�
 
 取代零散的 *.sh 包装脚本，统一负责：
 1. 按优先级加载凭据（Shell 环境变量 > Bot 局部 .env > 可选 macOS LaunchAgent plist > shared/.env > 根目录 .env）
-2. 执行各 Bot 的 fetch / send / archive-only / test-list
+2. 执行各 Bot 的 fetch / raw-fetch / render / send / archive-only / test-list 及链式并行 prefetch
 3. 跨平台健康检查与 Level 1 瞬时故障重发兜底（health / chain-health）
 4. Notion 漏归档补同步（reconcile）
 
 常用示例：
   python3 run.py list
+  python3 run.py prefetch ai-daily
+  python3 run.py prefetch morning-catchup
+  python3 run.py render ai-builder
+  python3 run.py render github-hn
+  python3 run.py render a-share premarket
   python3 run.py ai-news fetch
   python3 run.py ai-news send
   python3 run.py ai-builder fetch
@@ -64,13 +69,21 @@ _TRANSIENT_RE = re.compile(
 )
 
 
+CHAINS: dict[str, list[tuple[str, list[str]]]] = {
+    "ai-daily": [("ai-news", ["fetch"]), ("ai-builder", ["raw-fetch"]), ("github-hn", ["raw-fetch"])],
+    "morning-catchup": [("us-stock", ["fetch"]), ("a-share", ["raw-fetch", "premarket"])],
+}
+
+_MARKER_RE = re.compile(r"===\s*[A-Z0-9_]+\s*===")
+
+
 def _normalize_bot_extra_args(bot_key: str, mode: str, extra: list[str]) -> list[str]:
     """兼容便捷位置参数：如 `a-share fetch premarket` / `github-hn fetch weekly`。"""
     args = list(extra)
     if bot_key == "a-share":
         if args and args[0] in ("premarket", "close"):
             args = ["--session", args[0]] + args[1:]
-        elif mode == "fetch" and "--session" not in args:
+        elif mode in ("fetch", "raw-fetch", "render") and "--session" not in args:
             args = ["--session", "close"] + args
     elif bot_key == "github-hn":
         if args and args[0] in ("daily", "weekly"):
@@ -82,13 +95,19 @@ def _resolve_python_exe(env: dict[str, str]) -> str:
     return env.get("BOT_PYTHON", "").strip() or sys.executable
 
 
-def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
-    _, spec = resolve_bot(bot_key)
+def _prepare_bot_invocation(
+    bot_key: str,
+    mode: str,
+    extra_args: list[str] | None = None,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> tuple[str, Path, list[str], dict[str, str]] | None:
+    canon_key, spec = resolve_bot(bot_key)
     bot_dir = repo_root / spec["dir"]
     script_path = bot_dir / spec["script"]
     if not script_path.is_file():
         print(f"ERROR: 找不到脚本 {script_path}", file=sys.stderr)
-        return 1
+        return None
 
     env = build_bot_env(
         bot_dir,
@@ -98,10 +117,95 @@ def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *
     )
     env.setdefault("PYTHONUTF8", "1")
     py_exe = _resolve_python_exe(env)
-    forwarded = _normalize_bot_extra_args(bot_key, mode, extra_args or [])
+    forwarded = _normalize_bot_extra_args(canon_key, mode, extra_args or [])
     cmd = [py_exe, str(script_path), "--mode", mode, *forwarded]
+    return canon_key, bot_dir, cmd, env
+
+
+def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
+    prepared = _prepare_bot_invocation(bot_key, mode, extra_args, repo_root=repo_root)
+    if prepared is None:
+        return 1
+    _, bot_dir, cmd, env = prepared
     proc = subprocess.run(cmd, cwd=str(bot_dir), env=env)
+    if mode == "send" and proc.returncode == 0:
+        log_file = bot_dir / "logs" / "run.log"
+        if log_file.is_file():
+            non_empty = [
+                ln for ln in log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                if ln.strip()
+            ]
+            if non_empty:
+                print(non_empty[-1])
     return proc.returncode
+
+
+def run_prefetch(
+    chain_name: str,
+    *,
+    extra_args: list[str] | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """并发启动指定流水线链路的所有抓取阶段，汇总各成员状态与耗时。"""
+    chain = CHAINS.get(chain_name)
+    if chain is None:
+        valid = ", ".join(CHAINS.keys())
+        print(f"ERROR: 未知链路 '{chain_name}'。可选值: {valid}", file=sys.stderr)
+        return 2
+
+    t_all = time.monotonic()
+    spawned: list[tuple[str, str, float, subprocess.Popen | None]] = []
+    for bot_key, mode_args in chain:
+        mode = mode_args[0]
+        bot_extra = [*mode_args[1:], *(extra_args or [])]
+        prepared = _prepare_bot_invocation(bot_key, mode, bot_extra, repo_root=repo_root)
+        if prepared is None:
+            spawned.append((bot_key, mode, time.monotonic(), None))
+            continue
+        canon_key, bot_dir, cmd, env = prepared
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(bot_dir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        spawned.append((canon_key, mode, t0, proc))
+
+    ok_count = 0
+    for bot_key, mode, t0, proc in spawned:
+        if proc is None:
+            print(f"[prefetch] {bot_key} ({mode}): rc=1 (0.0s) | 脚本缺失")
+            continue
+        out, err = proc.communicate()
+        elapsed = time.monotonic() - t0
+        rc = int(proc.returncode or 0)
+        if rc == 0:
+            ok_count += 1
+        out_text = out or ""
+        markers = _MARKER_RE.findall(out_text)
+        marker_str = " ".join(markers) if markers else "(无状态标记)"
+        print(f"[prefetch] {bot_key} ({mode}): rc={rc} ({elapsed:.1f}s) | {marker_str}")
+        if "=== SOURCE_ALERT ===" in out_text:
+            in_alert = False
+            for ln in out_text.splitlines():
+                if "=== SOURCE_ALERT ===" in ln:
+                    in_alert = True
+                elif in_alert and ln.startswith("==="):
+                    break
+                if in_alert:
+                    print(f"  {ln}")
+        if rc != 0:
+            detail = (err or out_text).strip().splitlines()[-3:]
+            if detail:
+                print(f"  [stderr] {' | '.join(detail)}", file=sys.stderr)
+
+    print(f"[prefetch] 链路 {chain_name} 完成：{ok_count}/{len(spawned)} 成功（总耗时 {time.monotonic() - t_all:.1f}s）")
+    return 0 if ok_count > 0 else 1
 
 
 def _filter_today_lines(lines: list[str], today: str, session_filter: str = "") -> list[str]:
@@ -384,11 +488,26 @@ def main(argv: list[str] | None = None) -> int:
         ns = p.parse_args(args[1:])
         return run_health_check(ns.bot, session_filter=ns.session)
 
-    # Default: `python3 run.py <bot> <fetch|send|archive-only|test-list> [extra...]`
-    if len(args) < 2 or args[1] not in ("fetch", "send", "archive-only", "test-list"):
+    if cmd == "prefetch":
+        if len(args) < 2:
+            print(f"Usage: python3 run.py prefetch <{'|'.join(CHAINS.keys())}> [extra args...]", file=sys.stderr)
+            return 2
+        return run_prefetch(args[1], extra_args=args[2:])
+
+    if cmd == "render":
+        if len(args) < 2:
+            print("Usage: python3 run.py render <bot> [extra args...]", file=sys.stderr)
+            return 2
+        bot_key, _ = resolve_bot(args[1])
+        return run_bot_mode(bot_key, "render", args[2:])
+
+    # Default: `python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [extra...]`
+    if len(args) < 2 or args[1] not in ("fetch", "raw-fetch", "render", "send", "archive-only", "test-list"):
         print(
             "Usage:\n"
-            "  python3 run.py <bot> <fetch|send|archive-only|test-list> [extra args...]\n"
+            "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [extra args...]\n"
+            f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}> [extra args...]\n"
+            "  python3 run.py render <bot> [extra args...]\n"
             "  python3 run.py health <bot> [--session premarket|close]\n"
             "  python3 run.py chain-health\n"
             "  python3 run.py reconcile [--dry-run] [--force]\n"

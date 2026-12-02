@@ -68,6 +68,7 @@ LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 MARKET_MEMORY = BASE / "logs" / "market_memory.json"
 ARCHIVE_DIR = BASE / "logs" / "archive"
 MAX_MEMORY_DAYS = 5
+RAW_CACHE_TTL_SEC = 2 * 3600
 
 DRAFT_CN = BASE / "logs" / "report_cn.txt"
 US_BOT_DIR = REPO_ROOT / "us stock bot"
@@ -240,6 +241,10 @@ def _safe_float(v: Any) -> float:
 
 def _session_meta_path(session_mode: str) -> Path:
     return BASE / "logs" / f"fetch_meta_{session_mode}.json"
+
+
+def _session_raw_cache_path(session_mode: str) -> Path:
+    return BASE / "logs" / f"raw_cache_{session_mode}.json"
 
 
 def _session_draft_path(session_mode: str) -> Path:
@@ -1420,8 +1425,7 @@ def _is_in_window(now: datetime, session_mode: str) -> tuple[bool, str]:
     return True, ""
 
 
-def run_fetch(session_mode: str) -> int:
-    now = datetime.now()
+def _check_fetch_guards(session_mode: str, now: datetime) -> int | None:
     if os.getenv("FORCE_RUN") != "1":
         in_win, skip_msg = _is_in_window(now, session_mode)
         if not in_win:
@@ -1439,7 +1443,11 @@ def run_fetch(session_mode: str) -> int:
         reason = "法定节假日" if today_str in _CN_HOLIDAYS else "周末非交易日"
         write_log("WARN", f"{reason}（{session_mode}），未出稿", metrics={"session": session_mode})
         return 0
+    return None
 
+
+def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, Any] | None, int]:
+    today_str = now.strftime("%Y-%m-%d")
     session_label = {
         "premarket": "开盘前瞻（09:05–09:24 盘前）",
         "close": "收盘复盘（16:15 盘后）",
@@ -1462,7 +1470,7 @@ def run_fetch(session_mode: str) -> int:
     if not quotes or not core_ok:
         print("=== SKIP_NO_DATA ===")
         write_log("FAIL", f"A股核心指数行情缺失或接口返回为空（{session_mode}）", metrics={"session": session_mode})
-        return 1
+        return None, 1
 
     today_compact = now.strftime("%Y%m%d")
     sh_time_raw = re.sub(r"\D", "", quotes.get("sh000001", {}).get("time", ""))
@@ -1471,7 +1479,7 @@ def run_fetch(session_mode: str) -> int:
         if sh_date and sh_date != today_compact:
             print("=== SKIP_NON_TRADING_DAY ===")
             write_log("WARN", f"A股今日休市（{session_mode}；最近交易日 {sh_date}），未出稿", metrics={"session": session_mode})
-            return 0
+            return None, 0
 
     # 判断盘中调试场景（用于 premarket 前日收盘隔离 & close 盘中警告 + RVOL 折算）
     is_premarket_intraday = bool(session_mode == "premarket" and sh_date == today_compact)
@@ -1580,6 +1588,57 @@ def run_fetch(session_mode: str) -> int:
                 )
         exa_macro_lines = enrich_cn_macro_events(telegraph, today_str)
 
+    payload: dict[str, Any] = {
+        "date_str": today_str,
+        "session_mode": session_mode,
+        "fetched_at": now.isoformat(),
+        "fetched_at_ts": time.time(),
+        "sh_date": sh_date,
+        "is_premarket_intraday": is_premarket_intraday,
+        "elapsed_mins": elapsed_mins,
+        "is_close_intraday": is_close_intraday,
+        "quotes": quotes,
+        "cn_pool_sectors": cn_pool_sectors,
+        "sina_macro": sina_macro,
+        "btc_rt": btc_rt,
+        "em_breadth": em_breadth,
+        "em_sectors": em_sectors,
+        "em_turnover_hist": em_turnover_hist,
+        "telegraph": telegraph,
+        "ma_detail_map": ma_detail_map,
+        "exa_catalyst_block": exa_catalyst_block,
+        "exa_macro_lines": exa_macro_lines,
+    }
+    return payload, 0
+
+
+def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None) -> int:
+    cur = now or datetime.now()
+    today_str = cur.strftime("%Y-%m-%d")
+    session_mode = str(payload.get("session_mode") or "close")
+    session_label = {
+        "premarket": "开盘前瞻（09:05–09:24 盘前）",
+        "close": "收盘复盘（16:15 盘后）",
+    }.get(session_mode, "收盘复盘（16:15 盘后）")
+
+    sh_date = str(payload.get("sh_date") or "")
+    is_premarket_intraday = bool(payload.get("is_premarket_intraday"))
+    elapsed_mins = int(payload.get("elapsed_mins") or 240)
+    is_close_intraday = bool(payload.get("is_close_intraday"))
+    quotes: dict[str, dict[str, Any]] = payload.get("quotes") or {}
+    cn_pool_sectors: dict[str, Any] = payload.get("cn_pool_sectors") or {"gainers": [], "losers": []}
+    sina_macro: dict[str, dict[str, Any]] = payload.get("sina_macro") or {}
+    btc_rt: dict[str, Any] | None = payload.get("btc_rt")
+    em_breadth: dict[str, Any] = payload.get("em_breadth") or {}
+    em_sectors: dict[str, Any] | None = payload.get("em_sectors")
+    em_turnover_hist: dict[str, float] = payload.get("em_turnover_hist") or {}
+    telegraph: list[str] = payload.get("telegraph") or []
+    ma_detail_map: dict[str, dict[str, Any]] = payload.get("ma_detail_map") or {}
+    exa_catalyst_block = str(payload.get("exa_catalyst_block") or "")
+    exa_macro_lines: list[str] = payload.get("exa_macro_lines") or []
+
+    cn_pool_codes = [c for members in CN_SECTOR_POOL.values() for c, _ in members]
+
     sh_amt = quotes.get("sh000001", {}).get("amount_yi", 0.0)
     sz_amt = quotes.get("sz399001", {}).get("amount_yi", 0.0)
     bj_amt = quotes.get("bj899050", {}).get("amount_yi", 0.0)
@@ -1666,13 +1725,13 @@ def run_fetch(session_mode: str) -> int:
             tag = "升水" if diff_pt >= 0 else "贴水"
             basis_parts.append(f"{lbl} {fq['last']:.1f} ({tag} {diff_pt:+.1f}点/{diff_pct:+.2f}%)")
 
-    now_hhmm = now.strftime("%H:%M BJT")
-    next_td = _next_cn_trading_day(now)
+    now_hhmm = cur.strftime("%H:%M BJT")
+    next_td = _next_cn_trading_day(cur)
     next_td_str = f"{next_td.strftime('%Y-%m-%d')}（{_fmt_cn_weekday(next_td)}）"
     out: list[str] = [
         f"=== FETCH_{session_mode.upper()}_OK ===",
         "=== CONTEXT_BEGIN ===",
-        f"今天日期：{today_str}（{_fmt_cn_weekday(now)}）",
+        f"今天日期：{today_str}（{_fmt_cn_weekday(cur)}）",
         f"下个交易日：{next_td_str}",
         f"场次模式：{session_label}（{session_mode}）",
         f"A股最近已收盘交易日：{effective_trade_date}",
@@ -1701,7 +1760,7 @@ def run_fetch(session_mode: str) -> int:
 
     us_inx_dt = quotes.get("us.INX", {}).get("time", "")
     if session_mode == "premarket":
-        us_src, us_mkt_txt, us_news_sum, us_holiday_warn = _load_latest_us_report(now, us_inx_date=us_inx_dt)
+        us_src, us_mkt_txt, us_news_sum, us_holiday_warn = _load_latest_us_report(cur, us_inx_date=us_inx_dt)
         out.extend([
             "",
             "==========================================",
@@ -1738,8 +1797,8 @@ def run_fetch(session_mode: str) -> int:
     else:
         # 收盘模式同样检测昨夜美股是否休市，防止成稿把感恩节前旧盘误称作“隔夜美股”二次计价
         close_us_holiday_warn = ""
-        expected_us_back = 3 if now.weekday() == 0 else 1
-        expected_us_dt = (now - timedelta(days=expected_us_back)).strftime("%Y-%m-%d")
+        expected_us_back = 3 if cur.weekday() == 0 else 1
+        expected_us_dt = (cur - timedelta(days=expected_us_back)).strftime("%Y-%m-%d")
         m_close_inx = re.search(r"(\d{4})-?(\d{2})-?(\d{2})", us_inx_dt or "")
         if m_close_inx:
             inx_iso = f"{m_close_inx.group(1)}-{m_close_inx.group(2)}-{m_close_inx.group(3)}"
@@ -1865,7 +1924,7 @@ def run_fetch(session_mode: str) -> int:
         out.extend(_format_sector_block("⚡ 盘外承压行业参考（东财全市场行业榜）：", em_sectors["losers"], is_gainer=False))
 
     # 国内宏观日程窗口提示
-    cn_cal_hints = _build_cn_macro_calendar_hints(now)
+    cn_cal_hints = _build_cn_macro_calendar_hints(cur)
     if cn_cal_hints:
         out.extend([
             "",
@@ -1941,6 +2000,96 @@ def run_fetch(session_mode: str) -> int:
     atomic_json_write(FETCH_META, meta, indent=2)
     emit_fetch_output(out, LAST_CONTEXT)
     return 0
+
+
+def _is_raw_cache_valid(
+    cache_data: object,
+    today_str: str,
+    session_mode: str,
+    now: datetime,
+) -> tuple[bool, str]:
+    if not isinstance(cache_data, dict):
+        return False, "缓存格式非法"
+    if cache_data.get("date_str") != today_str:
+        return False, f"日期不匹配({cache_data.get('date_str')} != {today_str})"
+    if cache_data.get("session_mode") != session_mode:
+        return False, f"session不匹配({cache_data.get('session_mode')} != {session_mode})"
+    if not isinstance(cache_data.get("quotes"), dict):
+        return False, "缺少 quotes 字段"
+
+    ts_val = cache_data.get("fetched_at_ts")
+    if isinstance(ts_val, (int, float)):
+        age = time.time() - float(ts_val)
+    else:
+        raw_iso = cache_data.get("fetched_at")
+        if not isinstance(raw_iso, str) or not raw_iso.strip():
+            return False, "缺少 fetched_at 时间戳"
+        try:
+            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return False, "fetched_at 无法解析"
+        if dt.tzinfo is not None:
+            age = time.time() - dt.timestamp()
+        else:
+            age = (now - dt).total_seconds()
+
+    if age >= RAW_CACHE_TTL_SEC:
+        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
+    return True, ""
+
+
+def run_fetch(session_mode: str) -> int:
+    now = datetime.now()
+    guard_rc = _check_fetch_guards(session_mode, now)
+    if guard_rc is not None:
+        return guard_rc
+    payload, err_rc = _collect_raw_payload(session_mode, now)
+    if payload is None:
+        return err_rc
+    return _render_from_payload(payload, now=now)
+
+
+def run_raw_fetch(session_mode: str) -> int:
+    """仅执行网络行情/电报/K线抓取并原子落盘 raw_cache_{session}.json（不读美股正稿）。"""
+    now = datetime.now()
+    guard_rc = _check_fetch_guards(session_mode, now)
+    if guard_rc is not None:
+        return guard_rc
+    payload, err_rc = _collect_raw_payload(session_mode, now)
+    if payload is None:
+        return err_rc
+    atomic_json_write(_session_raw_cache_path(session_mode), payload, indent=2)
+    print(
+        f"=== RAW_FETCH_OK === A股({session_mode}) {len(payload['quotes'])}标的 + 电报{len(payload['telegraph'])}条"
+    )
+    return 0
+
+
+def run_render(session_mode: str) -> int:
+    """读取 raw_cache_{session}.json 与最新美股正稿/前日收盘归档，在本地组装 last_context.txt。"""
+    now = datetime.now()
+    guard_rc = _check_fetch_guards(session_mode, now)
+    if guard_rc is not None:
+        return guard_rc
+
+    today_str = now.strftime("%Y-%m-%d")
+    cache_path = _session_raw_cache_path(session_mode)
+    cache_data = None
+    reason = "缓存文件不存在"
+    if cache_path.is_file():
+        try:
+            cache_data = json.loads(cache_path.read_text(encoding="utf-8"))
+            ok, reason = _is_raw_cache_valid(cache_data, today_str, session_mode, now)
+        except Exception as exc:
+            ok, reason = False, f"缓存解析失败: {exc}"
+    else:
+        ok = False
+
+    if not ok or cache_data is None:
+        print(f"[render] {cache_path.name} 不可用 ({reason})，回退至完整 fetch...", file=sys.stderr)
+        return run_fetch(session_mode)
+
+    return _render_from_payload(cache_data, now=now)
 
 
 def _validate_draft_session(text_cn: str, sess_mode: str) -> tuple[bool, str]:
@@ -2065,11 +2214,15 @@ def run_send(session_override: str | None = None) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="🇨🇳 A股智能决策日报（开盘前瞻 + 收盘复盘）")
-    parser.add_argument("--mode", choices=["fetch", "send"], required=True)
+    parser.add_argument("--mode", choices=["fetch", "raw-fetch", "render", "send"], required=True)
     parser.add_argument("--session", choices=["premarket", "close"], default=None)
     args = parser.parse_args()
     if args.mode == "fetch":
         return run_fetch(session_mode=args.session or "close")
+    if args.mode == "raw-fetch":
+        return run_raw_fetch(session_mode=args.session or "close")
+    if args.mode == "render":
+        return run_render(session_mode=args.session or "close")
     return run_send(session_override=args.session)
 
 
