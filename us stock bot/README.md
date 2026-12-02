@@ -3,8 +3,8 @@
 > [← Back to Daily Bots Root README](../README.md)
 
 **Runs Tue–Sat at `09:05 CST` (Stage 1/2 of the Morning Market Chain, following each US market close; auto-skips Monday).** Generates a unified two-message briefing:
-1. **Message 1 — US Close & 24h Crypto Dashboard**: Cross-asset core indices (4 major US indices + US2Y/10Y/2s10s, VIX/VIX3M/VRP, DXY, Gold, Brent Crude, BTC), market breadth (11 GICS sectors, balanced 30-stock breadth, `RSP` & `RSP-SPX` spread, `SOX`, `HYG-IEI` credit spread), 220d technical trend & overbought/oversold diagnostics (MA5/MA20/MA50/MA200, HV20, CLV/RVOL, Wilder `RSI(14)`, Bollinger Bands `%B(20,2)`), consolidated 24h crypto metrics (`Fear & Greed`, total cap, BTC dominance, `BTC/ETH/BNB/SOL/XRP/HYPE`, perp funding & OI), upcoming 5-day **Financial Events** (major earnings + US macro calendar), optional **Custom Stratified Watchlist**, top 3 gaining/losing sectors & leaders, and a structured Decision Signal Dashboard.
-2. **Message 2 — US Market Headlines**: Priority-ranked (5-star to 3-star) news briefing mirroring the AI Daily News format.
+1. **Message 1 — US Close & 24h Crypto Dashboard**: Cross-asset core indices (4 major US indices + US2Y/10Y/2s10s, VIX/VIX3M/VRP, DXY, Gold `XAU=`, Brent Crude `@LCO.1`, BTC), market breadth (11 GICS sectors, balanced 30-stock breadth, `RSP` & `RSP-SPX` spread, `SOXX`, `HYG-IEI` credit spread), 220d technical trend & overbought/oversold diagnostics (`.SPX`, `.IXIC`, `.RUT (IWM)` with MA20/MA50/MA200, HV20/VRP, CLV/RVOL, Wilder `RSI(14)`, Bollinger Bands `%B(20,2)`), consolidated 24h crypto metrics (`Fear & Greed`, total cap, BTC dominance, `BTC/ETH/BNB/SOL/XRP/HYPE`, perp funding & OI), upcoming 5-day **Financial Events** (major earnings + US macro calendar), optional **Custom Stratified Watchlist**, top 3 gaining/losing sectors & leaders, and a structured Decision Signal Dashboard.
+2. **Message 2 — US Market Headlines**: Priority-ranked (`4–5 star` only, 5–8 items) news briefing mirroring the AI Daily News format.
 
 ---
 
@@ -13,10 +13,10 @@
 ```mermaid
 flowchart TD
     A["Trigger: Tue-Sat 09:05 CST<br/>(Stage 1/2 · Tracks last closed US session)"] --> B["python3 run.py us-stock fetch<br/>stock_report.py --mode fetch"]
-    B --> C["Fetch Quotes &amp; Session Gate<br/>CNBC API (Indices, US2Y/10Y, VIX/VIX3M, DXY/Gold/Brent, SOX/HYG/IEI, 11 GICS, 30-stock breadth, RSP + optional watchlist.json)"]
+    B --> C["Fetch Quotes &amp; Session Gate<br/>CNBC API (Indices, US2Y/10Y, VIX/VIX3M, DXY/Gold XAU=/Brent, SOXX/HYG/IEI, 11 GICS, 30-stock breadth, RSP + optional watchlist.json)"]
     C --> D{"New US trading<br/>session vs .last_session?"}
     D -- "Weekend / Holiday" --> Y["Emit === SKIP_NO_NEW_SESSION ==="]
-    D -- "New Session" --> E["Parallel Data Enrichment<br/>1. 220d Daily K-line (MA20/50/200, HV20, CLV/RVOL, RSI14, %B)<br/>2. CoinGecko 24h Crypto + Perp Funding/OI + Fear &amp; Greed fallback<br/>3. Nasdaq Calendar API (5-day Earnings + US Macro Events)<br/>4. 5 Financial RSS Feeds (48h + full text)<br/>5. Optional Exa: paywall summaries + Exa Agent (up to 6 movers)"]
+    D -- "New Session" --> E["Parallel Data Enrichment<br/>1. 220d Daily K-line (.SPX/.IXIC/.RUT IWM: MA20/50/200, HV20/VRP, CLV/RVOL, RSI14, %B)<br/>2. CoinGecko 24h Crypto + Perp Funding/OI + Fear &amp; Greed fallback<br/>3. Nasdaq Calendar API (5-day Earnings + US Macro Events)<br/>4. 6 Financial RSS Feeds (CNBC x3, WSJ x2, Fed; 48h + full text)<br/>5. Optional Exa: paywall summaries + Exa Agent (up to 6 movers)"]
     E --> F["Inject 5-day logs/market_memory.json<br/>Write logs/last_context.txt<br/>Emit === FETCH_OK ==="]
     F --> G["AI Agent Drafts 2 Files<br/>prompt_market.md -&gt; logs/report_market.txt<br/>prompt_news.md -&gt; logs/report_news.txt"]
     G --> H["python3 run.py us-stock send<br/>stock_report.py --mode send"]
@@ -53,11 +53,11 @@ Grouping tickers by value-chain layer lets the daily dashboard surface **cross-l
 
 | Layer | Sources | Key Details |
 | :--- | :--- | :--- |
-| **US Equities, Macro & Commodities** | CNBC Quote API (batched 50/req) | 4 major indices, `US2Y`/`US10Y`, `.VIX`/`VIX3M`, `.DXY`, Gold (`@GC.1`), Brent Crude (`@LCO.1`), `.SOX`, `HYG`/`IEI`, 11 GICS sector ETFs + components, balanced 30-stock breadth, `RSP` + `RSP-SPX` spread, and optional `watchlist.json` |
-| **Technical Trend & Overbought/Oversold** | 220d Daily K-line (`fqkline`) | S&P 500, Nasdaq, and Dow MA5 / MA20 / MA50 / MA200 bias, HV20, CLV/RVOL, Wilder `RSI(14)`, and Bollinger Bands `%B(20,2)` |
+| **US Equities, Macro & Commodities** | CNBC Quote API (batched 50/req) | 4 major indices (`.SPX`, `.IXIC`, `.DJI`, `.RUT`), `US2Y`/`US10Y`, `.VIX`/`VIX3M`, `.DXY`, Gold (`XAU=`), Brent Crude (`@LCO.1`), `SOXX`, `HYG`/`IEI`, 11 GICS sector ETFs + components, balanced 30-stock breadth + 28-stock focus watchlist, `RSP` + `RSP-SPX` / `RUT-SPX` spreads, and optional `watchlist.json` |
+| **Technical Trend & Overbought/Oversold** | 220d Daily K-line (`usfqkline`/`fqkline`) | `.SPX` (S&P 500), `.IXIC` (Nasdaq), and `.RUT` (`IWM`) MA20 / MA50 / MA200 trend & bias, HV20/VRP, CLV/RVOL, Wilder `RSI(14)`, and Bollinger Bands `%B(20,2)` |
 | **24h Crypto** | CoinGecko + Binance/OKX/Hyperliquid + Alternative.me / CMC | Fear & Greed Index, total market cap, BTC dominance, `BTC`, `ETH`, `BNB`, `SOL`, `XRP`, `HYPE`, plus perp funding & OI |
 | **Financial Events** | Nasdaq Calendar API | Next 5 trading days of major earnings (`Market Cap >= $50B` + all custom watchlist tickers flagged `★`) and high-impact US macro releases (FOMC, CPI, PCE, NFP, GDP, ISM, Retail Sales, PPI) |
-| **Financial News** | 5 RSS Feeds (48h window) | CNBC Top News, CNBC Earnings, Dow Jones MarketWatch, Nasdaq Markets, Nasdaq Earnings (50-char quality gate + 7-day dedup) |
+| **Financial News** | 6 RSS Feeds (48h window) | CNBC Top News, CNBC Economy, CNBC Earnings, WSJ Markets, WSJ US Business, Federal Reserve Press Releases (`4–5 star` editorial filter + 50-char quality gate + 7-day dedup) |
 | **Optional Exa Enrichment** | `shared/bot_utils.py` | When `ENABLE_EXA_ENRICH=1`: fills short paywalled summaries via `/contents` + `/search`, and verifies up to 6 uncovered stock movers via 1 Exa Agent batch (`confirmed` / `absent` / `cannot_verify` schema) |
 
 - **Session Idempotency**: Compares CNBC's reported close date against `logs/.last_session` to skip US market holidays and weekends automatically (`=== SKIP_NO_NEW_SESSION ===`).

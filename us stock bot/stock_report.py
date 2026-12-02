@@ -2,13 +2,13 @@
 """
 美股收盘 & 24h 加密行情合盘日报
 数据源：
-  · CNBC quote API: 4 大指数 / 10Y美债 / VIX / DXY / 黄金 / 布伦特原油 / SOX / HYG / 11 个 GICS 板块 ETF 与核心成分股 / 28 只权重股 / RSP / 可选个人自选股(watchlist.json)
-  · 腾讯财经日 K (`fqkline`, 60日): 标普 500 / 纳指 / 道指 MA5/MA10/MA20 均线与乖离率 + RSI(14) + 布林带 %B(20,2)
-  · CoinGecko + Alternative.me / CMC: BTC/ETH/BNB/SOL/XRP/HYPE 24h 行情、总市值、BTC 市占率与恐贪指数
+  · CNBC quote API: 4 大指数(.SPX/.IXIC/.DJI/.RUT) / US2Y&10Y 美债 / VIX&VIX3M / DXY / 伦敦金(XAU=) / 布伦特原油(@LCO.1) / SOXX / HYG&IEI / 11 个 GICS 板块 ETF 与核心成分股 / 30 只全行业宽度与 28 只观察池 / RSP / 可选个人自选股(watchlist.json)
+  · 腾讯财经日 K (`usfqkline`/`fqkline`, 220日): .SPX / .IXIC / .RUT(IWM) MA20/MA50/MA200 双维度趋势与乖离率 + HV20/VRP + RVOL + Wilder RSI(14) + 布林带 %B(20,2)
+  · CoinGecko + Binance/OKX/Hyperliquid + Alternative.me / CMC: BTC/ETH/BNB/SOL/XRP/HYPE 24h 行情、永续资金费率与持仓量、总市值、BTC 市占率与恐贪指数
   · Nasdaq Calendar API: 未来 5 个交易日重大美股财报（含自选股优先标注）与核心美国宏观日程（FOMC/CPI/PCE/非农/GDP/ISM）
-  · RSS × 5: CNBC 财经头条 / CNBC 盈利 / Dow Jones MarketWatch / Nasdaq Markets / Nasdaq Earnings
+  · RSS × 6: CNBC 财经头条 / CNBC 宏观经济 / CNBC 盈利 / WSJ Markets / WSJ US Business / 美联储官方声明(Fed)
   · 可选 Exa 定向补盲: 付费墙短摘要补全 + Exa Agent 异动股三态催化验证（confirmed/absent/cannot_verify）
-由 AI 定时任务写稿：① 收盘仪表盘（美股 + 大宗 + 加密 + 自选股 + 决策信号灯）② 美股要闻播报，推送 2 条飞书卡片并归档至 Notion。
+由 AI 定时任务写稿：① 收盘仪表盘（美股 + 大宗 + 加密 + 自选股 + 决策信号灯）② 美股要闻播报（4–5 星精选），推送 2 条飞书卡片并归档至 Notion。
 本脚本只负责抓取与推送，不含写稿用的第三方大模型 API。
 
 两种运行模式（--mode）：
@@ -16,7 +16,7 @@
 - send ：读取写好的两份稿子 → 依次推送飞书 + 合并归档 Notion + 更新 5 日 market_memory.json + 写日志
 
 关于"当天"的定义：本 bot 播报的是**最近一个已收盘的美股交易日**。北京时间
-10:06 推送时，美东时间是前一日 22:06，所以周二～周六推送的是前一交易日收盘。
+09:05 CST 启动早间行情流水线第 1 棒时，美东时间是前一日晚间，所以周二～周六推送的是前一交易日收盘。
 周日与周一（北京时间）没有新的收盘场次，脚本会输出 SKIP_NO_NEW_SESSION 并
 跳过，避免把上周五的行情当成新内容重复播报。
 

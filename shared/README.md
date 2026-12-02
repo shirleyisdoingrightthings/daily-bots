@@ -10,22 +10,26 @@ The central shared infrastructure used by all **5 active bots** in `daily-bots`,
 
 ```mermaid
 flowchart TB
-    CLI["run.py (Unified Cross-Platform CLI)<br/>Env Loader (.env / macOS plist) · fetch/send · Health Audit &amp; Level-1 Resend"]
+    CLI["run.py (Unified Cross-Platform CLI)<br/>bot_registry.py · env_loader.py · fetch/send · Health Audit &amp; Level-1 Resend"]
 
     subgraph PyCore["shared/ Python Core"]
-        BU["bot_utils.py<br/>Proxy self-heal · RSS/Fulltext · Cross-Platform Atomic Dedup<br/>Daily Ledger · Feishu 20KB &amp; HMAC Sign · Exa Layer"]
-        NA["notion_archive.py<br/>HTML/MD -&gt; Blocks · Idempotent Upsert<br/>Fit-Width Tables · curl Fallback"]
+        BU["bot_utils.py (Facade) -&gt; _bot_core/<br/>network · runtime · ledger · feishu · delivery · exa · exa_agent"]
+        NA["notion_archive.py (Facade) -&gt; _notion/<br/>client · blocks · rich_text · tables · summary"]
+        QU["quant_utils.py<br/>Wilder RSI(14) · Bollinger %B · HV20 · gtimg K-line · market_memory"]
         NR["notion_reconcile.py<br/>Offline archive scanner &amp; backfill"]
+        REG["bot_registry.py &amp; env_loader.py<br/>5-Bot metadata source of truth · .env / LaunchAgent plist loader"]
     end
 
     subgraph Specs["shared/scheduled-tasks/ &amp; tests/"]
         SK["3 SKILL.md Agent Orchestration Specs"]
-        TS["Offline Unit Test Suite (85+ tests)"]
+        TS["Offline Unit Test Suite (143 tests)"]
     end
 
+    CLI --> REG
     CLI --> BU
     CLI --> NR
     BU --> NA
+    NR --> REG
     NR --> NA
     SK -.-> CLI
     TS -.-> PyCore
@@ -37,12 +41,15 @@ flowchart TB
 
 | File / Directory | Purpose |
 | :--- | :--- |
-| **[`../run.py`](../run.py)** | Single cross-platform entrypoint (`fetch`, `send`, `health`, `chain-health`, `reconcile`, `list`). Loads secrets in priority order: shell env → bot-local `.env` → optional macOS LaunchAgent plist (`plistlib`) → `shared/.env` → repo-root `.env`. Replaces 22 legacy `.sh` wrappers. |
-| **`bot_utils.py`** | Core shared Python runtime: proxy port/TUN auto-healing, RSS & full-text extraction, 7-day URL deduplication (`sent_urls.json`), cross-platform atomic JSON writes (`fcntl` / Windows `msvcrt` fallback), multi-day cross-bot `daily_topic_ledger.json`, controlled HTML sanitization, Feishu Card 2.0 ~20KB balanced pagination + `FEISHU_SECRET` HMAC-SHA256 signing, Exa verification helpers, structured logging (`run.log` + `run.jsonl`), and source zero-streak tracking. |
-| **`notion_archive.py`** | Converts Feishu/HTML drafts into structured Notion blocks (including 2-column KPI tables with `fit-page-width` sizing and collapsible GitHub recurring toggles), performs idempotent in-place upserts by `(Date, Source, Type)` preserving URLs and comments, handles HTTP 429 `Retry-After`, and transparently falls back to `curl` on LibreSSL EOF errors. |
-| **`notion_reconcile.py`** | Scans local `*/logs/archive/` drafts against `run.jsonl` to find and backfill any reports whose Notion sync previously failed (`--dry-run` supported). |
+| **[`../run.py`](../run.py)** | Single cross-platform entrypoint (`fetch`, `send`, `health`, `chain-health`, `reconcile`, `list`). Delegates bot lookup to `bot_registry.py` and secret loading to `env_loader.py`. Replaces 22 legacy `.sh` wrappers. |
+| **`bot_registry.py`** | Single source of truth for the 5 active bots' metadata, CLI aliases, schedule windows, Notion source mapping (`BOTS`, `BOT_SPECS`, `BOT_ALIASES`, `AI_CHAIN_ORDER`), and `run.jsonl` parsing (`load_jsonl_rows`). Shared by `run.py` and `notion_reconcile.py`. |
+| **`env_loader.py`** | Unified `.env` and macOS LaunchAgent plist (`plistlib`) environment loader (`parse_dotenv`, `load_plist_env`, `build_bot_env`, `read_env_value`) enforcing precedence: shell env → bot-local `.env` → optional macOS plist → `shared/.env` → repo-root `.env`. |
+| **`bot_utils.py` + `_bot_core/`** | Backward-compatible facade (`bot_utils.py`) delegating to focused modules under `_bot_core/`: `network.py` (proxy auto-healing, RSS & full-text extraction), `runtime.py` (atomic JSON writes via `fcntl`/`msvcrt`, retries, logging, secret redaction), `ledger.py` (7-day `sent_urls.json` & multi-day `daily_topic_ledger.json`), `feishu.py` (HTML sanitization, Card 2.0 ~20KB pagination, HMAC-SHA256 signing), `delivery.py` (freshness gate, Feishu + Notion orchestration), `exa.py` & `exa_agent.py` (paywall enrichment & 3-state catalyst verification). |
+| **`notion_archive.py` + `_notion/`** | Backward-compatible facade + CLI (`notion_archive.py`) delegating to `_notion/`: `blocks.py` (HTML/MD → Notion blocks & collapsible GitHub H3 toggles), `rich_text.py` (inline formatting & CJK spacing), `tables.py` (2-column KPI tables with `fit-page-width` sizing), `summary.py` (clean titles & 30-second briefs), and `client.py` (idempotent `(Date, Source, Type)` upsert, HTTP 429 `Retry-After`, transparent `curl` fallback on LibreSSL EOF). |
+| **`quant_utils.py`** | Shared quantitative finance helpers used by `us stock bot` and `a-share-bot`: Wilder `RSI(14)`, 20-day Bollinger `%B(20,2)`, annualized `HV20`, Tencent daily K-line fetcher (`fetch_gtimg_kline_bars`), and 5-day `market_memory.json` load/save helpers. |
+| **`notion_reconcile.py`** | Scans local `*/logs/archive/` drafts against `run.jsonl` to find and backfill any reports whose Notion sync previously failed (`--dry-run` and `--force` supported). |
 | **[`scheduled-tasks/`](./scheduled-tasks/README.md)** | Version-controlled `SKILL.md` agent scheduling specs for all 3 chronological pipelines covering all 5 active bots. |
-| **`tests/`** | Fully offline `unittest` suite (`test_ai_daily_pipeline.py`, `test_github_hn_bot.py`, `test_a_share_bot.py`, `test_exa_enrichment.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_date_and_type_alignment.py`). |
+| **`tests/`** | Fully offline `unittest` suite (**143 tests** across 10 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_stock_report_early_skip.py`). |
 
 ---
 

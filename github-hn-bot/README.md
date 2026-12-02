@@ -2,7 +2,7 @@
 
 > [← Back to Daily Bots Root README](../README.md)
 
-**Stage 3 of 3 in the daily `09:00 CST` `ai-daily` sequential pipeline.** Pairs **GitHub Trending** (full-page fresh-first discovery + Python/TypeScript fallback + compact recurring toggle; Sunday Weekly mode with "Sustained Trend" spotlight) with **Hacker News Top 8** (parallel Firebase `top`/`best` + Algolia 36h/frontpage scores + reply-weighted top comments), reading Stages 1–2 `daily_topic_ledger.json` with zero wake-up race and recording only actually published URLs in `seen_history.json`.
+**Stage 3 of 3 in the daily `09:00 CST` `ai-daily` sequential pipeline.** Pairs **GitHub Trending** (full-page fresh-first discovery + Python/TypeScript fallback + compact recurring `heading_3` toggle; Sunday Weekly mode with "Sustained Trend" spotlight) with **Hacker News Top 8** (parallel Firebase `top`/`best` + Algolia 36h/frontpage scores + reply-weighted top comments rendered in a clean prose layout), reading Stages 1–2 `daily_topic_ledger.json` with zero wake-up race and recording only actually published URLs in `seen_history.json`.
 
 ---
 
@@ -26,11 +26,12 @@ flowchart TD
 ## Data Sources & Deduplication
 
 1. **GitHub Trending (`sources.py`)**:
-   - Scrapes the full `https://github.com/trending?since=daily` page (or `weekly` on Sundays) to prioritize brand-new repos first (with Python/TypeScript fallback) and folds repeat winners into a compact Notion Toggle.
+   - Scrapes the full `https://github.com/trending?since=daily` page (or `weekly` on Sundays) to prioritize brand-new repos first (with Python/TypeScript fallback) and folds repeat winners into a compact Notion `heading_3` toggle (`is_toggleable: true`).
    - Concurrently downloads `raw.githubusercontent.com/<owner>/<repo>/HEAD/README.md`, strips badge clutter and HTML noise, and feeds clean architectural summaries to the drafting prompt.
 2. **Hacker News (`sources.py`)**:
    - Combines Firebase `topstories` + `beststories` with Algolia 36h / `front_page` signals into a candidate pool of up to 12 stories (top 8 published + 4 backfill candidates).
    - Extracts linked article text via `shared/bot_utils.fetch_article_text` and top 4 high-signal discussion comments.
+   - Editorial layout uses direct Chinese headlines (`≤28` chars), strips legacy `Original:` / `Best`·`Top` / vote-count metadata lines and bullet points, and merges the post summary + key comment debates into 1–2 natural prose paragraphs with an inline `<a href="...">HN 评论区（N 条）</a>` link.
 3. **30-Day Memory & 4-Day Cross-Bot Ledger Alignment**:
    - Records ONLY actually published repo URLs and HN `item?id=` keys in `logs/seen_history.json` (30-day rolling window) so recurring items are labeled with their first-seen date (`🔁 见 MM月DD日 推送`) and collapsed cleanly.
    - Reads the past 4 days of `shared/logs/daily_topic_ledger.json` written by Stages 1–2 so overlapping HN stories are automatically swapped out from the `#9–#12` backfill pool.
@@ -58,5 +59,5 @@ python3 run.py health github-hn
 
 - `sources.py` — GitHub Trending scraper, README fetcher, HN Firebase + Algolia aggregator, comment extractor
 - `github_hn_report.py` — History tagging, ledger cross-check, Feishu push, and Notion archiving (`日报` / `周盘点`)
-- `prompt.md` / `prompt_weekly.md` — Plain-language editorial templates (GitHub: *"What it does"* + *"Personal Build angle"*; HN: *"What it's about"* + *"What comments are debating"*)
+- `prompt.md` / `prompt_weekly.md` — Plain-language editorial templates (GitHub: *"What it does"* + *"Personal Build angle"* + recurring H3 toggle; HN: direct `≤28`-char headline + 1–2 natural prose paragraphs with inline HN comment link, no `Original:`/`Best`·`Top` metadata line or bullets)
 - **Env Vars**: `FEISHU_WEBHOOK` (required), `NOTION_ARCHIVE_API_KEY` & `NOTION_ARCHIVE_DATABASE_ID` (optional), `HTTPS_PROXY` (optional).

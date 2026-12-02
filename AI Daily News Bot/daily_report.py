@@ -11,6 +11,8 @@ AI 产业日报
 注：每日（含周日）统一输出当日客观新闻日报；写稿规范存放于同目录 prompt.md。
 """
 
+from __future__ import annotations
+
 import os
 import re
 import sys
