@@ -370,15 +370,6 @@ def run_send(since_override: str | None = None) -> int:
     is_weekly = (since == "weekly")
 
     doc_date = extract_report_date(report) or meta.get("date_str") or datetime.now().strftime("%Y-%m-%d")
-    notion_meta = archive_and_sync_notion(
-        report,
-        "🐙 GitHub & HN",
-        date_str=doc_date,
-        archive_dir=ARCHIVE_DIR,
-        archive_filename=f"{doc_date}.txt",
-        report_type="周盘点" if is_weekly else "日报",
-    )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
 
     # 仅记录实际出现在成稿中的 hrefs 及其配对的 HN/外链 URL，绝不把未发布的备选池 #9-#12 污染进 seen_history.json
     hn_url_pairs = meta.get("metrics", {}).get("hn_url_pairs", {}) or {}
@@ -392,6 +383,16 @@ def run_send(since_override: str | None = None) -> int:
     total_seen = record_seen_history(SEEN_HISTORY, published_urls)
     record_daily_ledger("🐙 GitHub & HN", report, hrefs, date_str=doc_date)
     print(f"  ✓ 已更新跨天在榜记忆库（仅记实发条目，档案共 {total_seen} 条 URL）", file=sys.stderr)
+
+    notion_meta = archive_and_sync_notion(
+        report,
+        "🐙 GitHub & HN",
+        date_str=doc_date,
+        archive_dir=ARCHIVE_DIR,
+        archive_filename=f"{doc_date}.txt",
+        report_type="周盘点" if is_weekly else "日报",
+    )
+    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
 
     duration = round(time.time() - t0, 1)
     metrics = {k: v for k, v in meta.get("metrics", {}).items() if k not in ("track_urls", "hn_url_pairs")}

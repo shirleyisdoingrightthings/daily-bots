@@ -2055,16 +2055,6 @@ def run_send(session_override: str | None = None) -> int:
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
     CACHE_FILE.unlink(missing_ok=True)
 
-    notion_meta = archive_and_sync_notion(
-        clean_cn,
-        "🇨🇳 A股",
-        date_str=doc_date,
-        archive_dir=ARCHIVE_DIR,
-        archive_filename=f"{doc_date}_{sess_mode}.txt",
-        report_type=rtype,
-    )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
-
     try:
         if sess_mode == "close" and snap and snap.get("cn") and not (meta.get("metrics") or {}).get("intraday_snapshot"):
             cn_sig, cn_focus = _extract_signal_and_focus(text_cn)
@@ -2079,6 +2069,16 @@ def run_send(session_override: str | None = None) -> int:
             print(f"  ✓ 已更新 A 股跨日盘面状态记忆库（保留最近 {len(cn_hist[-MAX_MEMORY_DAYS:])} 个交易日）", file=sys.stderr)
     except Exception as exc:
         print(f"[WARN] 更新 market_memory.json 失败: {exc}", file=sys.stderr)
+
+    notion_meta = archive_and_sync_notion(
+        clean_cn,
+        "🇨🇳 A股",
+        date_str=doc_date,
+        archive_dir=ARCHIVE_DIR,
+        archive_filename=f"{doc_date}_{sess_mode}.txt",
+        report_type=rtype,
+    )
+    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
 
     duration = round(time.time() - t0, 1)
     write_log(

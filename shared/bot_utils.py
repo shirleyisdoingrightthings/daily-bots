@@ -42,6 +42,7 @@ import json
 import time
 import base64
 import hashlib
+import subprocess
 import tempfile
 import functools
 import threading
@@ -1333,16 +1334,62 @@ def archive_and_sync_notion(
     archive_filename: str | None = None,
     report_type: str = "日报",
     title_override: str | None = None,
+    async_notion: bool | None = None,
 ) -> dict:
     """落盘本地归档并同步至 Notion 数据库，返回可合入 run.jsonl 的状态指标。"""
+    archive_path: Path | None = None
     if archive_dir is not None:
         try:
             adir = Path(archive_dir)
             adir.mkdir(parents=True, exist_ok=True)
             fname = archive_filename or f"{date_str}.txt"
-            (adir / fname).write_text(report_text, encoding="utf-8")
+            candidate = adir / fname
+            candidate.write_text(report_text, encoding="utf-8")
+            archive_path = candidate
         except Exception as e:
             print(f"  [WARN] 本地归档写入失败: {e}", file=sys.stderr)
+
+    use_async = (os.getenv("BOT_ASYNC_NOTION") == "1") if async_notion is None else bool(async_notion)
+    if use_async and archive_path is not None:
+        try:
+            from notion_archive import get_notion_api_key, get_notion_database_id
+            has_creds = bool(get_notion_api_key() and get_notion_database_id())
+        except Exception:
+            has_creds = False
+        if has_creds:
+            py_exe = (os.getenv("BOT_PYTHON") or "").strip() or sys.executable or "/usr/bin/python3"
+            cmd = [
+                py_exe,
+                str(Path(__file__).resolve().parent / "notion_archive.py"),
+                "--draft",
+                str(archive_path),
+                "--source",
+                source,
+                "--date",
+                date_str,
+                "--type",
+                report_type,
+            ]
+            if title_override:
+                cmd.extend(["--title", title_override])
+            try:
+                subprocess.Popen(
+                    cmd,
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                print(f"  ⏳ 已后台异步触发 Notion 归档 ({archive_path.name})", file=sys.stderr)
+                return {
+                    "archive_path": str(archive_path),
+                    "notion_ok": True,
+                    "notion_async": True,
+                    "notion_url": "",
+                    "notion_date": date_str,
+                    "notion_err": "",
+                }
+            except Exception as e:
+                print(f"  [WARN] 后台启动 Notion 归档失败，回退同步: {e}", file=sys.stderr)
 
     try:
         from notion_archive import archive_to_notion
@@ -1511,8 +1558,14 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
         or datetime.now().strftime("%Y-%m-%d")
     )
 
-    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并保留本地日期归档
+    # 先落盘去重档案与跨 Bot 当日账本，确保下游流水线 Bot 即时可见最新状态
     resolved_source = source_name or "🔥 X 热点 & AI Builder"
+    urls_to_record = list(hrefs) if record_all_hrefs else list(x_links)
+    total = record_sent_urls(sent_urls, urls_to_record)
+    record_daily_ledger(resolved_source, report, hrefs, date_str=doc_date)
+    print(f"  ✓ 已归档 {len(x_links)} 条{link_label}链接用于跨天去重（档案共 {total} 条）", file=sys.stderr)
+
+    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并保留本地日期归档
     notion_meta = archive_and_sync_notion(
         report,
         resolved_source,
@@ -1521,13 +1574,6 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
         archive_filename=f"{doc_date}.txt",
     )
     notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
-
-    # 把 x.com 原帖与可选的全部正文外链一并记入去重档案
-    # （record_all_hrefs=True 供 ai-builder-bot 拦截同外链 ICYMI 二次转发）。
-    urls_to_record = list(hrefs) if record_all_hrefs else list(x_links)
-    total = record_sent_urls(sent_urls, urls_to_record)
-    record_daily_ledger(resolved_source, report, hrefs, date_str=doc_date)
-    print(f"  ✓ 已归档 {len(x_links)} 条{link_label}链接用于跨天去重（档案共 {total} 条）", file=sys.stderr)
     duration = round(time.time() - t0, 1)
     write_log("OK",
               f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功"

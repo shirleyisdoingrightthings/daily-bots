@@ -14,6 +14,7 @@ notion_archive.py — 定时 Bot 每日内容同步归档至 Notion 数据库。
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import os
@@ -21,6 +22,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import urlparse
 import requests
@@ -1741,6 +1743,38 @@ def _build_fit_width_updates(markdown: str) -> list[dict]:
     return updates
 
 
+def _safe_json(resp, default=None):
+    """安全解析 HTTP 响应 JSON，避免截断或非法响应体抛出 JSONDecodeError。"""
+    if resp is None:
+        return default
+    try:
+        return resp.json()
+    except (ValueError, TypeError):
+        return default
+
+
+class _TokenBucket:
+    """线程安全的令牌桶限流器（默认 ~3 req/s，突发容量 3）。"""
+
+    def __init__(self, rate: float = 3.0, capacity: float = 3.0):
+        self._rate = max(float(rate), 0.1)
+        self._capacity = max(float(capacity), 1.0)
+        self._tokens = self._capacity
+        self._last = time.monotonic()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._last)
+            self._tokens = min(self._capacity, self._tokens + elapsed * self._rate)
+            self._last = now
+            self._tokens -= 1.0
+            wait_s = max(0.0, -self._tokens / self._rate) if self._tokens < 0.0 else 0.0
+        if wait_s > 0.0:
+            time.sleep(wait_s)
+
+
 def archive_to_notion(
     report_text: str,
     source: str,
@@ -1811,20 +1845,46 @@ def archive_to_notion(
     }
 
     try:
-        # 使用 bot_utils.resolve_proxy 探测可用代理（兼容系统 Python LibreSSL 直连偶发 EOF 问题）
+        # 使用 bot_utils.resolve_proxy_cached 探测可用代理（兼容系统 Python LibreSSL 直连偶发 EOF 问题）
         shared_dir = str(Path(__file__).resolve().parent)
         if shared_dir not in sys.path:
             sys.path.insert(0, shared_dir)
-        from bot_utils import resolve_proxy
+        import bot_utils
 
         configured_proxy = (os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
-        resolved_proxy, _ = resolve_proxy(configured_proxy) if configured_proxy else (None, False)
+        _resolve_fn = getattr(bot_utils, "resolve_proxy_cached", bot_utils.resolve_proxy)
+        resolved_proxy, _ = _resolve_fn(configured_proxy) if configured_proxy else (None, False)
+
+        session_lock = threading.Lock()
+        tracked_sessions: dict[int, requests.Session] = {}
+        closed_session_ids: set[int] = set()
+
+        def _track_session(s: requests.Session) -> requests.Session:
+            sid = id(s)
+            with session_lock:
+                tracked_sessions[sid] = s
+                closed_session_ids.discard(sid)
+            return s
+
+        def _close_session(s: requests.Session | None) -> None:
+            if s is None:
+                return
+            sid = id(s)
+            with session_lock:
+                if sid in closed_session_ids:
+                    return
+                closed_session_ids.add(sid)
+                tracked_sessions.pop(sid, None)
+            try:
+                s.close()
+            except Exception:
+                pass
 
         def _make_session(proxy_url: str | None) -> requests.Session:
             s = requests.Session()
             s.trust_env = False
             s.proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
-            return s
+            return _track_session(s)
 
         class _HeaderDict(dict):
             def __init__(self, mapping=None):
@@ -1867,6 +1927,7 @@ def archive_to_notion(
             timeout: int = 35,
             *,
             notion_version: str = NOTION_VERSION,
+            retry_on_ambiguous: bool = True,
         ):
             """LibreSSL 2.8.3 等系统 Python 对 Notion TLS 偶发 EOF 时，回退系统 /usr/bin/curl。"""
             candidates: list[str | None] = []
@@ -1916,12 +1977,16 @@ def archive_to_notion(
                     )
                     if r.returncode != 0:
                         last_exc = RuntimeError(f"curl exit {r.returncode}: {r.stderr.strip()}")
+                        if not retry_on_ambiguous and r.returncode == 28:
+                            raise last_exc
                         continue
                     body, _, code_str = r.stdout.rpartition("\n")
                     try:
                         status_code = int(code_str.strip())
                     except ValueError:
                         last_exc = RuntimeError(f"curl bad status output: {r.stdout[-120:]}")
+                        if not retry_on_ambiguous:
+                            raise last_exc
                         continue
                     raw_hdrs = ""
                     if hdr_tmp_path and os.path.exists(hdr_tmp_path):
@@ -1934,295 +1999,460 @@ def archive_to_notion(
                 if hdr_tmp_path and os.path.exists(hdr_tmp_path):
                     os.unlink(hdr_tmp_path)
 
-        session = _make_session(resolved_proxy if resolved_proxy else None)
+        active_proxy: str | None = resolved_proxy if resolved_proxy else None
+        session = _make_session(active_proxy)
         prefer_curl = False
+        _UNSET = object()
 
-        def _req_with_fallback(method: str, url: str, **kwargs):
-            nonlocal session, prefer_curl
-            body_dict = kwargs.get("json")
-            notion_version = kwargs.pop("notion_version", NOTION_VERSION)
-            if prefer_curl:
-                return _curl_request(
-                    method, url, body_dict, timeout=int(kwargs.get("timeout", 30)), notion_version=notion_version
-                )
-            try:
-                return session.request(method, url, **kwargs)
-            except requests.RequestException:
-                # 若配置了代理则互切直连/代理重试一次；仍因 LibreSSL TLS EOF 失败时永久切至系统 curl
-                alt_proxy = None if session.proxies else (configured_proxy or None)
-                if alt_proxy != (session.proxies.get("https") if session.proxies else None):
-                    try:
-                        session = _make_session(alt_proxy)
-                        return session.request(method, url, **kwargs)
-                    except requests.RequestException:
-                        pass
-                if os.path.exists("/usr/bin/curl"):
-                    prefer_curl = True
+        try:
+            def _get_active_session(worker_tls) -> tuple[requests.Session, str | None, bool]:
+                with session_lock:
+                    use_curl = prefer_curl
+                    cur_proxy = active_proxy
+                    main_sess = session
+                if use_curl:
+                    return main_sess, cur_proxy, True
+                if worker_tls is None:
+                    return main_sess, cur_proxy, False
+                ws = getattr(worker_tls, "session", None)
+                wp = getattr(worker_tls, "proxy", _UNSET)
+                if ws is None or wp != cur_proxy:
+                    new_ws = _make_session(cur_proxy)
+                    if ws is not None and ws is not new_ws and ws is not main_sess:
+                        _close_session(ws)
+                    worker_tls.session = new_ws
+                    worker_tls.proxy = cur_proxy
+                    ws = new_ws
+                return ws, cur_proxy, False
+
+            def _req_with_fallback(
+                method: str,
+                url: str,
+                *,
+                worker_tls=None,
+                retry_on_ambiguous: bool = True,
+                **kwargs,
+            ):
+                nonlocal session, active_proxy, prefer_curl
+                body_dict = kwargs.get("json")
+                notion_version = kwargs.pop("notion_version", NOTION_VERSION)
+                timeout_val = int(kwargs.get("timeout", 30))
+
+                cur_sess, cur_proxy, use_curl = _get_active_session(worker_tls)
+                if use_curl:
                     return _curl_request(
                         method,
                         url,
                         body_dict,
-                        timeout=int(kwargs.get("timeout", 30)),
+                        timeout=timeout_val,
                         notion_version=notion_version,
+                        retry_on_ambiguous=retry_on_ambiguous,
                     )
-                raise
-
-        def _parse_retry_after(resp_obj, attempt: int) -> float:
-            hdrs = getattr(resp_obj, "headers", None)
-            ra = None
-            if hdrs is not None:
-                if hasattr(hdrs, "get"):
-                    ra = hdrs.get("Retry-After") or hdrs.get("retry-after")
-                if ra is None and hasattr(hdrs, "items"):
-                    for k, v in hdrs.items():
-                        if str(k).lower() == "retry-after":
-                            ra = v
-                            break
-            if ra is not None:
                 try:
-                    return min(max(float(str(ra).strip()), 1.0), 30.0)
-                except (TypeError, ValueError):
-                    pass
-            return float(min(2 ** attempt, 16))
+                    return cur_sess.request(method, url, **kwargs)
+                except requests.RequestException as exc:
+                    if not retry_on_ambiguous and not isinstance(exc, requests.exceptions.ConnectionError):
+                        raise
+                    with session_lock:
+                        already_curl = prefer_curl
+                    if already_curl:
+                        return _curl_request(
+                            method,
+                            url,
+                            body_dict,
+                            timeout=timeout_val,
+                            notion_version=notion_version,
+                            retry_on_ambiguous=retry_on_ambiguous,
+                        )
+                    # 若配置了代理则互切直连/代理重试一次；仍因 LibreSSL TLS EOF 失败时永久切至系统 curl
+                    alt_proxy = None if cur_proxy else (configured_proxy or None)
+                    if alt_proxy != cur_proxy:
+                        alt_sess = _make_session(alt_proxy)
+                        try:
+                            resp_alt = alt_sess.request(method, url, **kwargs)
+                            old_to_close = None
+                            with session_lock:
+                                active_proxy = alt_proxy
+                                if worker_tls is None:
+                                    if session is not alt_sess:
+                                        old_to_close = session
+                                    session = alt_sess
+                                else:
+                                    old_ws = getattr(worker_tls, "session", None)
+                                    if old_ws is not None and old_ws is not alt_sess and old_ws is not session:
+                                        old_to_close = old_ws
+                                    worker_tls.session = alt_sess
+                                    worker_tls.proxy = alt_proxy
+                            if old_to_close is not None:
+                                _close_session(old_to_close)
+                            return resp_alt
+                        except requests.RequestException:
+                            if alt_sess is not cur_sess and alt_sess is not session:
+                                _close_session(alt_sess)
+                    if os.path.exists("/usr/bin/curl"):
+                        with session_lock:
+                            prefer_curl = True
+                        return _curl_request(
+                            method,
+                            url,
+                            body_dict,
+                            timeout=timeout_val,
+                            notion_version=notion_version,
+                            retry_on_ambiguous=retry_on_ambiguous,
+                        )
+                    raise
 
-        def _request_with_retry(
-            method: str,
-            url: str,
-            *,
-            json_body: dict | None = None,
-            timeout: int = 30,
-            max_attempts: int = 4,
-            notion_version: str = NOTION_VERSION,
-        ):
-            last_err = None
-            if json_body is not None and notion_version == NOTION_VERSION:
-                req_headers = headers
-            else:
-                req_headers = dict(headers)
-                req_headers["Notion-Version"] = notion_version
-                if json_body is None:
-                    req_headers.pop("Content-Type", None)
-            for attempt in range(max_attempts):
-                try:
-                    req_kwargs = {"headers": req_headers, "timeout": timeout, "notion_version": notion_version}
-                    if json_body is not None:
-                        req_kwargs["json"] = json_body
-                    resp_obj = _req_with_fallback(method, url, **req_kwargs)
-                    if resp_obj.status_code == 429:
-                        if attempt + 1 < max_attempts:
-                            time.sleep(_parse_retry_after(resp_obj, attempt))
-                            continue
+            def _parse_retry_after(resp_obj, attempt: int) -> float:
+                hdrs = getattr(resp_obj, "headers", None)
+                ra = None
+                if hdrs is not None:
+                    if hasattr(hdrs, "get"):
+                        ra = hdrs.get("Retry-After") or hdrs.get("retry-after")
+                    if ra is None and hasattr(hdrs, "items"):
+                        for k, v in hdrs.items():
+                            if str(k).lower() == "retry-after":
+                                ra = v
+                                break
+                if ra is not None:
+                    try:
+                        return min(max(float(str(ra).strip()), 1.0), 30.0)
+                    except (TypeError, ValueError):
+                        pass
+                return float(min(2 ** attempt, 16))
+
+            def _request_with_retry(
+                method: str,
+                url: str,
+                *,
+                json_body: dict | None = None,
+                timeout: int = 30,
+                max_attempts: int = 4,
+                notion_version: str = NOTION_VERSION,
+                retry_on_ambiguous: bool = True,
+                worker_tls=None,
+            ):
+                last_err = None
+                if json_body is not None and notion_version == NOTION_VERSION:
+                    req_headers = headers
+                else:
+                    req_headers = dict(headers)
+                    req_headers["Notion-Version"] = notion_version
+                    if json_body is None:
+                        req_headers.pop("Content-Type", None)
+                for attempt in range(max_attempts):
+                    try:
+                        req_kwargs = {
+                            "headers": req_headers,
+                            "timeout": timeout,
+                            "notion_version": notion_version,
+                            "worker_tls": worker_tls,
+                            "retry_on_ambiguous": retry_on_ambiguous,
+                        }
+                        if json_body is not None:
+                            req_kwargs["json"] = json_body
+                        resp_obj = _req_with_fallback(method, url, **req_kwargs)
+                        if resp_obj.status_code == 429:
+                            if attempt + 1 < max_attempts:
+                                time.sleep(_parse_retry_after(resp_obj, attempt))
+                                continue
+                            return resp_obj, None
+                        if resp_obj.status_code >= 500:
+                            if not retry_on_ambiguous:
+                                return resp_obj, None
+                            if attempt + 1 < max_attempts:
+                                time.sleep(min(2 ** attempt, 8))
+                                continue
+                            return resp_obj, None
                         return resp_obj, None
-                    if resp_obj.status_code >= 500:
+                    except Exception as exc:
+                        last_err = exc
+                        if not retry_on_ambiguous and not isinstance(exc, requests.exceptions.ConnectionError):
+                            return None, last_err
                         if attempt + 1 < max_attempts:
                             time.sleep(min(2 ** attempt, 8))
-                            continue
-                        return resp_obj, None
-                    return resp_obj, None
-                except Exception as exc:
-                    last_err = exc
-                    if attempt + 1 < max_attempts:
-                        time.sleep(min(2 ** attempt, 8))
-            return None, last_err
+                return None, last_err
 
-        has_tables = any(b.get("type") == "table" for b in blocks)
+            has_tables = any(b.get("type") == "table" for b in blocks)
 
-        def _apply_table_fit_width(target_page_id: str) -> None:
-            if not has_tables or not target_page_id:
-                return
-            try:
-                updates: list[dict] = []
-                for idx in range(2):
-                    time.sleep(0.35 if idx == 0 else 0.7)
-                    m_resp, m_err = _request_with_retry(
-                        "GET",
+            def _apply_table_fit_width(target_page_id: str) -> None:
+                if not has_tables or not target_page_id:
+                    return
+                try:
+                    updates: list[dict] = []
+                    for idx in range(2):
+                        time.sleep(0.35 if idx == 0 else 0.7)
+                        m_resp, m_err = _request_with_retry(
+                            "GET",
+                            f"https://api.notion.com/v1/pages/{target_page_id}/markdown",
+                            timeout=30,
+                            notion_version=NOTION_MARKDOWN_VERSION,
+                        )
+                        if m_resp is None or m_resp.status_code >= 400:
+                            print(
+                                f"  [WARN] Notion 读取表格 Markdown 失败 ({target_page_id}): {m_err or getattr(m_resp, 'text', '')[:200]}",
+                                file=sys.stderr,
+                            )
+                            return
+                        m_data = _safe_json(m_resp)
+                        if not isinstance(m_data, dict):
+                            print(
+                                f"  [WARN] Notion 表格 Markdown 响应 JSON 解析失败 ({target_page_id})",
+                                file=sys.stderr,
+                            )
+                            return
+                        md = m_data.get("markdown") or ""
+                        updates = _build_fit_width_updates(md)
+                        if "<table" in md:
+                            break
+                    if not updates:
+                        return
+                    time.sleep(0.35)
+                    u_resp, u_err = _request_with_retry(
+                        "PATCH",
                         f"https://api.notion.com/v1/pages/{target_page_id}/markdown",
+                        json_body={"type": "update_content", "update_content": {"content_updates": updates}},
                         timeout=30,
                         notion_version=NOTION_MARKDOWN_VERSION,
                     )
-                    if m_resp is None or m_resp.status_code >= 400:
+                    if u_resp is None or u_resp.status_code >= 400:
                         print(
-                            f"  [WARN] Notion 读取表格 Markdown 失败 ({target_page_id}): {m_err or getattr(m_resp, 'text', '')[:200]}",
+                            f"  [WARN] Notion 表格自适应宽度设置未生效 ({target_page_id}): {u_err or getattr(u_resp, 'text', '')[:200]}",
                             file=sys.stderr,
                         )
-                        return
-                    md = (m_resp.json() or {}).get("markdown") or ""
-                    updates = _build_fit_width_updates(md)
-                    if "<table" in md:
-                        break
-                if not updates:
-                    return
-                time.sleep(0.35)
-                u_resp, u_err = _request_with_retry(
-                    "PATCH",
-                    f"https://api.notion.com/v1/pages/{target_page_id}/markdown",
-                    json_body={"type": "update_content", "update_content": {"content_updates": updates}},
-                    timeout=30,
-                    notion_version=NOTION_MARKDOWN_VERSION,
-                )
-                if u_resp is None or u_resp.status_code >= 400:
-                    print(
-                        f"  [WARN] Notion 表格自适应宽度设置未生效 ({target_page_id}): {u_err or getattr(u_resp, 'text', '')[:200]}",
-                        file=sys.stderr,
-                    )
-            except Exception as exc:
-                print(f"  [WARN] Notion 表格自适应宽度异常 ({target_page_id}): {exc}", file=sys.stderr)
+                except Exception as exc:
+                    print(f"  [WARN] Notion 表格自适应宽度异常 ({target_page_id}): {exc}", file=sys.stderr)
 
-        def _append_chunk_list(target_page_id: str, chunks: list[list[dict]]) -> tuple[bool, list[str], str]:
-            created_ids: list[str] = []
-            for idx, chunk in enumerate(chunks):
-                app_resp, app_err = _request_with_retry(
-                    "PATCH",
-                    f"https://api.notion.com/v1/blocks/{target_page_id}/children",
-                    json_body={"children": chunk},
-                    timeout=35,
+            def _append_chunk_list(target_page_id: str, chunks: list[list[dict]]) -> tuple[bool, list[str], str]:
+                created_ids: list[str] = []
+                for idx, chunk in enumerate(chunks):
+                    app_resp, app_err = _request_with_retry(
+                        "PATCH",
+                        f"https://api.notion.com/v1/blocks/{target_page_id}/children",
+                        json_body={"children": chunk},
+                        timeout=35,
+                    )
+                    if app_resp is None:
+                        return False, created_ids, f"重试失败: {app_err}"
+                    if app_resp.status_code >= 400:
+                        return False, created_ids, f"HTTP {app_resp.status_code}: {app_resp.text}"
+                    app_data = _safe_json(app_resp)
+                    if not isinstance(app_data, dict):
+                        return False, created_ids, f"追加区块响应 JSON 解析失败: {getattr(app_resp, 'text', '')[:200]}"
+                    for blk in (app_data.get("results") or []):
+                        bid = blk.get("id")
+                        if bid:
+                            created_ids.append(bid)
+                    if idx + 1 < len(chunks):
+                        time.sleep(0.35)
+                return True, created_ids, ""
+
+            # 1. 查询当天同信源、同类型的未归档记录，保证幂等更新（不产生重复卡片）
+            query_body = {
+                "filter": {
+                    "and": [
+                        {"property": "日期", "date": {"equals": date_str}},
+                        {"property": "信源", "select": {"equals": source}},
+                        {"property": "类型", "select": {"equals": report_type}},
+                    ]
+                },
+                "sorts": [{"timestamp": "last_edited_time", "direction": "descending"}],
+            }
+
+            def _query_matching_pages() -> tuple[bool, list[dict], str]:
+                q_resp, q_err = _request_with_retry(
+                    "POST",
+                    f"https://api.notion.com/v1/databases/{database_id}/query",
+                    json_body=query_body,
+                    timeout=30,
                 )
-                if app_resp is None:
-                    return False, created_ids, f"重试失败: {app_err}"
-                if app_resp.status_code >= 400:
-                    return False, created_ids, f"HTTP {app_resp.status_code}: {app_resp.text}"
-                for blk in (app_resp.json().get("results") or []):
+                if q_resp is None:
+                    return False, [], f"Notion 查询异常（重试均失败）: {q_err}"
+                if q_resp.status_code >= 400:
+                    return False, [], f"Notion API 查询失败 HTTP {q_resp.status_code}: {q_resp.text}"
+                q_data = _safe_json(q_resp)
+                if not isinstance(q_data, dict):
+                    return False, [], f"Notion 查询响应 JSON 解析失败: {getattr(q_resp, 'text', '')[:200]}"
+                found = [m for m in (q_data.get("results") or []) if isinstance(m, dict) and not m.get("archived")]
+                return True, found, ""
+
+            q_ok, matches, q_err_msg = _query_matching_pages()
+            if not q_ok:
+                return False, q_err_msg
+
+            # 分支 A：库内尚无当日记录 -> 新建页面（必要时安全追加剩余块切片，任何失败均返回 False）
+            if not matches:
+                resp, last_err = _request_with_retry(
+                    "POST",
+                    "https://api.notion.com/v1/pages",
+                    json_body=payload,
+                    timeout=35,
+                    retry_on_ambiguous=False,
+                )
+                page_id = None
+                page_url = ""
+                if resp is None or resp.status_code >= 500:
+                    orig_err = (
+                        f"Notion 同步异常: {last_err}"
+                        if resp is None
+                        else f"Notion API HTTP {resp.status_code}: {getattr(resp, 'text', '')}"
+                    )
+                    rq_ok, rq_matches, rq_err_msg = _query_matching_pages()
+                    if not rq_ok:
+                        return False, f"{orig_err}（补查失败: {rq_err_msg}）"
+                    if rq_matches:
+                        reused = rq_matches[0]
+                        page_id = reused.get("id")
+                        if not page_id:
+                            return False, f"{orig_err}（补查命中记录缺少 page_id）"
+                        page_url = reused.get("url") or f"https://notion.so/{page_id.replace('-', '')}"
+                    else:
+                        resp, last_err = _request_with_retry(
+                            "POST",
+                            "https://api.notion.com/v1/pages",
+                            json_body=payload,
+                            timeout=35,
+                            max_attempts=2,
+                            retry_on_ambiguous=False,
+                        )
+
+                if not page_id:
+                    if resp is None:
+                        return False, f"Notion 同步异常（重试均失败）: {last_err}"
+                    if resp.status_code >= 400:
+                        return False, f"Notion API HTTP {resp.status_code}: {resp.text}"
+
+                    data = _safe_json(resp)
+                    if not isinstance(data, dict):
+                        return False, f"Notion 创建页面响应 JSON 解析失败: {getattr(resp, 'text', '')[:200]}"
+                    page_id = data.get("id")
+                    page_url = data.get("url") or (f"https://notion.so/{page_id.replace('-', '')}" if page_id else "")
+
+                if rest_chunks and page_id:
+                    time.sleep(0.35)
+                    app_ok, _, app_err = _append_chunk_list(page_id, rest_chunks)
+                    if not app_ok:
+                        return False, f"Notion 后续区块追加失败 ({page_url}): {app_err}"
+
+                _apply_table_fit_width(page_id)
+                return True, page_url
+
+            # 分支 B：已存在同日同信源同类型记录 -> 保留最新一条原地覆盖，保留 Comments 与 URL，先追加后删除
+            target = matches[0]
+            page_id = target.get("id", "")
+            page_url = target.get("url") or (f"https://notion.so/{page_id.replace('-', '')}" if page_id else "")
+
+            old_ids: list[str] = []
+            cursor: str | None = None
+            while True:
+                list_url = f"https://api.notion.com/v1/blocks/{page_id}/children?page_size=100"
+                if cursor:
+                    list_url += f"&start_cursor={cursor}"
+                l_resp, l_err = _request_with_retry("GET", list_url, timeout=30)
+                if l_resp is None:
+                    return False, f"Notion 读取旧区块异常 ({page_url}): {l_err}"
+                if l_resp.status_code >= 400:
+                    return False, f"Notion 读取旧区块失败 ({page_url}) HTTP {l_resp.status_code}: {l_resp.text}"
+                l_data = _safe_json(l_resp)
+                if not isinstance(l_data, dict):
+                    return False, f"Notion 读取旧区块响应 JSON 解析失败 ({page_url}): {getattr(l_resp, 'text', '')[:200]}"
+                for blk in (l_data.get("results") or []):
                     bid = blk.get("id")
                     if bid:
-                        created_ids.append(bid)
-                if idx + 1 < len(chunks):
-                    time.sleep(0.35)
-            return True, created_ids, ""
-
-        # 1. 查询当天同信源、同类型的未归档记录，保证幂等更新（不产生重复卡片）
-        query_body = {
-            "filter": {
-                "and": [
-                    {"property": "日期", "date": {"equals": date_str}},
-                    {"property": "信源", "select": {"equals": source}},
-                    {"property": "类型", "select": {"equals": report_type}},
-                ]
-            },
-            "sorts": [{"timestamp": "last_edited_time", "direction": "descending"}],
-        }
-        q_resp, q_err = _request_with_retry(
-            "POST",
-            f"https://api.notion.com/v1/databases/{database_id}/query",
-            json_body=query_body,
-            timeout=30,
-        )
-        if q_resp is None:
-            return False, f"Notion 查询异常（重试均失败）: {q_err}"
-        if q_resp.status_code >= 400:
-            return False, f"Notion API 查询失败 HTTP {q_resp.status_code}: {q_resp.text}"
-
-        matches = [m for m in (q_resp.json().get("results") or []) if not m.get("archived")]
-
-        # 分支 A：库内尚无当日记录 -> 新建页面（必要时安全追加剩余块切片，任何失败均返回 False）
-        if not matches:
-            resp, last_err = _request_with_retry(
-                "POST",
-                "https://api.notion.com/v1/pages",
-                json_body=payload,
-                timeout=35,
-            )
-            if resp is None:
-                return False, f"Notion 同步异常（重试均失败）: {last_err}"
-            if resp.status_code >= 400:
-                return False, f"Notion API HTTP {resp.status_code}: {resp.text}"
-
-            data = resp.json()
-            page_id = data.get("id")
-            page_url = data.get("url") or (f"https://notion.so/{page_id.replace('-', '')}" if page_id else "")
-
-            if rest_chunks and page_id:
+                        old_ids.append(bid)
+                if not l_data.get("has_more"):
+                    break
+                cursor = l_data.get("next_cursor")
+                if not cursor:
+                    break
                 time.sleep(0.35)
-                app_ok, _, app_err = _append_chunk_list(page_id, rest_chunks)
+
+            patch_props = dict(payload["properties"])
+
+            p_resp, p_err = _request_with_retry(
+                "PATCH",
+                f"https://api.notion.com/v1/pages/{page_id}",
+                json_body={"icon": payload["icon"], "properties": patch_props},
+                timeout=30,
+            )
+            if p_resp is None:
+                return False, f"Notion 页面属性更新异常 ({page_url}): {p_err}"
+            if p_resp.status_code >= 400:
+                return False, f"Notion 页面属性更新失败 ({page_url}) HTTP {p_resp.status_code}: {p_resp.text}"
+
+            if block_chunks:
+                time.sleep(0.35)
+                app_ok, created_ids, app_err = _append_chunk_list(page_id, block_chunks)
                 if not app_ok:
-                    return False, f"Notion 后续区块追加失败 ({page_url}): {app_err}"
+                    # 仅回滚本次已写入的新区块，保留旧区块避免页面内容丢失
+                    for cid in created_ids:
+                        time.sleep(0.35)
+                        try:
+                            _request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{cid}", timeout=30)
+                        except Exception:
+                            pass
+                    return False, f"Notion 页面更新追加区块失败 ({page_url}): {app_err}"
+
+            if old_ids:
+                delete_bucket = _TokenBucket(rate=3.0, capacity=3.0)
+                delete_tls = threading.local()
+
+                def _delete_old_block(oid: str) -> str | None:
+                    delete_bucket.acquire()
+                    d_resp, d_err = _request_with_retry(
+                        "DELETE",
+                        f"https://api.notion.com/v1/blocks/{oid}",
+                        timeout=30,
+                        worker_tls=delete_tls,
+                    )
+                    if d_resp is None:
+                        return f"Notion 删除旧区块异常 ({page_url}, block={oid}): {d_err}"
+                    if d_resp.status_code >= 400:
+                        err_txt = getattr(d_resp, "text", "") or ""
+                        if d_resp.status_code == 404 or "object_not_found" in err_txt or "archived" in err_txt.lower():
+                            return None
+                        return f"Notion 删除旧区块失败 ({page_url}, block={oid}) HTTP {d_resp.status_code}: {err_txt}"
+                    return None
+
+                first_del_err: str | None = None
+                with ThreadPoolExecutor(max_workers=min(3, len(old_ids))) as pool:
+                    delete_futs = [(oid, pool.submit(_delete_old_block, oid)) for oid in old_ids]
+                    for oid, fut in delete_futs:
+                        try:
+                            del_err = fut.result()
+                        except Exception as exc:
+                            del_err = f"Notion 删除旧区块异常 ({page_url}, block={oid}): {exc}"
+                        if del_err and first_del_err is None:
+                            first_del_err = del_err
+                            for _, pending in delete_futs:
+                                pending.cancel()
+                            break
+                if first_del_err:
+                    return False, first_del_err
+
+            for dup in matches[1:]:
+                dup_id = dup.get("id")
+                if not dup_id:
+                    continue
+                time.sleep(0.35)
+                arch_resp, arch_err = _request_with_retry(
+                    "PATCH",
+                    f"https://api.notion.com/v1/pages/{dup_id}",
+                    json_body={"archived": True},
+                    timeout=30,
+                )
+                if arch_resp is None or arch_resp.status_code >= 400:
+                    print(
+                        f"  [WARN] 归档重复页 {dup_id} 失败: {arch_err or getattr(arch_resp, 'text', '')}",
+                        file=sys.stderr,
+                    )
 
             _apply_table_fit_width(page_id)
             return True, page_url
-
-        # 分支 B：已存在同日同信源同类型记录 -> 保留最新一条原地覆盖，保留 Comments 与 URL，先追加后删除
-        target = matches[0]
-        page_id = target.get("id", "")
-        page_url = target.get("url") or (f"https://notion.so/{page_id.replace('-', '')}" if page_id else "")
-
-        old_ids: list[str] = []
-        cursor: str | None = None
-        while True:
-            list_url = f"https://api.notion.com/v1/blocks/{page_id}/children?page_size=100"
-            if cursor:
-                list_url += f"&start_cursor={cursor}"
-            l_resp, l_err = _request_with_retry("GET", list_url, timeout=30)
-            if l_resp is None:
-                return False, f"Notion 读取旧区块异常 ({page_url}): {l_err}"
-            if l_resp.status_code >= 400:
-                return False, f"Notion 读取旧区块失败 ({page_url}) HTTP {l_resp.status_code}: {l_resp.text}"
-            l_data = l_resp.json()
-            for blk in (l_data.get("results") or []):
-                bid = blk.get("id")
-                if bid:
-                    old_ids.append(bid)
-            if not l_data.get("has_more"):
-                break
-            cursor = l_data.get("next_cursor")
-            if not cursor:
-                break
-            time.sleep(0.35)
-
-        patch_props = dict(payload["properties"])
-
-        p_resp, p_err = _request_with_retry(
-            "PATCH",
-            f"https://api.notion.com/v1/pages/{page_id}",
-            json_body={"icon": payload["icon"], "properties": patch_props},
-            timeout=30,
-        )
-        if p_resp is None:
-            return False, f"Notion 页面属性更新异常 ({page_url}): {p_err}"
-        if p_resp.status_code >= 400:
-            return False, f"Notion 页面属性更新失败 ({page_url}) HTTP {p_resp.status_code}: {p_resp.text}"
-
-        if block_chunks:
-            time.sleep(0.35)
-            app_ok, created_ids, app_err = _append_chunk_list(page_id, block_chunks)
-            if not app_ok:
-                # 仅回滚本次已写入的新区块，保留旧区块避免页面内容丢失
-                for cid in created_ids:
-                    time.sleep(0.35)
-                    try:
-                        _request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{cid}", timeout=30)
-                    except Exception:
-                        pass
-                return False, f"Notion 页面更新追加区块失败 ({page_url}): {app_err}"
-
-        for old_id in old_ids:
-            time.sleep(0.35)
-            d_resp, d_err = _request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{old_id}", timeout=30)
-            if d_resp is None:
-                return False, f"Notion 删除旧区块异常 ({page_url}, block={old_id}): {d_err}"
-            if d_resp.status_code >= 400:
-                err_txt = getattr(d_resp, "text", "") or ""
-                if d_resp.status_code == 404 or "object_not_found" in err_txt or "archived" in err_txt.lower():
-                    continue
-                return False, f"Notion 删除旧区块失败 ({page_url}, block={old_id}) HTTP {d_resp.status_code}: {err_txt}"
-
-        for dup in matches[1:]:
-            dup_id = dup.get("id")
-            if not dup_id:
-                continue
-            time.sleep(0.35)
-            arch_resp, arch_err = _request_with_retry(
-                "PATCH",
-                f"https://api.notion.com/v1/pages/{dup_id}",
-                json_body={"archived": True},
-                timeout=30,
-            )
-            if arch_resp is None or arch_resp.status_code >= 400:
-                print(
-                    f"  [WARN] 归档重复页 {dup_id} 失败: {arch_err or getattr(arch_resp, 'text', '')}",
-                    file=sys.stderr,
-                )
-
-        _apply_table_fit_width(page_id)
-        return True, page_url
+        finally:
+            with session_lock:
+                remaining_sessions = list(tracked_sessions.values())
+            for sess_obj in remaining_sessions:
+                _close_session(sess_obj)
     except Exception as e:
         return False, f"Notion 同步异常: {str(e)}"
 

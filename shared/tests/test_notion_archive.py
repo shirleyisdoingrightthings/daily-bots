@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -882,6 +883,91 @@ class TestArchiveToNotionHttp(unittest.TestCase):
         self.assertIn(("GET", "https://api.notion.com/v1/blocks/p-curl/children?page_size=100", False), curl_steps)
         self.assertIn(("DELETE", "https://api.notion.com/v1/blocks/old-c1", False), curl_steps)
         mock_sleep.assert_any_call(1.0)
+
+    def test_overwrite_deletes_old_blocks_concurrently_and_closes_session(self):
+        old_blocks = [{"id": f"old-blk-{i}"} for i in range(1, 9)]
+        delete_lock = threading.Lock()
+        deleted_ids = []
+
+        def fake_req(method, url, **kwargs):
+            r = MagicMock(status_code=200)
+            if url.endswith("/query"):
+                r.json.return_value = {
+                    "results": [{"id": "page-conc", "url": "https://notion.so/pageconc", "archived": False}]
+                }
+            elif method == "GET" and "/blocks/page-conc/children" in url:
+                r.json.return_value = {"results": old_blocks, "has_more": False}
+            elif method == "PATCH" and url.endswith("/v1/pages/page-conc"):
+                r.json.return_value = {"id": "page-conc"}
+            elif method == "PATCH" and url.endswith("/v1/blocks/page-conc/children"):
+                r.json.return_value = {"results": [{"id": "new-blk-1"}]}
+            elif method == "DELETE":
+                blk_id = url.rsplit("/", 1)[-1]
+                with delete_lock:
+                    deleted_ids.append(blk_id)
+                if blk_id == "old-blk-3":
+                    return MagicMock(status_code=404, text='{"code": "object_not_found"}')
+                r.json.return_value = {"id": blk_id}
+            else:
+                r.json.return_value = {}
+            return r
+
+        with patch.object(na, "get_notion_api_key", return_value="secret_test"), patch.object(
+            na, "get_notion_database_id", return_value="test-db-id"
+        ), patch("bot_utils.resolve_proxy", return_value=(None, "")), patch(
+            "requests.Session.request", side_effect=fake_req
+        ), patch.object(na.requests.Session, "close", autospec=True) as mock_close, patch("time.sleep"):
+            ok, url = na.archive_to_notion("更新后正文", "🤖 AI 产业日报", date_str="2026-11-14")
+
+        self.assertTrue(ok)
+        self.assertEqual(url, "https://notion.so/pageconc")
+        self.assertEqual(sorted(deleted_ids), sorted(b["id"] for b in old_blocks))
+        self.assertGreaterEqual(mock_close.call_count, 1)
+
+    def test_post_page_read_timeout_requeries_before_recreating(self):
+        calls = []
+
+        def fake_req(method, url, **kwargs):
+            calls.append((method, url))
+            if url.endswith("/query"):
+                q_count = sum(1 for m, u in calls if u.endswith("/query"))
+                r = MagicMock(status_code=200)
+                if q_count == 1:
+                    r.json.return_value = {"results": []}
+                else:
+                    r.json.return_value = {
+                        "results": [{"id": "page-created-on-timeout", "url": "https://notion.so/pagecreated"}]
+                    }
+                return r
+            if method == "POST" and url.endswith("/v1/pages"):
+                raise na.requests.exceptions.ReadTimeout("timed out after server accepted POST")
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        with patch.object(na, "get_notion_api_key", return_value="secret_test"), patch.object(
+            na, "get_notion_database_id", return_value="test-db-id"
+        ), patch("bot_utils.resolve_proxy", return_value=(None, "")), patch(
+            "requests.Session.request", side_effect=fake_req
+        ), patch("subprocess.run", side_effect=AssertionError("curl must not run on ReadTimeout")), patch("time.sleep"):
+            ok, url = na.archive_to_notion("新页面正文", "🤖 AI 产业日报", date_str="2026-11-14")
+
+        self.assertTrue(ok)
+        self.assertEqual(url, "https://notion.so/pagecreated")
+        self.assertEqual(sum(1 for m, u in calls if m == "POST" and u.endswith("/v1/pages")), 1)
+        self.assertEqual(sum(1 for m, u in calls if m == "POST" and u.endswith("/query")), 2)
+
+    def test_malformed_json_response_returns_clean_false_tuple(self):
+        bad_json_resp = MagicMock(status_code=200, text="{truncated-json")
+        bad_json_resp.json.side_effect = json.JSONDecodeError("Expecting property name", "{truncated-json", 1)
+
+        with patch.object(na, "get_notion_api_key", return_value="secret_test"), patch.object(
+            na, "get_notion_database_id", return_value="test-db-id"
+        ), patch("bot_utils.resolve_proxy", return_value=(None, "")), patch(
+            "requests.Session.request", return_value=bad_json_resp
+        ):
+            ok, msg = na.archive_to_notion("正文", "🤖 AI 产业日报", date_str="2026-11-14")
+
+        self.assertFalse(ok)
+        self.assertIn("JSON", msg)
 
 
 class TestTableFitWidth(unittest.TestCase):

@@ -633,6 +633,7 @@ def run_send(draft_path: Path) -> int:
         or meta.get("fetch_date")
         or datetime.now().strftime("%Y-%m-%d")
     )
+    record_daily_ledger("🤖 AI 产业日报", report, hrefs, date_str=report_date)
     notion_meta = archive_and_sync_notion(
         report,
         "🤖 AI 产业日报",
@@ -640,7 +641,6 @@ def run_send(draft_path: Path) -> int:
         archive_dir=draft_path.parent / "archive",
         archive_filename=f"{report_date}.txt",
     )
-    record_daily_ledger("🤖 AI 产业日报", report, hrefs, date_str=report_date)
     notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
 
     duration = round(time.time() - t0, 1)

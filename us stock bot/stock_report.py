@@ -2387,17 +2387,6 @@ def run_send() -> int:
     CACHE_FILE.unlink(missing_ok=True)
     print("  ✓ 推送成功", file=sys.stderr)
 
-    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并留存已清洗合并文稿
-    combined_report = f"{clean_market}\n\n---\n\n{clean_news}"
-    notion_meta = archive_and_sync_notion(
-        combined_report,
-        "🗽 美股与加密",
-        date_str=sess_date,
-        archive_dir=DRAFT_MARKET.parent / "archive",
-        archive_filename=f"{sess_date}.txt",
-    )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
-
     hrefs = extract_hrefs(market) + extract_hrefs(news)
     if hrefs:
         total = record_sent_urls(SENT_URLS, hrefs)
@@ -2427,6 +2416,17 @@ def run_send() -> int:
                   file=sys.stderr)
     except Exception as e:
         print(f"[WARN] market_memory.json 写入失败: {e}", file=sys.stderr)
+
+    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并留存已清洗合并文稿
+    combined_report = f"{clean_market}\n\n---\n\n{clean_news}"
+    notion_meta = archive_and_sync_notion(
+        combined_report,
+        "🗽 美股与加密",
+        date_str=sess_date,
+        archive_dir=DRAFT_MARKET.parent / "archive",
+        archive_filename=f"{sess_date}.txt",
+    )
+    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
 
     duration = round(time.time() - t0, 1)
     write_log(

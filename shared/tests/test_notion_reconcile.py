@@ -60,6 +60,50 @@ class TestArchiveAndSyncNotion(unittest.TestCase):
             self.assertEqual(res_exc["notion_url"], "")
             self.assertIn("boom", res_exc["notion_err"])
 
+    def test_archive_and_sync_notion_async_mode_writes_local_file_and_spawns_background_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adir = Path(tmp) / "archive"
+            with patch.dict(
+                "os.environ",
+                {
+                    "BOT_ASYNC_NOTION": "1",
+                    "NOTION_ARCHIVE_API_KEY": "secret_dummy",
+                    "NOTION_ARCHIVE_DATABASE_ID": "db_dummy",
+                },
+            ), patch("subprocess.Popen") as mock_popen, patch.object(
+                notion_archive,
+                "archive_to_notion",
+                side_effect=AssertionError("sync archive_to_notion must not run in async mode"),
+            ):
+                res = bot_utils.archive_and_sync_notion(
+                    "异步归档正文",
+                    "🤖 AI 产业日报",
+                    date_str="2026-12-02",
+                    archive_dir=adir,
+                    archive_filename="2026-12-02.txt",
+                    report_type="日报",
+                )
+
+            expected_path = adir / "2026-12-02.txt"
+            self.assertTrue(expected_path.exists())
+            self.assertEqual(expected_path.read_text(encoding="utf-8"), "异步归档正文")
+            mock_popen.assert_called_once()
+            cmd = mock_popen.call_args.args[0]
+            kwargs = mock_popen.call_args.kwargs
+            self.assertEqual(Path(cmd[1]).name, "notion_archive.py")
+            self.assertEqual(cmd[cmd.index("--draft") + 1], str(expected_path))
+            self.assertEqual(cmd[cmd.index("--source") + 1], "🤖 AI 产业日报")
+            self.assertEqual(cmd[cmd.index("--date") + 1], "2026-12-02")
+            self.assertEqual(cmd[cmd.index("--type") + 1], "日报")
+            self.assertTrue(kwargs.get("start_new_session"))
+            self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
+            self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
+            self.assertTrue(res.get("notion_async"))
+            self.assertTrue(res.get("notion_ok"))
+            self.assertEqual(res.get("archive_path"), str(expected_path))
+            self.assertEqual(res.get("notion_url"), "")
+            self.assertEqual(res.get("notion_err"), "")
+
 
 class TestNotionReconcile(unittest.TestCase):
     def _seed_bot(self, root: Path, bot_name: str, archives: dict[str, str], jsonl_rows: list[dict]):
