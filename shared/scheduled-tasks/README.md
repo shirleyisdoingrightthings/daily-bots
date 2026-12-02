@@ -10,7 +10,7 @@
 | [`morning-catchup-daily-bots/SKILL.md`](./morning-catchup-daily-bots/SKILL.md) | `morning-catchup-daily-bots` | 周一至周六 `09:05`（`5 9 * * 1-6`，09:30 前完成） | **早间行情串行流水线**：`1. 美股收盘 & 加密行情日报（周二至周六）→ 2. 🇨🇳 A 股开盘前瞻（周一至周五）` |
 | [`a-share-close/SKILL.md`](./a-share-close/SKILL.md) | `a-share-close` | 周一至周五 `16:15`（`15 16 * * 1-5`） | **🇨🇳 A 股收盘复盘**：输出量化盘面与主线轮动，沉淀 `market_memory.json` 与收盘归档供次日盘前联动 |
 
-> 所有 Bot 均通过根目录统一跨平台 CLI [`run.py`](../../run.py) 执行（Windows / macOS / Linux 通用）。手动强制补发当天已有草稿示例：`FORCE_RUN=1 python3 run.py ai-news send`。
+> 所有 Bot 均通过根目录统一跨平台 CLI [`run.py`](../../run.py) 执行（支持 `prefetch <chain>` 并发预抓取、`render <bot>` `<50ms` 本地组装及 `send --async-notion` 后台异步归档，且兼容传统单步 `fetch` / `send`）。手动强制补发当天已有草稿示例：`FORCE_RUN=1 python3 run.py ai-news send`。
 
 ## 本机非仓库依赖（换机部署清单）
 
@@ -20,4 +20,4 @@
    - 每日 `10:00`：`python3 run.py chain-health`（按序巡检 `ai-news` → `ai-builder` → `github-hn`）
    - 周二至周六 `11:00`：`python3 run.py health us-stock`
    - 工作日 `17:15`：`python3 run.py health a-share --session close`
-4. **运行时状态文件（已 `.gitignore`）**：各 bot `logs/` 下的 `sent_urls.json` / `seen_history.json`（跨天去重）、`market_memory.json`（5 日盘面记忆）与 `.zero_streak.json`（源连续零产监控）。
+4. **运行时状态文件（已 `.gitignore`）**：各 bot `logs/` 下的 `raw_cache*.json`（预抓取缓存）、`sent_urls.json` / `seen_history.json`（跨天去重）、`market_memory.json`（5 日盘面记忆）与 `.zero_streak.json`（源连续零产监控）。

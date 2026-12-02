@@ -22,7 +22,7 @@ flowchart TB
 
     subgraph Specs["shared/scheduled-tasks/ &amp; tests/"]
         SK["3 SKILL.md Agent Orchestration Specs"]
-        TS["Offline Unit Test Suite (143 tests)"]
+        TS["Offline Unit Test Suite (151 tests)"]
     end
 
     CLI --> REG
@@ -41,7 +41,7 @@ flowchart TB
 
 | File / Directory | Purpose |
 | :--- | :--- |
-| **[`../run.py`](../run.py)** | Single cross-platform entrypoint (`fetch`, `send`, `health`, `chain-health`, `reconcile`, `list`). Delegates bot lookup to `bot_registry.py` and secret loading to `env_loader.py`. Replaces 22 legacy `.sh` wrappers. |
+| **[`../run.py`](../run.py)** | Single cross-platform entrypoint (`fetch`, `raw-fetch`, `render`, `prefetch`, `send [--async-notion]`, `health`, `chain-health`, `reconcile`, `list`). Delegates bot lookup to `bot_registry.py` and secret loading to `env_loader.py`. Replaces 22 legacy `.sh` wrappers. |
 | **`bot_registry.py`** | Single source of truth for the 5 active bots' metadata, CLI aliases, schedule windows, Notion source mapping (`BOTS`, `BOT_SPECS`, `BOT_ALIASES`, `AI_CHAIN_ORDER`), and `run.jsonl` parsing (`load_jsonl_rows`). Shared by `run.py` and `notion_reconcile.py`. |
 | **`env_loader.py`** | Unified `.env` and macOS LaunchAgent plist (`plistlib`) environment loader (`parse_dotenv`, `load_plist_env`, `build_bot_env`, `read_env_value`) enforcing precedence: shell env → bot-local `.env` → optional macOS plist → `shared/.env` → repo-root `.env`. |
 | **`bot_utils.py` + `_bot_core/`** | Backward-compatible facade (`bot_utils.py`) delegating to focused modules under `_bot_core/`: `network.py` (proxy auto-healing, RSS & full-text extraction), `runtime.py` (atomic JSON writes via `fcntl`/`msvcrt`, retries, logging, secret redaction), `ledger.py` (7-day `sent_urls.json` & multi-day `daily_topic_ledger.json`), `feishu.py` (HTML sanitization, Card 2.0 ~20KB pagination, HMAC-SHA256 signing), `delivery.py` (freshness gate, Feishu + Notion orchestration), `exa.py` & `exa_agent.py` (paywall enrichment & 3-state catalyst verification). |
@@ -49,7 +49,7 @@ flowchart TB
 | **`quant_utils.py`** | Shared quantitative finance helpers used by `us stock bot` and `a-share-bot`: Wilder `RSI(14)`, 20-day Bollinger `%B(20,2)`, annualized `HV20`, Tencent daily K-line fetcher (`fetch_gtimg_kline_bars`), and 5-day `market_memory.json` load/save helpers. |
 | **`notion_reconcile.py`** | Scans local `*/logs/archive/` drafts against `run.jsonl` to find and backfill any reports whose Notion sync previously failed (`--dry-run` and `--force` supported). |
 | **[`scheduled-tasks/`](./scheduled-tasks/README.md)** | Version-controlled `SKILL.md` agent scheduling specs for all 3 chronological pipelines covering all 5 active bots. |
-| **`tests/`** | Fully offline `unittest` suite (**143 tests** across 10 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_stock_report_early_skip.py`). |
+| **`tests/`** | Fully offline `unittest` suite (**151 tests** across 11 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_stock_report_early_skip.py`). |
 
 ---
 

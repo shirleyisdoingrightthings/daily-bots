@@ -43,11 +43,13 @@ flowchart LR
     S3 --> OUT
 ```
 
-### 每个 Bot 怎么工作？（极简三步）
+### 每个 Bot 怎么工作？（单模块三步 & 多模块高速流水线）
 
-1. **`fetch`（Python 抓取）**：按固定规则抓取当日一手素材、跑完跨天/跨 Bot 去重，写入本地 `logs/last_context.txt`。
-2. **`draft`（AI Agent 写稿）**：AI 读取 `logs/last_context.txt` 和该模块的 `prompt.md`，按大白话规范写出初稿到 `logs/report_draft.txt`。
-3. **`send`（Python 投递与归档）**：自动校验草稿新鲜度与格式、清洗 HTML、推送到飞书卡片 2.0、原位同步到 Notion 数据库，并把今天聊过的话题写入共享去重账本。
+- **单模块模式（`fetch → draft → send`）**：
+  1. **`fetch`（Python 抓取）**：并发拉取当日一手素材、跑完跨天/跨 Bot 去重，按 `<42 KB` 精简结构写入本地 `logs/last_context.txt`。
+  2. **`draft`（AI Agent 写稿）**：AI 读取 `logs/last_context.txt` 和该模块的 `prompt*.md`，按大白话规范写出初稿到 `logs/report_draft.txt`。
+  3. **`send`（Python 投递与归档）**：自动校验草稿新鲜度与格式、清洗 HTML、推送到飞书卡片 2.0、原位同步到 Notion（支持 `--async-notion` 后台异步归档），更新共享账本并自动打印 `run.log` 末行状态。
+- **多模块链路加速（`prefetch → render`）**：运行 `python3 run.py prefetch <ai-daily|morning-catchup>` 即可一次并发拉齐第 1 棒完整上下文与第 2/3 棒的原始网络缓存（`logs/raw_cache*.json`）；前序 `send` 加 `--async-notion` 后，后续仅需用 `python3 run.py render <bot>`（`<50ms` 本地组装最新账本或美股正稿）即可无缝接力写稿。
 
 ---
 
@@ -59,9 +61,9 @@ flowchart LR
 
 | 顺序 | 栏目名称 | 每天帮你看什么？ | 核心亮点 | 模块文档 |
 | :---: | :--- | :--- | :--- | :--- |
-| **第 1 棒** | 🤖 **AI 产业日报** | 全球大模型发布、芯片算力、投融资、政策监管与机器人大事件 | 抓取 TLDR AI + 6 家垂直 AI 媒体并提取原文；全部改为 `≤26 字` 中文主标题 + 首句不加粗，带 3 天防复读闸门 | [目录](./AI%20Daily%20News%20Bot/) · [说明](./AI%20Daily%20News%20Bot/README.md) |
-| **第 2 棒** | 🔥 **X 热点 & AI Builder** | X（Twitter）全网 AI 焦点争论 + 一线开发者实操工作流 + 深度长文 | **只抓你自己在 X 维护的精选 List**（通过 `twitterapi.io` 免登读取，零封号风险）；按类 HN 热度分（`赞 + 评×12 + 转×3 + 引×8`）挑出最值得看的高赞高评讨论帖，并发抓取**去广告高赞评论区交锋**与 X Article / 外链博客正文 | [目录](./ai-builder-bot/) · [说明](./ai-builder-bot/README.md) |
-| **第 3 棒** | 🐙 **GitHub & HN 早报** | GitHub 今日新上榜开源工具 + Hacker News 极客热榜 Top 8 | **新星优先、熟面孔折叠**：只对真正新上榜的项目用“痛点 + 机制 + 个人 Build 怎么用”大白话展开，连霸老项目自动折叠进 Notion Toggle；HN 热榜附高赞工程师反驳与避坑，撞车前两棒的话题自动顺延递补 | [目录](./github-hn-bot/) · [说明](./github-hn-bot/README.md) |
+| **第 1 棒** | 🤖 **AI 产业日报** | 全球大模型发布、芯片算力、投融资、政策监管与机器人大事件 | 并发抓取 TLDR AI + 6 家垂直 AI 媒体并提取原文；全部改为 `≤28 字` 自洽中文主标题（禁用模糊「后续：」前缀）+ 首句不加粗，带 3 天防复读闸门 | [目录](./AI%20Daily%20News%20Bot/) · [说明](./AI%20Daily%20News%20Bot/README.md) |
+| **第 2 棒** | 🔥 **X 热点 & AI Builder** | X（Twitter）全网 AI 焦点争论 + 一线开发者实操工作流 + 深度长文 | **只抓你自己在 X 维护的精选 List**（通过 `twitterapi.io` 免登读取，零封号风险）；按类 HN 热度分（`赞 + 评×12 + 转×3 + 引×8`）挑出高赞讨论帖，并发抓取**去广告高赞评论区交锋**与 X Article / 外链正文，以无废话 `30秒速览` 与自然整段交锋呈现 | [目录](./ai-builder-bot/) · [说明](./ai-builder-bot/README.md) |
+| **第 3 棒** | 🐙 **GitHub & HN 早报** | GitHub 今日新上榜开源工具 + Hacker News 极客热榜 Top 8 | **新星优先、熟面孔折叠**：对新上榜项目用“痛点 + 机制 + 个人 Build 怎么用”展开，连霸老项目折入 Notion 三级折叠标题（`heading_3`）；HN 合并为 1–2 段整段正文加行内评论区直链，撞车前两棒自动从 `#9–#12` 递补 | [目录](./github-hn-bot/) · [说明](./github-hn-bot/README.md) |
 
 ---
 
@@ -79,11 +81,12 @@ flowchart LR
 
 ## 核心工程保障（为什么它能长期稳定跑？）
 
+- **并发预取与有界并行超时**：`run.py prefetch <链路>` 将下游网络抓取提前并发，所有 Bot 内部抓取均采用带硬超时保护的 `parallel_map()`、代理探活缓存与线程局部连接池复用；状态与缓存均通过同目录临时文件 + `os.replace` 原子落盘，美股休市日在行情查询后立即短路跳过。
 - **跨 Bot 原子加锁去重**：共享账本 `daily_topic_ledger.json` 采用跨平台文件锁（POSIX `fcntl.flock` / Windows `msvcrt.locking`）+ `os.replace` 原子写入，统一归一化 `x.com`/`twitter.com`、HN `?id=` 等链接，彻底消除并发写坏或重复播报。
-- **发稿前硬闸门与脱敏**：发送前自动校验草稿修改时间、日期与栏目身份，防止误发昨天的旧草稿；日志和报错输出自动脱敏飞书 Webhook Token。
-- **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，支持 `FEISHU_SECRET` / `FEISHU_SECRET_CN` 按群独立 HMAC-SHA256 签名校验，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，支持飞书限流码（`11232`/`9499`）自动退避重试，并在推送失败时留存 `pending_messages.json` 载荷快照便于人工核查与补发。
-- **Notion 知识库幂等归档**：按「日期 + 信源 + 类型」原位更新（保留页面链接与历史评论），美股与 A 股顶部均支持嵌入折叠式实时交互行情看板与 2 列自适应宽度指标表，支持 `shared/notion_reconcile.py` 一键补录漏归档。
-- **股票异动防幻觉核查（可选）**：仅针对股票 Bot 里免费快讯未覆盖的领涨/领跌异动股，可按需开启 Exa 核查，严格区分 `confirmed` / `absent` / `cannot_verify`，绝不编造涨跌理由。
+- **发稿前硬闸门与全面脱敏**：发送前自动校验草稿修改时间、日期与栏目身份，防止误发旧草稿；日志、报错与 `curl -K -` 凭据配置全面脱敏 Webhook Token、代理密码与 API Key。
+- **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，支持 `FEISHU_SECRET` / `FEISHU_SECRET_CN` 按群独立 HMAC-SHA256 签名校验，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，支持飞书限流码（`11232`/`9499`）自动退避重试，并在推送失败时留存 `pending_messages.json` 载荷快照。
+- **Notion 知识库幂等归档与异步解耦**：按「日期 + 信源 + 类型」原位更新并保护 `POST` 超时重入不建重复页，采用 `_TokenBucket` 并发删旧块，支持美股/A 股折叠实时行情看板、GitHub 熟面孔三级折叠标题、`--async-notion` 后台异步归档以及 `shared/notion_reconcile.py` 离线补录。
+- **模块化共享层与防幻觉核查**：共享基础设施拆为清晰门面（`shared/_bot_core/`、`shared/_notion/`、`quant_utils.py`、`env_loader.py`、`bot_registry.py`），配套 **151 项离线单元测试**与 Python `3.9 / 3.11 / 3.12` + Ruff CI 检查；股票 Bot 可按需开启 Exa 三态核查（`confirmed` / `absent` / `cannot_verify`），绝不编造涨跌理由。
 
 ---
 
@@ -93,12 +96,13 @@ flowchart LR
 daily-bots/
 ├── README.md                      # English Homepage
 ├── README.zh-CN.md                # 当前页面（简体中文主页）
-├── run.py                         # 统一跨平台 CLI 入口（Windows / macOS / Linux 通用，零 Shell 脚本）
+├── run.py                         # 统一跨平台 CLI 入口（fetch/prefetch/render/send/health/reconcile）
+├── pyproject.toml                 # Python 3.9+ 项目与 Ruff 静态检查配置
 ├── LICENSE                        # MIT 开源协议
 ├── CONTRIBUTING.md                # 架构规范与 PR 自检清单
 ├── requirements.txt               # 统一 Python 依赖
 ├── .env.example                   # 环境变量配置模板
-├── .github/workflows/ci.yml       # Ubuntu + Windows × Python 3.11 / 3.12 自动语法检查与离线单测 CI
+├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 151 项离线测试 CI
 ├── docs/
 │   ├── dashboard.css              # 共享交互看板样式与紧凑 iframe 布局
 │   ├── dashboard-core.js          # 共享行情图核心引擎（Lightweight Charts、安全 DOM 与源站兜底）
@@ -110,7 +114,7 @@ daily-bots/
 ├── github-hn-bot/                 # 09:00 第 3 棒：GitHub Trending + HN Top 8
 ├── us stock bot/                  # 09:05 第 1 棒：美股收盘 + 24h 加密 + 自选股
 ├── a-share-bot/                   # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-└── shared/                        # 共享工具库、Notion 归档引擎、SKILL.md 规范与单测
+└── shared/                        # 模块化运行时（_bot_core/、_notion/、quant_utils 等）、SKILL.md 规范与 151 项单测
 ```
 
 ---
@@ -197,6 +201,7 @@ resp = OpenAI().chat.completions.create(
 | `X_LIST_ID` | X 热点 & AI Builder | 你在 X 创建的公开 List ID 或完整链接 |
 | `NOTION_ARCHIVE_API_KEY` | 可选（全部） | Notion 内部集成 Token（开启每日自动归档） |
 | `NOTION_ARCHIVE_DATABASE_ID` | 可选（全部） | 目标 Notion 数据库 ID（按上方 6 字段建表） |
+| `BOT_ASYNC_NOTION` | 可选（全部） | 设为 `1`（或在 `run.py <bot> send` 时附加 `--async-notion`）使飞书发送后在后台异步归档 Notion |
 | `US_STOCK_NOTION_EMBED_URL` | 可选（美股） | 托管的 `docs/tv-dashboard.html` 链接，自动嵌入美股 Notion 顶部折叠看板 |
 | `A_SHARE_NOTION_EMBED_URL` | 可选（A 股） | 托管的 `docs/cn-dashboard.html` 链接，自动嵌入 A 股 Notion 顶部折叠看板 |
 | `WATCHLIST_FILE` | 可选（美股） | 私有分层自选股 `watchlist.json` 路径 |
@@ -213,8 +218,17 @@ resp = OpenAI().chat.completions.create(
 所有单元测试 100% 离线运行，不消耗任何 API 额度：
 
 ```bash
-# 运行全部离线单元测试
+# 运行全部离线单元测试（共 151 项）
 python3 -m unittest discover -s shared/tests -v
+
+# 全仓 Python 3.9+ 语法检查
+python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .
+
+# 一键并发预抓取 09:00 AI 流水线全网素材
+python3 run.py prefetch ai-daily
+
+# 第 1 棒更新账本后，<50ms 本地渲染第 2 棒过滤后上下文
+python3 run.py render ai-builder
 
 # 检查本地有哪些历史归档漏同步到了 Notion（仅预览，不写入）
 python3 run.py reconcile --dry-run

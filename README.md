@@ -40,11 +40,13 @@ flowchart LR
     S3 --> OUT
 ```
 
-### How Each Bot Uses the `fetch → draft → send` Pattern
+### How Each Bot Works (`fetch → draft → send` & Fast `prefetch → render` Pipeline)
 
-1. **`fetch` (Python)**: Deterministically pulls raw data, runs cross-bot & multi-day deduplication, and writes a clean snapshot to `logs/last_context.txt`.
-2. **`draft` (Your AI Agent)**: Reads `logs/last_context.txt` + `prompt*.md` and writes a clean briefing to `logs/report_draft.txt`.
-3. **`send` (Python)**: Verifies draft freshness/identity, sanitizes HTML, delivers paginated **Feishu Card 2.0** messages, upserts to **Notion**, and updates the locked daily dedup ledger (`shared/logs/daily_topic_ledger.json`).
+- **Single-bot mode**:
+  1. **`fetch` (Python)**: Deterministically pulls raw data in parallel, runs cross-bot & multi-day deduplication, and writes a compact snapshot (`<42 KB`) to `logs/last_context.txt`.
+  2. **`draft` (Your AI Agent)**: Reads `logs/last_context.txt` + `prompt*.md` and writes a clean briefing to `logs/report_draft.txt`.
+  3. **`send` (Python)**: Verifies draft freshness/identity, sanitizes HTML, delivers paginated **Feishu Card 2.0** messages, upserts to **Notion** (or spawns background sync with `--async-notion`), updates `daily_topic_ledger.json`, and prints the final `run.log` status line automatically.
+- **Multi-bot chained mode (`prefetch` / `render`)**: Run `python3 run.py prefetch <ai-daily|morning-catchup>` once upfront to execute Stage 1 `fetch` and Stages 2–3 network `raw-fetch` (`logs/raw_cache*.json`) concurrently, use `--async-notion` on earlier `send` calls so Notion block upserts never stall downstream drafting, then call `python3 run.py render <bot>` (<50ms local assembly against the freshly updated ledger or US close draft) before each downstream stage.
 
 ---
 
@@ -55,14 +57,14 @@ flowchart LR
 Runs strictly in sequence inside a single session so later stages read the shared daily topic ledger and never repeat earlier stories:
 
 1. **🤖 AI Industry News** ([`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) · [Docs](./AI%20Daily%20News%20Bot/README.md))
-   - Pulls TLDR AI + 6 vertical AI media RSS feeds with full-text extraction and 3-day self-deduplication.
-   - Outputs up to 12 concise Chinese-headlined briefs with plain-weight lead facts (no bold first sentence), seeding the daily cross-bot ledger.
+   - Concurrently pulls TLDR AI + 6 vertical AI media RSS feeds with full-text extraction and 3-day self-deduplication.
+   - Outputs up to 12 concise `≤28`-char self-contained Chinese-headlined briefs (never relying on vague `"后续："` prefixes; plain-weight lead facts), seeding the daily cross-bot ledger.
 2. **🔥 X Hotspots & AI Builder** ([`ai-builder-bot/`](./ai-builder-bot/) · [Docs](./ai-builder-bot/README.md))
    - Powered exclusively by your curated **X List** via `twitterapi.io` (zero browser login or account-ban risk).
-   - Ranks posts using a Hacker News–style discussion score (`likes + replies×12 + retweets×3 + quotes×8`), concurrently fetches ad-filtered high-signal replies (author self-replies capped at 1) plus X Article / external blog full text, and filters out `ICYMI` repeats—covering X debates, builder workflows, and long-form posts in one digest.
+   - Ranks posts using a Hacker News–style discussion score (`likes + replies×12 + retweets×3 + quotes×8`), concurrently fetches ad-filtered high-signal replies (author self-replies capped at 1) plus X Article / external blog full text, filters out `ICYMI` repeats, and formats takeaways as direct natural prose paragraphs with a fluff-free `30秒速览` summary.
 3. **🐙 GitHub Trending & Hacker News** ([`github-hn-bot/`](./github-hn-bot/) · [Docs](./github-hn-bot/README.md))
-   - **GitHub**: Scans the full Trending page to surface brand-new repos first (with Python/TypeScript fallback) explained in plain builder language, while folding repeat winners into a compact Notion Toggle.
-   - **Hacker News**: Merges Best & Top stories with top engineer comments, automatically backfilling from candidates `#9–#12` whenever a story was already covered by Stages 1–2.
+   - **GitHub**: Scans the full Trending page to surface brand-new repos first (with Python/TypeScript fallback) explained in plain builder language, while folding repeat winners into a compact Notion `heading_3` toggle (`is_toggleable: true`).
+   - **Hacker News**: Merges Best & Top stories with top engineer comments in 1–2 natural prose paragraphs with inline comment links, automatically backfilling from candidates `#9–#12` whenever a story was already covered by Stages 1–2.
 
 ### 2. Financial Market Pipelines (`09:05` Morning + `16:15` Close)
 
@@ -78,11 +80,12 @@ Two dedicated market bots chained around actual trading hours:
 
 ## Key Engineering Highlights
 
+- **Fast Concurrent Prefetch & Bounded Parallelism**: `run.py prefetch <chain>` overlaps downstream network scraping with Stage 1 drafting, while all 5 bots parallelize RSS/API/article calls with bounded hard timeouts (`parallel_map`), cached proxy probes, and thread-local pooled HTTP sessions—saving contexts cleanly via atomic `os.replace` writes and short-circuiting holidays right after quote checks.
 - **Strict Cross-Bot Dedup Without Races**: Atomic file locking (`fcntl.flock` on POSIX / `msvcrt.locking` on Windows) + `os.replace` on `daily_topic_ledger.json` with normalized URL keys (`x.com`/`twitter.com`, HN `?id=`).
-- **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts by mtime/date/bot-identity check and scrubs webhook tokens from error logs before writing.
+- **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts by mtime/date/bot-identity check and scrubs webhook tokens, proxy credentials, and API keys from error logs and curl stdin config before writing.
 - **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional `FEISHU_SECRET` / `FEISHU_SECRET_CN` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, rate-limit (`11232`/`9499`) retry backoff, and `pending_messages.json` failed-payload snapshots for manual inspection/recovery.
-- **Idempotent Notion Knowledge Base**: Upserts in place by `(Date, Source, Type)` (preserving URLs and comments), auto-fits 2-column market tables, embeds collapsible interactive market charts for both US & A-Share pages, folds recurring GitHub repos into Toggles, and includes `shared/notion_reconcile.py` for offline backfill.
-- **Anti-Hallucination Exa Verification (Optional, Stock Bots Only)**: Verifies uncovered stock movers with a strict 3-state schema (`confirmed` / `absent` / `cannot_verify`)—only `confirmed` catalysts enter the draft.
+- **Idempotent Notion Knowledge Base & Non-Blocking Sync**: Upserts in place by `(Date, Source, Type)` with POST retry ambiguity guards, parallelizes rate-limited old-block deletes (`_TokenBucket`), auto-fits 2-column market tables, embeds collapsible interactive market charts for both US & A-Share pages, folds recurring GitHub repos into H3 Toggles, supports background `--async-notion` offloading, and includes `shared/notion_reconcile.py` for offline backfill.
+- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **151 offline unit tests** and Python `3.9 / 3.11 / 3.12` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
 
 ---
 
@@ -92,12 +95,13 @@ Two dedicated market bots chained around actual trading hours:
 daily-bots/
 ├── README.md                      # You are here (English)
 ├── README.zh-CN.md                # 简体中文主页
-├── run.py                         # Unified cross-platform CLI (Windows/macOS/Linux, zero shell scripts)
+├── run.py                         # Unified cross-platform CLI (fetch/prefetch/render/send/health/reconcile)
+├── pyproject.toml                 # Python 3.9+ project & Ruff lint configuration
 ├── LICENSE                        # MIT License
 ├── CONTRIBUTING.md                # Architecture rules & PR checklist
 ├── requirements.txt               # Unified Python dependencies
 ├── .env.example                   # Environment configuration template
-├── .github/workflows/ci.yml       # Ubuntu + Windows × Python 3.11 / 3.12 CI & offline unit tests
+├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 151 offline tests
 ├── docs/
 │   ├── dashboard.css              # Shared interactive dashboard theme & compact iframe layout
 │   ├── dashboard-core.js          # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
@@ -109,7 +113,7 @@ daily-bots/
 ├── github-hn-bot/                 # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/                  # 09:05 Stage 1: US Equities Close + 24h Crypto
 ├── a-share-bot/                   # 09:05 Stage 2 & 16:15: China A-Share Premarket & Close
-└── shared/                        # Core runtime, Notion archive, SKILL.md specs & tests
+└── shared/                        # Modular core (`_bot_core/`, `_notion/`, `quant_utils`, `env_loader`, `bot_registry`), SKILL.md specs & 151 tests
 ```
 
 ---
@@ -198,6 +202,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
 | `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
 | `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
+| `BOT_ASYNC_NOTION` | Optional (all bots) | Set `1` (or pass `--async-notion` to `run.py <bot> send`) to run Notion sync in background after Feishu delivery |
 | `US_STOCK_NOTION_EMBED_URL` | Optional (US Stock) | Hosted `docs/tv-dashboard.html` URL auto-embedded in a collapsed Toggle under US H1 |
 | `A_SHARE_NOTION_EMBED_URL` | Optional (A-Share) | Hosted `docs/cn-dashboard.html` URL auto-embedded in a collapsed Toggle under A-Share H1 |
 | `WATCHLIST_FILE` | Optional (US Stock) | Custom path to private stratified `watchlist.json` |
@@ -214,8 +219,17 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 All unit tests run completely offline with zero external network calls:
 
 ```bash
-# Run full offline unit test suite
+# Run full offline unit test suite (151 tests)
 python3 -m unittest discover -s shared/tests -v
+
+# Syntax-check all Python modules cleanly (Python 3.9+)
+python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .
+
+# Concurrently prefetch all network sources for the 09:00 AI pipeline
+python3 run.py prefetch ai-daily
+
+# Re-render downstream context locally (<50ms) after Stage 1 updates the shared ledger
+python3 run.py render ai-builder
 
 # Preview locally archived reports missing from Notion (dry-run)
 python3 run.py reconcile --dry-run

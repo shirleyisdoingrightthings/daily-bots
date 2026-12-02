@@ -585,6 +585,27 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             self.assertIn("=== RAW_FETCH_OK ===", buf_cn.getvalue())
             self.assertTrue((cn_logs / "raw_cache_premarket.json").is_file())
 
+    def test_prepare_bot_invocation_async_notion_flag_sets_env_and_strips_arg(self):
+        import run as runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            news_dir = troot / "AI Daily News Bot"
+            news_dir.mkdir(parents=True)
+            (news_dir / "daily_report.py").write_text("# stub\n", encoding="utf-8")
+
+            with patch.dict(os.environ, {"BOT_ASYNC_NOTION": ""}, clear=False):
+                prepared = runner._prepare_bot_invocation(
+                    "ai-news",
+                    "send",
+                    ["--async-notion"],
+                    repo_root=troot,
+                )
+            self.assertIsNotNone(prepared)
+            _, _, cmd, env = prepared
+            self.assertEqual(env.get("BOT_ASYNC_NOTION"), "1")
+            self.assertNotIn("--async-notion", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

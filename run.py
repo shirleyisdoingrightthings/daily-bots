@@ -16,7 +16,7 @@ run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容�
   python3 run.py render github-hn
   python3 run.py render a-share premarket
   python3 run.py ai-news fetch
-  python3 run.py ai-news send
+  python3 run.py ai-news send [--async-notion]
   python3 run.py ai-builder fetch
   python3 run.py github-hn fetch --since daily
   python3 run.py us-stock fetch
@@ -116,8 +116,18 @@ def _prepare_bot_invocation(
         plist_fallbacks=tuple(spec.get("plist_fallbacks") or ()),
     )
     env.setdefault("PYTHONUTF8", "1")
+    raw_extra = list(extra_args or [])
+    async_notion = False
+    cleaned_extra: list[str] = []
+    for tok in raw_extra:
+        if tok == "--async-notion":
+            async_notion = True
+        else:
+            cleaned_extra.append(tok)
+    if async_notion:
+        env["BOT_ASYNC_NOTION"] = "1"
     py_exe = _resolve_python_exe(env)
-    forwarded = _normalize_bot_extra_args(canon_key, mode, extra_args or [])
+    forwarded = _normalize_bot_extra_args(canon_key, mode, cleaned_extra)
     cmd = [py_exe, str(script_path), "--mode", mode, *forwarded]
     return canon_key, bot_dir, cmd, env
 
@@ -506,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "Usage:\n"
             "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [extra args...]\n"
+            "  python3 run.py <bot> send [--async-notion] [extra args...]\n"
             f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}> [extra args...]\n"
             "  python3 run.py render <bot> [extra args...]\n"
             "  python3 run.py health <bot> [--session premarket|close]\n"

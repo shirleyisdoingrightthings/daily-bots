@@ -48,7 +48,7 @@ python3 run.py prefetch ai-daily
 
 ### 步骤 3 — 发送与核对（即时更新账本 + 后台异步 Notion 归档）
 ```bash
-BOT_ASYNC_NOTION=1 python3 run.py ai-news send
+python3 run.py ai-news send --async-notion
 ```
 命令退出 `0` 时会自动打印 `AI Daily News Bot/logs/run.log` 末行状态（无需额外 `tail`），且当日共享账本 `daily_topic_ledger.json` 已即时更新，立即进入第二部分。
 
@@ -68,7 +68,7 @@ python3 run.py render ai-builder
 
 ### 步骤 3 — 发送与核对
 ```bash
-BOT_ASYNC_NOTION=1 python3 run.py ai-builder send
+python3 run.py ai-builder send --async-notion
 ```
 命令退出 `0` 时会自动打印 `ai-builder-bot/logs/run.log` 末行状态（无需额外 `tail`），随即进入第三部分。
 
@@ -92,7 +92,7 @@ python3 run.py render github-hn
 
 ### 步骤 3 — 发送与核对
 ```bash
-BOT_ASYNC_NOTION=1 python3 run.py github-hn send
+python3 run.py github-hn send --async-notion
 ```
 命令退出 `0` 时会自动打印 `github-hn-bot/logs/run.log` 末行状态（无需额外 `tail`）。
 

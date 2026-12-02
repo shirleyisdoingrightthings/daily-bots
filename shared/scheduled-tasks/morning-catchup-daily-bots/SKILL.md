@@ -36,7 +36,7 @@ python3 run.py prefetch morning-catchup
 
 ### 步骤 3 — 发送与核对（后台异步 Notion 归档，无需 `tail`）
 ```bash
-BOT_ASYNC_NOTION=1 python3 run.py us-stock send
+python3 run.py us-stock send --async-notion
 ```
 命令退出 `0` 时会自动打印 `us stock bot/logs/run.log` 末行 `[OK]` 状态，且 `us stock bot/logs/report_market.txt` 与 `report_news.txt` 已落盘就绪，随即**立即进入第二棒**。
 
