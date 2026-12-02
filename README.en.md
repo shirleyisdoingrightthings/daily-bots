@@ -57,9 +57,11 @@ Market coverage is organized around actual trading hours into a **09:05 sequenti
 | **16:15 Standalone** | 🇨🇳 **China A-Share Close Review** | Mon–Fri | Tracks 10 broad/style indices, exchange-level breadth & limit-up/down counts, RMB turnover delta, 255d technicals (`MA20`/`50`/`200`, `HV20`, `CLV`, `RVOL`, `RSI`, `%B`), ETF premium/discount alerts, and 16 institutional themes; embeds the interactive A-share dashboard in Notion and saves state for the next morning's premarket | [Dir](./a-share-bot/) · [Docs](./a-share-bot/README.md) |
 
 <details>
-<summary><strong>📸 Output Showcase (Click to Expand · AI Daily 3-in-1 Notion & Feishu Card 2.0)</strong></summary>
+<summary><strong>📸 Output Showcase (Click to Expand · All 5 Bots · Notion Archive & Feishu Card 2.0)</strong></summary>
 
-> High-resolution first-screen previews (tap any image on mobile to zoom); each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview (US & A-Share close previews coming next).
+> High-resolution first-screen previews (tap any image on mobile to zoom); each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview.
+
+#### 1. Morning AI Daily 3-in-1 (`09:00`)
 
 | 🤖 AI Industry News · Notion Archive | 🤖 AI Industry News · Feishu Card 2.0 |
 | :---: | :---: |
@@ -75,6 +77,28 @@ Market coverage is organized around actual trading hours into a **09:05 sequenti
 | :---: | :---: |
 | <img src="./docs/assets/screenshots/github-hn-notion-preview.webp" alt="GitHub & HN Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/github-hn-feishu-preview.webp" alt="GitHub & HN Feishu Card Preview" width="100%"> |
 | [View full capture](./docs/assets/screenshots/github-hn-notion-full.webp) | [View full capture](./docs/assets/screenshots/github-hn-feishu-full.webp) |
+
+#### 2. Financial Market Pipelines (`09:05` & `16:15`)
+
+| 🗽 US Stock & Crypto Close (Interactive Chart & 29-Ticker AI Watchlist) · Notion | 🗽 US Stock & Crypto Close (29-Ticker AI Watchlist) · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/us-stock-notion-preview.webp" alt="US Stock & Crypto Close Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/us-stock-feishu-preview.webp" alt="US Stock & Crypto Close Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/us-stock-notion-full.webp) | [View full capture](./docs/assets/screenshots/us-stock-feishu-full.webp) |
+
+| 📋 US Market Headlines (4–5★) · Notion Archive | 📋 US Market Headlines (4–5★) · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/us-news-notion-preview.webp" alt="US Market Headlines Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/us-news-feishu-preview.webp" alt="US Market Headlines Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/us-news-notion-full.webp) | [View full capture](./docs/assets/screenshots/us-news-feishu-full.webp) |
+
+| 🌅 🇨🇳 China A-Share Premarket (`09:05`) · Notion Archive | 🌅 🇨🇳 China A-Share Premarket (`09:05`) · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/a-share-premarket-notion-preview.webp" alt="China A-Share Premarket Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/a-share-premarket-feishu-preview.webp" alt="China A-Share Premarket Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/a-share-premarket-notion-full.webp) | [View full capture](./docs/assets/screenshots/a-share-premarket-feishu-full.webp) |
+
+| 🇨🇳 China A-Share Close Review (`16:15`) · Notion Archive | 🇨🇳 China A-Share Close Review (`16:15`) · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/a-share-close-notion-preview.webp" alt="China A-Share Close Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/a-share-close-feishu-preview.webp" alt="China A-Share Close Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/a-share-close-notion-full.webp) | [View full capture](./docs/assets/screenshots/a-share-close-feishu-full.webp) |
 
 </details>
 
@@ -95,28 +119,54 @@ Market coverage is organized around actual trading hours into a **09:05 sequenti
 
 ```text
 daily-bots/
-├── README.md                      # 简体中文主页（默认）
-├── README.en.md                   # You are here (English)
-├── run.py                         # Unified cross-platform CLI (fetch/prefetch/render/send/health/reconcile)
-├── pyproject.toml                 # Python 3.9+ project & Ruff lint configuration
-├── LICENSE                        # MIT License
-├── CONTRIBUTING.md                # Architecture rules & PR checklist
-├── requirements.txt               # Unified Python dependencies
-├── .env.example                   # Environment configuration template
-├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 offline tests
+├── README.md                              # 简体中文主页（默认）
+├── README.en.md                           # You are here (English)
+├── run.py                                 # Unified cross-platform CLI (fetch/prefetch/render/send/health/reconcile)
+├── pyproject.toml                         # Python 3.9+ project & Ruff lint configuration
+├── LICENSE                                # MIT License
+├── CONTRIBUTING.md                        # Architecture rules & PR checklist
+├── requirements.txt                       # Unified Python dependencies
+├── .env.example                           # Environment configuration template
+├── .github/workflows/ci.yml               # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 offline tests
 ├── docs/
-│   ├── assets/                    # Bilingual horizontal architecture SVGs & screenshots/ showcase captures
-│   ├── dashboard.css              # Shared interactive dashboard theme & compact iframe layout
-│   ├── dashboard-core.js          # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
-│   ├── tv-dashboard.html          # Interactive US & Crypto Notion chart widget
-│   ├── cn-dashboard.html          # Interactive China A-Share Notion chart widget (red-up/green-down)
-│   └── launchd-env.plist.example  # Optional macOS LaunchAgent template
-├── AI Daily News Bot/             # 09:00 Stage 1: Global AI Industry News
-├── ai-builder-bot/                # 09:00 Stage 2: X Hotspots & AI Builder (Pure X List)
-├── github-hn-bot/                 # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
-├── us stock bot/                  # 09:05 Stage 1: US Equities Close + 24h Crypto
-├── a-share-bot/                   # 09:05 Stage 2 & 16:15: China A-Share Premarket & Close
-└── shared/                        # Modular core (`_bot_core/`, `_notion/`, `quant_utils`, `env_loader`, `bot_registry`), SKILL.md specs & 153 tests
+│   ├── assets/                            # Bilingual horizontal architecture SVGs & screenshots/ captures (28 WebPs)
+│   ├── dashboard.css                      # Shared interactive dashboard theme & compact iframe layout
+│   ├── dashboard-core.js                  # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
+│   ├── tv-dashboard.html                  # Interactive US & Crypto Notion chart widget
+│   ├── cn-dashboard.html                  # Interactive China A-Share Notion chart widget (red-up/green-down)
+│   └── launchd-env.plist.example          # Optional macOS LaunchAgent template
+├── AI Daily News Bot/                     # 09:00 Stage 1: Global AI Industry News
+│   ├── daily_report.py                    # TLDR AI + 6-feed RSS fetcher, body extractor, 3d self-dedup & delivery
+│   ├── prompt.md                          # Editorial spec (≤28-char Chinese headlines, non-bold lead sentences)
+│   └── README.md                          # Module guide & output showcase
+├── ai-builder-bot/                        # 09:00 Stage 2: X Hotspots & AI Builder (Pure X List)
+│   ├── builder_report.py                  # twitterapi.io X List fetcher, HN-style ranking, top replies & article extractor
+│   ├── prompt.md                          # X hotspot & builder spec (30s overview + prose synthesis)
+│   └── README.md                          # Module guide & output showcase
+├── github-hn-bot/                         # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
+│   ├── github_hn_report.py                # 30d seen_history, 4d cross-bot ledger backfill & dual delivery
+│   ├── sources.py                         # GitHub Trending scraper + Firebase/Algolia HN comment extractor
+│   ├── prompt.md / prompt_weekly.md       # Mon–Sat daily & Sunday weekly editorial specs
+│   └── README.md                          # Module guide & output showcase
+├── us stock bot/                          # 09:05 Stage 1: US Equities Close + 24h Crypto
+│   ├── stock_report.py                    # Cross-asset quotes, 220d quant, crypto funding/OI, Nasdaq calendar & Exa verify
+│   ├── prompt_market.md / prompt_news.md  # Msg 1 (Quant Dashboard) & Msg 2 (4–5★ Headlines) editorial specs
+│   ├── watchlist.example.json             # Public stratified AI watchlist template (private watchlist.json is git-ignored)
+│   └── README.md                          # Module guide, AI watchlist methodology & output showcase
+├── a-share-bot/                           # 09:05 Stage 2 & 16:15: China A-Share Premarket & Close
+│   ├── a_share_report.py                  # Dual-session collector, 255d quant, 16 themes & 5d market memory writer
+│   ├── prompt_premarket.md / prompt_close.md  # 09:05 premarket & 16:15 close editorial specs
+│   └── README.md                          # Module guide & output showcase
+└── shared/                                # Modular runtime, agent orchestration specs & offline test suite
+    ├── bot_utils.py / _bot_core/          # Core facade & subpackages (network/runtime/ledger/feishu/delivery/exa)
+    ├── notion_archive.py / _notion/       # Idempotent Notion engine (client/blocks/rich_text/tables/summary)
+    ├── quant_utils.py                     # Shared quant helpers (Wilder RSI(14), Bollinger %B, HV20, K-line, memory)
+    ├── bot_registry.py                    # Single source of truth for the 5 bots, aliases, schedules & Notion sources
+    ├── env_loader.py                      # Cross-platform .env & optional macOS LaunchAgent plist loader
+    ├── notion_reconcile.py                # Offline archive scanner & Notion backfill utility
+    ├── scheduled-tasks/                   # 3 pipeline SKILL.md specs (ai-daily / morning-catchup-daily-bots / a-share-close)
+    ├── tests/                             # 11 offline unittest modules (153 tests)
+    └── README.md                          # Shared runtime architecture & component guide
 ```
 
 ---

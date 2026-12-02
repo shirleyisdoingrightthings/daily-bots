@@ -65,6 +65,42 @@ Grouping tickers by value-chain layer lets the daily dashboard surface **cross-l
 
 ---
 
+## Output Showcase
+
+### Message 1: US Stock & Crypto Close Dashboard
+
+Includes the collapsible interactive TradingView widget and the 29-ticker public AI 5-layer watchlist demo.
+
+| Notion Archive (First-Screen Preview) | Feishu Card 2.0 (First-Screen Preview) |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/us-stock-notion-preview.webp" alt="US Stock & Crypto Close Notion Archive Preview" width="100%"> | <img src="../docs/assets/screenshots/us-stock-feishu-preview.webp" alt="US Stock & Crypto Close Feishu Card Preview" width="100%"> |
+
+<details>
+<summary>View full-length captures (Notion &amp; Feishu)</summary>
+
+| Notion Full Capture | Feishu Full Capture |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/us-stock-notion-full.webp" alt="US Stock & Crypto Close Notion Full Capture" width="100%"> | <img src="../docs/assets/screenshots/us-stock-feishu-full.webp" alt="US Stock & Crypto Close Feishu Full Capture" width="100%"> |
+
+</details>
+
+### Message 2: US Market Headlines (`4–5★`)
+
+| Notion Archive (First-Screen Preview) | Feishu Card 2.0 (First-Screen Preview) |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/us-news-notion-preview.webp" alt="US Market Headlines Notion Archive Preview" width="100%"> | <img src="../docs/assets/screenshots/us-news-feishu-preview.webp" alt="US Market Headlines Feishu Card Preview" width="100%"> |
+
+<details>
+<summary>View full-length captures (Notion &amp; Feishu)</summary>
+
+| Notion Full Capture | Feishu Full Capture |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/us-news-notion-full.webp" alt="US Market Headlines Notion Full Capture" width="100%"> | <img src="../docs/assets/screenshots/us-news-feishu-full.webp" alt="US Market Headlines Feishu Full Capture" width="100%"> |
+
+</details>
+
+---
+
 ## Interactive TradingView Widget for Notion
 
 A zero-dependency static dashboard lives at [`docs/tv-dashboard.html`](../docs/tv-dashboard.html) (enable GitHub Pages on `main / docs` to serve it). Embed it at the top of your Notion dashboard via `/embed`, passing your private watchlist dynamically via URL query parameters (e.g., `?theme=light&l1=NASDAQ:CEG,...`) so your personal tickers remain private outside the repository.

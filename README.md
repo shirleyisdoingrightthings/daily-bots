@@ -57,9 +57,11 @@
 | **16:15 独立棒** | 🇨🇳 **A 股收盘复盘** | 周一至周五 | 量化追踪 10 大宽基与风格指数、交易所级市场宽度与涨跌停统计、两市成交额环比、255 日技术指标（`MA20`/`50`/`200`、`HV20`、`CLV`、`RVOL`、`RSI`、`%B`）、宽基 ETF 折溢价告警及 16 大高纯度机构主线；Notion 内置红涨绿跌交互看板并沉淀状态供次日盘前联动 | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
 
 <details>
-<summary><strong>📸 输出效果预览（点击展开 · AI Daily 三合一 Notion 归档 & 飞书卡片 2.0）</strong></summary>
+<summary><strong>📸 输出效果预览（点击展开 · 全部 5 个 Bot · Notion 归档 & 飞书卡片 2.0）</strong></summary>
 
-> 以下为首屏高清预览（手机端可点击图片全屏缩放查看）；每组左侧为 Notion 知识库归档，右侧为飞书卡片 2.0 推送。完整长图可点击下方链接查看（美股与 A 股实盘效果预览待补充）。
+> 以下为首屏高清预览（手机端可点击图片全屏缩放查看）；每组左侧为 Notion 知识库归档，右侧为飞书卡片 2.0 推送。完整长图可点击下方链接查看。
+
+#### 一、早间 AI Daily 三合一（`09:00`）
 
 | 🤖 AI 产业日报 · Notion 归档 | 🤖 AI 产业日报 · 飞书卡片 2.0 |
 | :---: | :---: |
@@ -75,6 +77,28 @@
 | :---: | :---: |
 | <img src="./docs/assets/screenshots/github-hn-notion-preview.webp" alt="GitHub 与 HN Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/github-hn-feishu-preview.webp" alt="GitHub 与 HN 飞书卡片预览" width="100%"> |
 | [查看完整长图](./docs/assets/screenshots/github-hn-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/github-hn-feishu-full.webp) |
+
+#### 二、金融市场流水线（`09:05` & `16:15`）
+
+| 🗽 美股收盘 & 加密行情（含交互看板与 29 只 AI 自选股示例）· Notion | 🗽 美股收盘 & 加密行情（含 29 只 AI 自选股示例）· 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/us-stock-notion-preview.webp" alt="美股收盘与加密行情 Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/us-stock-feishu-preview.webp" alt="美股收盘与加密行情飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/us-stock-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/us-stock-feishu-full.webp) |
+
+| 📋 美股要闻（4–5 星精选）· Notion 归档 | 📋 美股要闻（4–5 星精选）· 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/us-news-notion-preview.webp" alt="美股要闻 Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/us-news-feishu-preview.webp" alt="美股要闻飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/us-news-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/us-news-feishu-full.webp) |
+
+| 🌅 🇨🇳 A 股开盘前瞻（`09:05`）· Notion 归档 | 🌅 🇨🇳 A 股开盘前瞻（`09:05`）· 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/a-share-premarket-notion-preview.webp" alt="A 股开盘前瞻 Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/a-share-premarket-feishu-preview.webp" alt="A 股开盘前瞻飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/a-share-premarket-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/a-share-premarket-feishu-full.webp) |
+
+| 🇨🇳 A 股收盘复盘（`16:15`）· Notion 归档 | 🇨🇳 A 股收盘复盘（`16:15`）· 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/a-share-close-notion-preview.webp" alt="A 股收盘复盘 Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/a-share-close-feishu-preview.webp" alt="A 股收盘复盘飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/a-share-close-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/a-share-close-feishu-full.webp) |
 
 </details>
 
@@ -95,28 +119,54 @@
 
 ```text
 daily-bots/
-├── README.md                      # 当前页面（简体中文默认主页）
-├── README.en.md                   # English Homepage
-├── run.py                         # 统一跨平台 CLI 入口（fetch/prefetch/render/send/health/reconcile）
-├── pyproject.toml                 # Python 3.9+ 项目与 Ruff lint 配置
-├── LICENSE                        # MIT 开源协议
-├── CONTRIBUTING.md                # 架构规范与 PR 自检清单
-├── requirements.txt               # 统一 Python 依赖
-├── .env.example                   # 环境变量配置模板
-├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 项离线单测
+├── README.md                              # 当前页面（简体中文默认主页）
+├── README.en.md                           # English Homepage
+├── run.py                                 # 统一跨平台 CLI 入口（fetch/prefetch/render/send/health/reconcile）
+├── pyproject.toml                         # Python 3.9+ 项目与 Ruff lint 配置
+├── LICENSE                                # MIT 开源协议
+├── CONTRIBUTING.md                        # 架构规范与 PR 自检清单
+├── requirements.txt                       # 统一 Python 依赖
+├── .env.example                           # 环境变量配置模板
+├── .github/workflows/ci.yml               # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 项离线单测
 ├── docs/
-│   ├── assets/                    # 中英双语横向架构 SVG 与 screenshots/ 效果截图
-│   ├── dashboard.css              # 共享交互看板主题与紧凑 iframe 布局样式
-│   ├── dashboard-core.js          # 共享行情图引擎（Lightweight Charts、安全 DOM 与兜底机制）
-│   ├── tv-dashboard.html          # 美股与加密 Notion 交互行情组件
-│   ├── cn-dashboard.html          # 中国 A 股 Notion 交互行情组件（红涨绿跌配色）
-│   └── launchd-env.plist.example  # 可选 macOS LaunchAgent 配置模板
-├── AI Daily News Bot/             # 09:00 第 1 棒：全球 AI 产业日报
-├── ai-builder-bot/                # 09:00 第 2 棒：X 热点 & AI Builder（纯 X List）
-├── github-hn-bot/                 # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
-├── us stock bot/                  # 09:05 第 1 棒：美股收盘 + 24h 加密行情
-├── a-share-bot/                   # 09:05 第 2 棒 & 16:15：中国 A 股开盘前瞻与收盘复盘
-└── shared/                        # 模块化核心层（_bot_core/、_notion/、quant_utils、env_loader、bot_registry）、SKILL.md 规范与 153 项测试
+│   ├── assets/                            # 中英双语横向架构 SVG 与 screenshots/ 效果截图（28 张 WebP）
+│   ├── dashboard.css                      # 共享交互看板主题与紧凑 iframe 布局样式
+│   ├── dashboard-core.js                  # 共享行情图引擎（Lightweight Charts、安全 DOM 与兜底机制）
+│   ├── tv-dashboard.html                  # 美股与加密 Notion 交互行情组件
+│   ├── cn-dashboard.html                  # 中国 A 股 Notion 交互行情组件（红涨绿跌配色）
+│   └── launchd-env.plist.example          # 可选 macOS LaunchAgent 配置模板
+├── AI Daily News Bot/                     # 09:00 第 1 棒：全球 AI 产业日报
+│   ├── daily_report.py                    # TLDR AI + 6 源 RSS 并发抓取与正文提取、3 日防自重复、飞书/Notion 投递
+│   ├── prompt.md                          # AI 产业日报写稿规范（≤28 字主标题、首句不加粗）
+│   └── README.md                          # 模块说明与效果展示
+├── ai-builder-bot/                        # 09:00 第 2 棒：X 热点 & AI Builder（纯 X List）
+│   ├── builder_report.py                  # twitterapi.io X List 抓取、类 HN 热度排序、去广告高赞回复与长文提取
+│   ├── prompt.md                          # X 热点与 Builder 写稿规范（30秒速览 + 自然整段）
+│   └── README.md                          # 模块说明与效果展示
+├── github-hn-bot/                         # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
+│   ├── github_hn_report.py                # 30 日 seen_history、4 日跨 Bot 账本递补与双端发布
+│   ├── sources.py                         # GitHub Trending 全页抓新 + Firebase/Algolia HN 主备评论提取
+│   ├── prompt.md / prompt_weekly.md       # 工作日日榜与周日周榜写稿规范
+│   └── README.md                          # 模块说明与效果展示
+├── us stock bot/                          # 09:05 第 1 棒：美股收盘 + 24h 加密行情
+│   ├── stock_report.py                    # 跨资产行情、220 日量化、加密费率 OI、Nasdaq 日历、6 源 RSS 与 Exa 核查
+│   ├── prompt_market.md / prompt_news.md  # 消息①（量化仪表盘）与消息②（4–5 星要闻）写稿规范
+│   ├── watchlist.example.json             # 公开分层 AI 自选股配置模板（本地 watchlist.json 已 .gitignore）
+│   └── README.md                          # 模块说明、AI 自选股方法论与效果展示
+├── a-share-bot/                           # 09:05 第 2 棒 & 16:15：中国 A 股开盘前瞻与收盘复盘
+│   ├── a_share_report.py                  # 双场次数据采集、255 日量化诊断、16 主线追踪与 5 日收盘记忆沉淀
+│   ├── prompt_premarket.md / prompt_close.md  # 09:05 开盘前瞻与 16:15 收盘复盘写稿规范
+│   └── README.md                          # 模块说明与效果展示
+└── shared/                                # 模块化公共运行层、Agent 编排规范与离线测试
+    ├── bot_utils.py / _bot_core/          # 公共能力门面与核心子包（网络/运行时/账本锁/飞书卡片/投递闸门/Exa 核查）
+    ├── notion_archive.py / _notion/       # 幂等 Notion 同步引擎（client/blocks/rich_text/tables/summary）
+    ├── quant_utils.py                     # 共享量化指标（Wilder RSI(14)、布林 %B、HV20、腾讯 K 线、5 日盘面记忆）
+    ├── bot_registry.py                    # 5 个 Bot 元数据、别名、调度窗口与 Notion 信源单一真相源
+    ├── env_loader.py                      # 跨平台 .env 与可选 macOS LaunchAgent plist 环境变量加载器
+    ├── notion_reconcile.py                # 离线归档扫描与 Notion 补录工具
+    ├── scheduled-tasks/                   # 3 条流水线 SKILL.md（ai-daily / morning-catchup-daily-bots / a-share-close）
+    ├── tests/                             # 11 个全离线单元测试模块（153 项测试）
+    └── README.md                          # 共享层架构与组件说明
 ```
 
 ---
