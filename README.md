@@ -63,8 +63,8 @@ Runs strictly in sequence inside a single session so later stages read the share
    - Powered exclusively by your curated **X List** via `twitterapi.io` (zero browser login or account-ban risk).
    - Ranks posts using a Hacker News–style discussion score (`likes + replies×12 + retweets×3 + quotes×8`), concurrently fetches ad-filtered high-signal replies (author self-replies capped at 1) plus X Article / external blog full text, filters out `ICYMI` repeats, and formats takeaways as direct natural prose paragraphs with a fluff-free `30秒速览` summary.
 3. **🐙 GitHub Trending & Hacker News** ([`github-hn-bot/`](./github-hn-bot/) · [Docs](./github-hn-bot/README.md))
-   - **GitHub**: Scans the full Trending page to surface brand-new repos first (with Python/TypeScript fallback) explained in plain builder language, while folding repeat winners into a compact Notion `heading_3` toggle (`is_toggleable: true`).
-   - **Hacker News**: Merges Best & Top stories with top engineer comments in 1–2 natural prose paragraphs with inline comment links, automatically backfilling from candidates `#9–#12` whenever a story was already covered by Stages 1–2.
+   - **GitHub**: Scans the full Trending page to surface brand-new repos first (with Python/TypeScript fallback), placing concise scene tags directly in repo titles and blending mechanism + indie Build takeaways into clean single paragraphs while folding repeat winners into a compact Notion `heading_3` toggle (`is_toggleable: true`).
+   - **Hacker News**: Merges Best & Top stories with Firebase/Algolia top engineer comments distilled directly into 1–2 prose paragraphs with a count-free `<a href="...">HN 讨论</a>` link (zero `"see comments"` filler), automatically backfilling from candidates `#9–#12` whenever a story was already covered by Stages 1–2.
 
 ### 2. Financial Market Pipelines (`09:05` Morning + `16:15` Close)
 
@@ -85,7 +85,7 @@ Two dedicated market bots chained around actual trading hours:
 - **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts by mtime/date/bot-identity check and scrubs webhook tokens, proxy credentials, and API keys from error logs and curl stdin config before writing.
 - **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional `FEISHU_SECRET` / `FEISHU_SECRET_CN` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, rate-limit (`11232`/`9499`) retry backoff, and `pending_messages.json` failed-payload snapshots for manual inspection/recovery.
 - **Idempotent Notion Knowledge Base & Non-Blocking Sync**: Upserts in place by `(Date, Source, Type)` with POST retry ambiguity guards, parallelizes rate-limited old-block deletes (`_TokenBucket`), auto-fits 2-column market tables, embeds collapsible interactive market charts for both US & A-Share pages, folds recurring GitHub repos into H3 Toggles, supports background `--async-notion` offloading, and includes `shared/notion_reconcile.py` for offline backfill.
-- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **151 offline unit tests** and Python `3.9 / 3.11 / 3.12` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
+- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **153 offline unit tests** and Python `3.9 / 3.11 / 3.12` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
 
 ---
 
@@ -101,7 +101,7 @@ daily-bots/
 ├── CONTRIBUTING.md                # Architecture rules & PR checklist
 ├── requirements.txt               # Unified Python dependencies
 ├── .env.example                   # Environment configuration template
-├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 151 offline tests
+├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 offline tests
 ├── docs/
 │   ├── dashboard.css              # Shared interactive dashboard theme & compact iframe layout
 │   ├── dashboard-core.js          # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
@@ -113,7 +113,7 @@ daily-bots/
 ├── github-hn-bot/                 # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/                  # 09:05 Stage 1: US Equities Close + 24h Crypto
 ├── a-share-bot/                   # 09:05 Stage 2 & 16:15: China A-Share Premarket & Close
-└── shared/                        # Modular core (`_bot_core/`, `_notion/`, `quant_utils`, `env_loader`, `bot_registry`), SKILL.md specs & 151 tests
+└── shared/                        # Modular core (`_bot_core/`, `_notion/`, `quant_utils`, `env_loader`, `bot_registry`), SKILL.md specs & 153 tests
 ```
 
 ---
@@ -219,7 +219,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 All unit tests run completely offline with zero external network calls:
 
 ```bash
-# Run full offline unit test suite (151 tests)
+# Run full offline unit test suite (153 tests)
 python3 -m unittest discover -s shared/tests -v
 
 # Syntax-check all Python modules cleanly (Python 3.9+)

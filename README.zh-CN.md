@@ -63,7 +63,7 @@ flowchart LR
 | :---: | :--- | :--- | :--- | :--- |
 | **第 1 棒** | 🤖 **AI 产业日报** | 全球大模型发布、芯片算力、投融资、政策监管与机器人大事件 | 并发抓取 TLDR AI + 6 家垂直 AI 媒体并提取原文；全部改为 `≤28 字` 自洽中文主标题（禁用模糊「后续：」前缀）+ 首句不加粗，带 3 天防复读闸门 | [目录](./AI%20Daily%20News%20Bot/) · [说明](./AI%20Daily%20News%20Bot/README.md) |
 | **第 2 棒** | 🔥 **X 热点 & AI Builder** | X（Twitter）全网 AI 焦点争论 + 一线开发者实操工作流 + 深度长文 | **只抓你自己在 X 维护的精选 List**（通过 `twitterapi.io` 免登读取，零封号风险）；按类 HN 热度分（`赞 + 评×12 + 转×3 + 引×8`）挑出高赞讨论帖，并发抓取**去广告高赞评论区交锋**与 X Article / 外链正文，以无废话 `30秒速览` 与自然整段交锋呈现 | [目录](./ai-builder-bot/) · [说明](./ai-builder-bot/README.md) |
-| **第 3 棒** | 🐙 **GitHub & HN 早报** | GitHub 今日新上榜开源工具 + Hacker News 极客热榜 Top 8 | **新星优先、熟面孔折叠**：对新上榜项目用“痛点 + 机制 + 个人 Build 怎么用”展开，连霸老项目折入 Notion 三级折叠标题（`heading_3`）；HN 合并为 1–2 段整段正文加行内评论区直链，撞车前两棒自动从 `#9–#12` 递补 | [目录](./github-hn-bot/) · [说明](./github-hn-bot/README.md) |
+| **第 3 棒** | 🐙 **GitHub & HN 早报** | GitHub 今日新上榜开源工具 + Hacker News 极客热榜 Top 8 | **新星优先、熟面孔折叠**：场景定位直接进标题括号、删掉适用建议与条目拆分，功能与 Build 姿势融为自然整段，连霸老项目折入 Notion 三级折叠标题；HN 以 Firebase/Algolia 主备并发抓评提炼真实高赞交锋融入正文，配无条数行内讨论链接，撞车前两棒自动从 `#9–#12` 递补 | [目录](./github-hn-bot/) · [说明](./github-hn-bot/README.md) |
 
 ---
 
@@ -86,7 +86,7 @@ flowchart LR
 - **发稿前硬闸门与全面脱敏**：发送前自动校验草稿修改时间、日期与栏目身份，防止误发旧草稿；日志、报错与 `curl -K -` 凭据配置全面脱敏 Webhook Token、代理密码与 API Key。
 - **飞书卡片 2.0 稳健投递**：HTML 白名单清洗，支持 `FEISHU_SECRET` / `FEISHU_SECRET_CN` 按群独立 HMAC-SHA256 签名校验，超过 20KB 单卡限制自动均衡分页并加 `(n/N)` 编号，支持飞书限流码（`11232`/`9499`）自动退避重试，并在推送失败时留存 `pending_messages.json` 载荷快照。
 - **Notion 知识库幂等归档与异步解耦**：按「日期 + 信源 + 类型」原位更新并保护 `POST` 超时重入不建重复页，采用 `_TokenBucket` 并发删旧块，支持美股/A 股折叠实时行情看板、GitHub 熟面孔三级折叠标题、`--async-notion` 后台异步归档以及 `shared/notion_reconcile.py` 离线补录。
-- **模块化共享层与防幻觉核查**：共享基础设施拆为清晰门面（`shared/_bot_core/`、`shared/_notion/`、`quant_utils.py`、`env_loader.py`、`bot_registry.py`），配套 **151 项离线单元测试**与 Python `3.9 / 3.11 / 3.12` + Ruff CI 检查；股票 Bot 可按需开启 Exa 三态核查（`confirmed` / `absent` / `cannot_verify`），绝不编造涨跌理由。
+- **模块化共享层与防幻觉核查**：共享基础设施拆为清晰门面（`shared/_bot_core/`、`shared/_notion/`、`quant_utils.py`、`env_loader.py`、`bot_registry.py`），配套 **153 项离线单元测试**与 Python `3.9 / 3.11 / 3.12` + Ruff CI 检查；股票 Bot 可按需开启 Exa 三态核查（`confirmed` / `absent` / `cannot_verify`），绝不编造涨跌理由。
 
 ---
 
@@ -102,7 +102,7 @@ daily-bots/
 ├── CONTRIBUTING.md                # 架构规范与 PR 自检清单
 ├── requirements.txt               # 统一 Python 依赖
 ├── .env.example                   # 环境变量配置模板
-├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 151 项离线测试 CI
+├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 项离线测试 CI
 ├── docs/
 │   ├── dashboard.css              # 共享交互看板样式与紧凑 iframe 布局
 │   ├── dashboard-core.js          # 共享行情图核心引擎（Lightweight Charts、安全 DOM 与源站兜底）
@@ -114,7 +114,7 @@ daily-bots/
 ├── github-hn-bot/                 # 09:00 第 3 棒：GitHub Trending + HN Top 8
 ├── us stock bot/                  # 09:05 第 1 棒：美股收盘 + 24h 加密 + 自选股
 ├── a-share-bot/                   # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-└── shared/                        # 模块化运行时（_bot_core/、_notion/、quant_utils 等）、SKILL.md 规范与 151 项单测
+└── shared/                        # 模块化运行时（_bot_core/、_notion/、quant_utils 等）、SKILL.md 规范与 153 项单测
 ```
 
 ---
@@ -218,7 +218,7 @@ resp = OpenAI().chat.completions.create(
 所有单元测试 100% 离线运行，不消耗任何 API 额度：
 
 ```bash
-# 运行全部离线单元测试（共 151 项）
+# 运行全部离线单元测试（共 153 项）
 python3 -m unittest discover -s shared/tests -v
 
 # 全仓 Python 3.9+ 语法检查

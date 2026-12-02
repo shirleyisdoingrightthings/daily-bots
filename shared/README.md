@@ -22,7 +22,7 @@ flowchart TB
 
     subgraph Specs["shared/scheduled-tasks/ &amp; tests/"]
         SK["3 SKILL.md Agent Orchestration Specs"]
-        TS["Offline Unit Test Suite (151 tests)"]
+        TS["Offline Unit Test Suite (153 tests)"]
     end
 
     CLI --> REG
@@ -49,7 +49,7 @@ flowchart TB
 | **`quant_utils.py`** | Shared quantitative finance helpers used by `us stock bot` and `a-share-bot`: Wilder `RSI(14)`, 20-day Bollinger `%B(20,2)`, annualized `HV20`, Tencent daily K-line fetcher (`fetch_gtimg_kline_bars`), and 5-day `market_memory.json` load/save helpers. |
 | **`notion_reconcile.py`** | Scans local `*/logs/archive/` drafts against `run.jsonl` to find and backfill any reports whose Notion sync previously failed (`--dry-run` and `--force` supported). |
 | **[`scheduled-tasks/`](./scheduled-tasks/README.md)** | Version-controlled `SKILL.md` agent scheduling specs for all 3 chronological pipelines covering all 5 active bots. |
-| **`tests/`** | Fully offline `unittest` suite (**151 tests** across 11 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_stock_report_early_skip.py`). |
+| **`tests/`** | Fully offline `unittest` suite (**153 tests** across 11 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_stock_report_early_skip.py`). |
 
 ---
 

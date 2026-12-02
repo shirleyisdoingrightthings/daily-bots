@@ -283,9 +283,104 @@ def fetch_github_trending(
     }
 
 
+def _score_and_format_hn_comments(raw_comments: list[dict[str, Any]], *, limit: int = 5) -> list[str]:
+    scored_comments: list[tuple[int, int, str]] = []
+    for idx, ch in enumerate(raw_comments):
+        if not isinstance(ch, dict) or ch.get("deleted") or ch.get("dead"):
+            continue
+        c_text = _clean_text(ch.get("text") or ch.get("comment_text") or "")
+        if len(c_text) < 50:
+            continue
+        author = ch.get("author") or ch.get("by") or "anon"
+        sub_replies = len(ch.get("kids") or ch.get("children") or [])
+        points = ch.get("points")
+        pts_bonus = int(points) * 5 if isinstance(points, (int, float)) and points > 0 else 0
+        reply_tag = f"（{sub_replies} 条追评）" if sub_replies else ""
+        # 综合排序：有追评/高赞的争议与高互动评论优先，其次保持原始靠前位置
+        weight = sub_replies * 100 + pts_bonus + min(len(c_text), 300) // 10 - idx * 3
+        scored_comments.append((weight, idx, f"@{author}{reply_tag}：{c_text[:360]}"))
+    scored_comments.sort(key=lambda x: (-x[0], x[1]))
+    return [c[2] for c in scored_comments[:limit]]
+
+
+def _fetch_hn_comments_firebase(oid: str, max_kids: int = 10) -> tuple[str, list[str]]:
+    """通过官方 Firebase API 并发拉取单帖前 max_kids 条高排顶层评论，避免 Algolia 全树超时。"""
+    try:
+        resp = _http_session().get(
+            f"https://hacker-news.firebaseio.com/v0/item/{oid}.json",
+            timeout=6,
+        )
+        if resp.status_code != 200:
+            return "", []
+        story = resp.json()
+        if not isinstance(story, dict):
+            return "", []
+    except Exception:
+        return "", []
+
+    story_text = _clean_text(story.get("text") or "")[:1000]
+    kids = [str(k) for k in (story.get("kids") or [])[:max_kids] if k]
+    if not kids:
+        return story_text, []
+
+    def _fetch_kid(kid: str) -> dict[str, Any] | None:
+        r = _http_session().get(
+            f"https://hacker-news.firebaseio.com/v0/item/{kid}.json",
+            timeout=6,
+        )
+        if r.status_code == 200:
+            obj = r.json()
+            return obj if isinstance(obj, dict) else None
+        return None
+
+    kid_items = parallel_map(
+        _fetch_kid,
+        kids,
+        max_workers=5,
+        total_timeout=8,
+        default=None,
+    )
+    return story_text, _score_and_format_hn_comments(kid_items, limit=5)
+
+
+def _fetch_hn_comments_algolia_search(oid: str) -> list[str]:
+    """轻量级 Algolia 扁平评论检索兜底（避免 /items/{oid} 全树动辄数 MB 超时）。"""
+    try:
+        resp = _http_session().get(
+            f"https://hn.algolia.com/api/v1/search?tags=comment,story_{oid}&hitsPerPage=15",
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        hits = data.get("hits") if isinstance(data, dict) else None
+        if not isinstance(hits, list):
+            return []
+        return _score_and_format_hn_comments(hits, limit=5)
+    except Exception:
+        return []
+
+
+def _fetch_hn_comments_algolia_tree(oid: str) -> tuple[str, list[str]]:
+    """最终兜底：拉取 Algolia 单帖全树 JSON。"""
+    try:
+        resp = _http_session().get(
+            f"https://hn.algolia.com/api/v1/items/{oid}",
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict):
+                st = _clean_text(data.get("text") or "")[:1000]
+                return st, _score_and_format_hn_comments(data.get("children") or [], limit=5)
+    except Exception:
+        pass
+    return "", []
+
+
 def _fetch_hn_item_details(item: dict[str, Any]) -> None:
-    """补充单条 HN 帖子的外链正文摘要 + 按子回复热度重排的前 4 条核心评论。"""
-    oid = item["id"]
+    """补充单条 HN 帖子的外链正文摘要 + Firebase 主路径/Algolia 扁平兜底的前 5 条核心评论。"""
+    oid = str(item["id"])
     ext_url = item.get("url", "")
     need_article = bool(ext_url and not ext_url.startswith("https://news.ycombinator.com"))
 
@@ -295,25 +390,27 @@ def _fetch_hn_item_details(item: dict[str, Any]) -> None:
         except Exception:
             return ""
 
-    def _get_algolia():
-        try:
-            resp = _http_session().get(
-                f"https://hn.algolia.com/api/v1/items/{oid}",
-                timeout=10,
-            )
-            if resp.status_code == 200:
-                return resp.json()
-        except Exception:
-            pass
-        return None
+    def _get_comments() -> tuple[str, list[str]]:
+        story_text, comments = _fetch_hn_comments_firebase(oid, max_kids=10)
+        if len(comments) < 2:
+            fallback_flat = _fetch_hn_comments_algolia_search(oid)
+            if len(fallback_flat) > len(comments):
+                comments = fallback_flat
+        if not comments:
+            tree_text, tree_comments = _fetch_hn_comments_algolia_tree(oid)
+            if not story_text and tree_text:
+                story_text = tree_text
+            comments = tree_comments
+        return story_text, comments[:5]
 
-    data = None
+    story_text = ""
+    comments: list[str] = []
     if need_article:
         pool = ThreadPoolExecutor(max_workers=2)
         try:
             fut_art = pool.submit(_get_article)
-            fut_alg = pool.submit(_get_algolia)
-            done, not_done = concurrent.futures.wait([fut_art, fut_alg], timeout=14)
+            fut_cmt = pool.submit(_get_comments)
+            done, not_done = concurrent.futures.wait([fut_art, fut_cmt], timeout=16)
             for fut in not_done:
                 fut.cancel()
             try:
@@ -321,31 +418,18 @@ def _fetch_hn_item_details(item: dict[str, Any]) -> None:
             except Exception:
                 item["article_excerpt"] = ""
             try:
-                data = fut_alg.result() if fut_alg in done else None
+                story_text, comments = fut_cmt.result() if fut_cmt in done else ("", [])
             except Exception:
-                data = None
+                story_text, comments = "", []
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
     else:
-        data = _get_algolia()
+        story_text, comments = _get_comments()
 
-    if isinstance(data, dict):
-        if not item.get("article_excerpt") and data.get("text"):
-            item["article_excerpt"] = _clean_text(data.get("text", ""))[:1000]
-        children = data.get("children") or []
-        scored_comments: list[tuple[int, int, str]] = []
-        for idx, ch in enumerate(children):
-            c_text = _clean_text(ch.get("text") or "")
-            author = ch.get("author") or "anon"
-            if len(c_text) < 50:
-                continue
-            sub_replies = len(ch.get("children") or [])
-            reply_tag = f"（{sub_replies} 条追评）" if sub_replies else ""
-            # 综合排序：有追评的争议/高互动评论优先，其次保持原始靠前位置
-            weight = sub_replies * 100 + min(len(c_text), 300) // 10 - idx * 3
-            scored_comments.append((weight, idx, f"@{author}{reply_tag}：{c_text[:360]}"))
-        scored_comments.sort(key=lambda x: (-x[0], x[1]))
-        item["top_comments"] = [c[2] for c in scored_comments[:4]]
+    if not item.get("article_excerpt") and story_text:
+        item["article_excerpt"] = story_text
+    if comments:
+        item["top_comments"] = comments[:5]
 
 
 def fetch_hn_top8(
@@ -462,7 +546,7 @@ def fetch_hn_top8(
     top_items = deduped[:fetch_cap]
 
     if top_items:
-        parallel_map(_fetch_hn_item_details, top_items, max_workers=6, total_timeout=25)
+        parallel_map(_fetch_hn_item_details, top_items, max_workers=6, total_timeout=30)
 
     return {
         "items": top_items,

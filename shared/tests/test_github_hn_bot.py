@@ -226,6 +226,118 @@ class TestGitHubHNSourcesAndReport(unittest.TestCase):
         ]
         self.assertEqual(len(hn_paras), 1)
 
+    def test_fetch_hn_item_details_firebase_primary_and_algolia_fallback(self):
+        def _fake_resp(payload, status=200):
+            r = MagicMock(status_code=status)
+            r.json.return_value = payload
+            return r
+
+        # 1. Firebase primary: ranks kids by sub-replies, skips deleted/short comments
+        fb_responses = {
+            "https://hacker-news.firebaseio.com/v0/item/6001.json": _fake_resp(
+                {"id": 6001, "kids": [11, 12, 13, 14]}
+            ),
+            "https://hacker-news.firebaseio.com/v0/item/11.json": _fake_resp(
+                {"id": 11, "deleted": True, "by": "ghost", "text": "Long deleted comment " * 5}
+            ),
+            "https://hacker-news.firebaseio.com/v0/item/12.json": _fake_resp(
+                {"id": 12, "by": "alice", "text": "Short"}
+            ),
+            "https://hacker-news.firebaseio.com/v0/item/13.json": _fake_resp(
+                {
+                    "id": 13,
+                    "by": "bob",
+                    "text": "Good baseline architecture note explaining why standard MoE scales cleanly here.",
+                    "kids": [],
+                }
+            ),
+            "https://hacker-news.firebaseio.com/v0/item/14.json": _fake_resp(
+                {
+                    "id": 14,
+                    "by": "carol",
+                    "text": "Wait until you measure Trainium3 throughput vs Hopper under batch load in production.",
+                    "kids": [141, 142],
+                }
+            ),
+        }
+        item_fb = {
+            "id": "6001",
+            "url": "https://news.ycombinator.com/item?id=6001",
+            "article_excerpt": "",
+            "top_comments": [],
+        }
+        with patch.object(gh_sources._HTTP_SESSION, "get", side_effect=lambda u, **kw: fb_responses[u]):
+            gh_sources._fetch_hn_item_details(item_fb)
+
+        self.assertEqual(len(item_fb["top_comments"]), 2)
+        self.assertTrue(item_fb["top_comments"][0].startswith("@carol（2 条追评）："))
+        self.assertTrue(item_fb["top_comments"][1].startswith("@bob："))
+
+        # 2. Fallback to lightweight Algolia flat comment search when Firebase returns 0 comments
+        def _fallback_get(url, **kw):
+            if "firebaseio.com/v0/item/6002.json" in url:
+                return _fake_resp({"id": 6002, "kids": []}, status=200)
+            if "hn.algolia.com/api/v1/search?tags=comment,story_6002" in url:
+                return _fake_resp(
+                    {
+                        "hits": [
+                            {
+                                "author": "dave",
+                                "points": 25,
+                                "comment_text": "Actual benchmark shows streaming bitrates dropped below Blu-ray levels.",
+                            }
+                        ]
+                    },
+                    status=200,
+                )
+            return _fake_resp({}, status=404)
+
+        item_alg = {
+            "id": "6002",
+            "url": "https://news.ycombinator.com/item?id=6002",
+            "article_excerpt": "",
+            "top_comments": [],
+        }
+        with patch.object(gh_sources._HTTP_SESSION, "get", side_effect=_fallback_get):
+            gh_sources._fetch_hn_item_details(item_alg)
+
+        self.assertEqual(len(item_alg["top_comments"]), 1)
+        self.assertTrue(item_alg["top_comments"][0].startswith("@dave："))
+
+    def test_notion_gh_prose_with_scene_in_title_and_hn_countless_link(self):
+        daily_txt = (
+            "<b>🐙 GitHub Trending & Hacker News 早报 · 2026-12-02</b>\n\n"
+            "<b>🚀 一、GitHub 今日新星榜（Daily 新面孔）</b>\n"
+            '<b>1.</b> <a href="https://github.com/samuelgursky/davinci-resolve-mcp"><b>samuelgursky/davinci-resolve-mcp</b></a>（视频剪辑 MCP · Python · ★ 4,534 · 今日 +21）\n'
+            "以前剪片调色只能手点菜单，它把 DaVinci Resolve Studio Scripting API 包装成带安全护栏的 MCP 服务器。付费 Studio 用户用 npx 配好本地脚本就能批量审片，免费版直接劝退。\n\n"
+            "<b>📰 二、Hacker News 热榜 Top 8</b>\n"
+            '<b>1.</b> <a href="https://www.mediaplaynews.com/4k"><b>Best Buy 停售三年后重新上架 4K 蓝光光盘</b></a>\n'
+            '受诺兰新片带动，Best Buy 重新铺货 4K 蓝光。在 <a href="https://news.ycombinator.com/item?id=50707866">HN 讨论</a> 中，@aljgz 吐槽流媒体低码率压缩出现重影，@1970-01-01 则对比了 Redbox 倒闭与买盘回暖的反差。\n'
+        )
+        blocks = na.convert_to_blocks(daily_txt, source="🐙 GitHub & HN")
+        h3_titles = [
+            "".join(rt["text"]["content"] for rt in b["heading_3"]["rich_text"])
+            for b in blocks
+            if b["type"] == "heading_3"
+        ]
+        self.assertTrue(any("davinci-resolve-mcp（视频剪辑 MCP · Python" in t for t in h3_titles))
+        # Ensure zero bulleted blocks and zero legacy metadata prefixes remain
+        self.assertFalse(any(b["type"] == "bulleted_list_item" for b in blocks))
+        para_texts = [
+            "".join(rt["text"]["content"] for rt in b["paragraph"]["rich_text"])
+            for b in blocks
+            if b["type"] == "paragraph"
+        ]
+        self.assertFalse(any(t.startswith(("🏷️", "🛠️")) for t in para_texts))
+        hn_links = [
+            rt["text"]["content"]
+            for b in blocks
+            if b["type"] == "paragraph"
+            for rt in b["paragraph"]["rich_text"]
+            if rt.get("text", {}).get("link", {}).get("url") == "https://news.ycombinator.com/item?id=50707866"
+        ]
+        self.assertEqual(hn_links, ["HN 讨论"])
+
 
 if __name__ == "__main__":
     unittest.main()

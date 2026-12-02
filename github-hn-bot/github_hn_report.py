@@ -280,7 +280,7 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
 
     repeat_repos = len(recurring_repos)
     if fresh_repos:
-        out.append("\n>>> 🆕 新上榜项目（请完整展开：场景定位 / 适用建议 / 它是干嘛的 / 个人 Build 姿势）")
+        out.append("\n>>> 🆕 新上榜项目（场景定位放标题括号内，删除适用建议行；正文合并为 1–2 段自然整段讲透功能与个人 Build 姿势/劝退，禁用 bullet 与固定模板标签）")
         for r in fresh_repos:
             in_ledger = url_key(r["url"]) in today_ledger_urls
             tag_note = f"（来源：{r['source_tag']}）" if r.get("source_tag") else ""
@@ -335,6 +335,8 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
             out.append("- 评论区高赞观点：")
             for c in item["top_comments"]:
                 out.append(f"  * {c}")
+        else:
+            out.append("- 评论区高赞观点：（暂未抓到实质性评论；严禁编造评论内容，也严禁写“相关讨论见 HN 评论区”等空泛套话）")
         pair = [item["hn_url"], item["url"]]
         for u in pair:
             uk = url_key(u)
