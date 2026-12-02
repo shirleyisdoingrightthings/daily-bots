@@ -19,7 +19,7 @@ python3 run.py a-share fetch close
 - `=== FETCH_CLOSE_OK ===`：并行读取 `a-share-bot/logs/last_context.txt` 与 `a-share-bot/prompt_close.md`。
 
 ### 步骤 2 — 写稿
-严格遵循 `a-share-bot/prompt_close.md` 写出《🇨🇳 A股收盘复盘》（结论前置、无催化主线 1 行紧凑带过、领跌主线严禁混入收涨股、波动率校准净敞口与 T+1 触发器），用 `write_file`（`Overwrite: true`）写入 `a-share-bot/logs/report_cn_close.txt`。
+严格遵循 `a-share-bot/prompt_close.md` 写出《🇨🇳 A股收盘复盘》（结论前置、6 大主线统一三行层级格式、领跌主线严禁混入收涨股、波动率校准净敞口与 T+1 触发器），用 `write_file`（`Overwrite: true`）写入 `a-share-bot/logs/report_cn_close.txt`。
 
 ### 步骤 3 — 发送与核对
 ```bash
