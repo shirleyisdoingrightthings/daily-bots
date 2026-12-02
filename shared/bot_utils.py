@@ -1437,9 +1437,10 @@ def record_daily_ledger(
     urls: list[str] | None = None,
     *,
     date_str: str | None = None,
-    ledger_path: Path = DAILY_LEDGER_FILE,
+    ledger_path: Path | None = None,
 ) -> None:
     """将某 Bot 当日已发布/归档的稿件条目与 URL 原子加锁记入共享当日账本。"""
+    target_path = Path(ledger_path) if ledger_path is not None else DAILY_LEDGER_FILE
     try:
         doc_date = (
             date_str
@@ -1473,7 +1474,7 @@ def record_daily_ledger(
             }
             return cleaned
 
-        atomic_json_update(ledger_path, _mutate, indent=2)
+        atomic_json_update(target_path, _mutate, indent=2)
     except Exception as e:
         print(f"  [WARN] 写入跨 Bot 账本失败（不影响主流程）: {e}", file=sys.stderr)
 
@@ -1484,15 +1485,16 @@ def load_daily_ledger(
     days: int = 1,
     exclude_bot: str | None = None,
     exclude_bots: set[str] | tuple[str, ...] | None = None,
-    ledger_path: Path = DAILY_LEDGER_FILE,
+    ledger_path: Path | None = None,
 ) -> dict:
     """读取指定日期（默认今天或 REPORT_DATE，可通过 days>1 扩展至近 N 天）前序 Bot 已播出的 URL 集合、X status ID 集合与标题明细。"""
+    target_path = Path(ledger_path) if ledger_path is not None else DAILY_LEDGER_FILE
     doc_date = date_str or os.getenv("REPORT_DATE") or datetime.now().strftime("%Y-%m-%d")
     empty = {"date": doc_date, "urls": set(), "x_status_ids": set(), "entries": []}
-    if not ledger_path.exists():
+    if not target_path.exists():
         return empty
     try:
-        data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        data = json.loads(target_path.read_text(encoding="utf-8"))
     except Exception:
         return empty
     if not isinstance(data, dict):
@@ -1542,7 +1544,7 @@ def format_ledger_context(
     *,
     exclude_bot: str | None = None,
     exclude_bots: set[str] | tuple[str, ...] | None = None,
-    ledger_path: Path = DAILY_LEDGER_FILE,
+    ledger_path: Path | None = None,
 ) -> str:
     """生成注入到后序 Bot last_context.txt 顶部的前序已播清单。"""
     ledger = load_daily_ledger(
@@ -1574,15 +1576,20 @@ def load_recent_bot_headlines(
     *,
     days: int = 3,
     date_str: str | None = None,
-    ledger_path: Path = DAILY_LEDGER_FILE,
+    ledger_path: Path | None = None,
 ) -> list[tuple[str, list[str]]]:
     """读取本 Bot 过去 N 天（不含当日）在共享账本里已播过的标题清单，防止隔日换 URL / ICYMI 重复播报。"""
-    if not ledger_path.exists():
+    target_path = Path(ledger_path) if ledger_path is not None else DAILY_LEDGER_FILE
+    if not target_path.exists():
         return []
     today_iso = date_str or os.getenv("REPORT_DATE") or datetime.now().strftime("%Y-%m-%d")
-    cutoff = _days_ago_str(days)
     try:
-        data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        base_dt = datetime.strptime(today_iso, "%Y-%m-%d")
+    except ValueError:
+        base_dt = datetime.now()
+    cutoff = (base_dt - timedelta(days=days)).strftime("%Y-%m-%d")
+    try:
+        data = json.loads(target_path.read_text(encoding="utf-8"))
     except Exception:
         return []
     if not isinstance(data, dict):
@@ -1607,7 +1614,7 @@ def format_recent_self_headlines(
     *,
     days: int = 3,
     date_str: str | None = None,
-    ledger_path: Path = DAILY_LEDGER_FILE,
+    ledger_path: Path | None = None,
 ) -> str:
     """将本 Bot 过去 N 天已播标题格式化为上下文提醒块，拦截 TLDR 隔日重推与 ICYMI 冷饭。"""
     recent = load_recent_bot_headlines(bot_name, days=days, date_str=date_str, ledger_path=ledger_path)
@@ -1616,7 +1623,7 @@ def format_recent_self_headlines(
     lines = [
         "=== RECENT_SELF_HEADLINES_BEGIN ===",
         f"【本栏目过去 {days} 天已播过的话题 —— 严防换源/ICYMI 隔日自重复】",
-        "规则：若本次素材与下方过去几天已播话题属于同一事件/同一开源发布（例如 TLDR 次日换媒体链接重推，或作者发 ICYMI 二次转发旧发布），且没有实质性新版本、新基准或重大进展，**直接跳过不要再报**；确有重大后续则以「后续：」切入，不复述旧数据。",
+        "规则：若本次素材与下方过去几天已播话题属于同一事件/同一开源发布（例如 TLDR 次日换媒体链接重推，或作者发 ICYMI 二次转发旧发布），且没有实质性新版本、新基准或重大进展，**直接跳过不要再报**；确有重大新进展则写独立自洽标题（禁用「后续：」前缀）并在首句半句带过前情。",
     ]
     for d, heads in recent:
         lines.append(f"- {d}：{' ； '.join(heads)}")

@@ -136,6 +136,28 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
             led = bu.load_daily_ledger(date_str=today, exclude_bots=("🛠️ AI Builder", "🐙 GitHub & HN"), ledger_path=ledger_p)
             self.assertEqual(led["entries"], [])
 
+    def test_ledger_functions_honor_patched_daily_ledger_file_and_historical_date_cutoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_ledger = Path(tmp) / "patched_ledger.json"
+            with patch.object(bu, "DAILY_LEDGER_FILE", tmp_ledger):
+                bu.record_daily_ledger(
+                    "🤖 AI 产业日报",
+                    '<b>📋 AI 产业日报 · 2025-05-01</b>\n<a href="https://example.com/p1"><b>历史隔离测试标题</b></a>',
+                    date_str="2025-05-01",
+                )
+                self.assertTrue(tmp_ledger.exists())
+                saved = json.loads(tmp_ledger.read_text(encoding="utf-8"))
+                self.assertIn("2025-05-01", saved)
+
+                recent = bu.load_recent_bot_headlines("🤖 AI 产业日报", days=3, date_str="2025-05-03")
+                self.assertEqual([d for d, _ in recent], ["2025-05-01"])
+                self.assertTrue(any("历史隔离测试标题" in h for h in recent[0][1]))
+
+                ctx = bu.format_recent_self_headlines("🤖 AI 产业日报", days=3, date_str="2025-05-03")
+                self.assertIn("历史隔离测试标题", ctx)
+                self.assertIn("禁用「后续：」前缀", ctx)
+                self.assertNotIn("则以「后续：」切入", ctx)
+
 
 class TestAIDailyAndCrossPlatformUpgrades(unittest.TestCase):
     def test_strip_tldr_read_time_and_clean_link(self):

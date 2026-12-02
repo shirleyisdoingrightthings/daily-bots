@@ -200,6 +200,8 @@ class TestGithubHnAndAiDailyAlignment(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(mock_archive.call_args.kwargs["report_type"], "周盘点")
             self.assertEqual(mock_archive.call_args.kwargs["date_str"], "2026-11-14")
+            self.assertTrue(ledger_file.exists())
+            self.assertIn("2026-11-14", json.loads(ledger_file.read_text(encoding="utf-8")))
 
             # Passing since_override="daily" on a mocked Sunday still produces 日报
             with patch.object(self.gh_mod, "DRAFT_FILE", draft), patch.object(
