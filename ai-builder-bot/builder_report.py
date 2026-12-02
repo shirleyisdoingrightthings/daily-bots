@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from bot_utils import (already_ran_today, load_sent_urls, url_key,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, send_x_linked_report,
+                       get_thread_session,
                        sanitize_html, extract_hrefs, X_POST_RE,
                        extract_report_date, archive_and_sync_notion,
                        record_sent_urls, fetch_article_text,
@@ -348,7 +349,7 @@ def _twitterapi_get(
     last_exc: Exception | None = None
     for attempt in range(1, max_attempts + 1):
         try:
-            resp = requests.get(
+            resp = get_thread_session().get(
                 url,
                 params=params,
                 headers=headers,

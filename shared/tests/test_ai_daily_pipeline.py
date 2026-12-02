@@ -477,6 +477,51 @@ class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
         with patch.object(bu.requests, "Session", return_value=mock_sess):
             self.assertFalse(bu._probe("http://127.0.0.1:1082"))
 
+    def test_get_thread_session_is_isolated_per_thread_and_reused_within_thread(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        s1 = bu.get_thread_session()
+        s2 = bu.get_thread_session()
+        self.assertIs(s1, s2)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker_sess = pool.submit(bu.get_thread_session).result(timeout=5)
+        self.assertIsNot(s1, worker_sess)
+
+        s_direct = bu.get_thread_session(direct=True)
+        self.assertIsNot(s1, s_direct)
+        self.assertFalse(s_direct.trust_env)
+        self.assertEqual(s_direct.proxies, {})
+
+    def test_resolve_proxy_cached_avoids_repeat_probes(self):
+        bu.clear_proxy_cache()
+        probed = []
+
+        def fake_probe(url, timeout=4):
+            probed.append(url)
+            return url == "http://127.0.0.1:7890"
+
+        try:
+            with patch.object(bu, "_probe", side_effect=fake_probe):
+                r1 = bu.resolve_proxy_cached("http://127.0.0.1:7890")
+                r2 = bu.resolve_proxy_cached("http://127.0.0.1:7890")
+            self.assertEqual(r1, ("http://127.0.0.1:7890", False))
+            self.assertEqual(r2, r1)
+            self.assertEqual(probed, ["http://127.0.0.1:7890"])
+        finally:
+            bu.clear_proxy_cache()
+
+    def test_proxy_ok_syncs_lowercase_proxy_env_vars(self):
+        with patch.dict(os.environ, {}, clear=False), \
+             patch.object(bu, "resolve_proxy", return_value=("http://127.0.0.1:1082", True)):
+            ok, eff = bu.proxy_ok("http://127.0.0.1:7890")
+            self.assertTrue(ok)
+            self.assertEqual(eff, "http://127.0.0.1:1082")
+            self.assertEqual(os.environ.get("HTTPS_PROXY"), "http://127.0.0.1:1082")
+            self.assertEqual(os.environ.get("https_proxy"), "http://127.0.0.1:1082")
+            self.assertEqual(os.environ.get("HTTP_PROXY"), "http://127.0.0.1:1082")
+            self.assertEqual(os.environ.get("http_proxy"), "http://127.0.0.1:1082")
+
     def test_dashboards_have_zero_innerhtml_sinks(self):
         import re
         docs_dir = REPO_ROOT / "docs"

@@ -36,6 +36,7 @@ from bot_utils import (sanitize_html, fetch_rss, parse_entry_date,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, record_daily_ledger,
+                       get_thread_session,
                        format_recent_self_headlines,
                        validate_draft_freshness_and_identity,
                        redact_secrets)
@@ -181,7 +182,7 @@ def _fetch_tldr_page(page_url: str, retries: int = 2) -> str:
     last_exc = None
     for attempt in range(retries + 1):
         try:
-            resp = requests.get(page_url, headers={"User-Agent": _TLDR_UA}, timeout=30)
+            resp = get_thread_session().get(page_url, headers={"User-Agent": _TLDR_UA}, timeout=30)
             resp.raise_for_status()
             return resp.text
         except Exception as exc:

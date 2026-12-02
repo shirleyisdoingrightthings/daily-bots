@@ -25,7 +25,7 @@ from typing import Any
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import X_POST_RE, fetch_article_text
+from bot_utils import X_POST_RE, fetch_article_text, get_thread_session
 from bot_utils import url_key as _base_url_key
 
 
@@ -41,6 +41,13 @@ _UA = (
 
 _HTTP_SESSION = requests.Session()
 _HTTP_SESSION.headers.update({"User-Agent": _UA})
+_ORIG_HTTP_SESSION = _HTTP_SESSION
+
+
+def _http_session() -> requests.Session:
+    if _HTTP_SESSION is not _ORIG_HTTP_SESSION or "get" in getattr(_HTTP_SESSION, "__dict__", {}):
+        return _HTTP_SESSION
+    return get_thread_session(headers={"User-Agent": _UA})
 
 _ARTICLE_RE = re.compile(r'<article\s+class="Box-row"[^>]*>(.*?)</article>', re.DOTALL)
 _H2_LINK_RE = re.compile(r'<h2\s+class="h3\s+lh-condensed"[^>]*>.*?<a\s+[^>]*href="(/[^"]+)"', re.DOTALL)
@@ -58,7 +65,7 @@ def _get_with_retry(url: str, *, timeout: int = 25, retries: int = 2) -> request
     last_exc: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            resp = _HTTP_SESSION.get(url, timeout=timeout)
+            resp = _http_session().get(url, timeout=timeout)
             if resp.status_code in _RETRY_STATUSES and attempt < retries:
                 retry_after = resp.headers.get("Retry-After")
                 delay = int(retry_after) if (retry_after and retry_after.isdigit()) else 2 * (attempt + 1)
@@ -117,7 +124,7 @@ def _fetch_repo_readme(repo: str, timeout: int = 8) -> str:
     for filename in ("README.md", "readme.md", "README.rst"):
         url = f"https://raw.githubusercontent.com/{repo}/HEAD/{filename}"
         try:
-            resp = _HTTP_SESSION.get(url, timeout=timeout)
+            resp = _http_session().get(url, timeout=timeout)
             if resp.status_code == 200 and resp.text:
                 cleaned = _clean_readme(resp.text)
                 if cleaned:
@@ -273,7 +280,7 @@ def _fetch_hn_item_details(item: dict[str, Any]) -> None:
             item["article_excerpt"] = ""
 
     try:
-        resp = _HTTP_SESSION.get(
+        resp = _http_session().get(
             f"https://hn.algolia.com/api/v1/items/{oid}",
             timeout=10,
         )
@@ -317,7 +324,7 @@ def fetch_hn_top8(
     algolia_hits: list[dict[str, Any]] = []
 
     def _get_json(u: str, to: int):
-        r = _HTTP_SESSION.get(u, timeout=to)
+        r = _http_session().get(u, timeout=to)
         r.raise_for_status()
         return r.json()
 

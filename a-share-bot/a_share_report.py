@@ -37,6 +37,7 @@ from bot_utils import (
     exa_enrich_enabled,
     exa_search_fallback,
     format_exa_catalyst_block,
+    get_thread_session,
     make_logger,
     make_pending_saver,
     sanitize_html,
@@ -65,10 +66,17 @@ save_pending = make_pending_saver(CACHE_FILE)
 DIRECT_SESSION = requests.Session()
 DIRECT_SESSION.trust_env = False
 DIRECT_SESSION.proxies = {}
+_ORIG_DIRECT_SESSION = DIRECT_SESSION
 _UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+
+def _direct_session() -> requests.Session:
+    if DIRECT_SESSION is not _ORIG_DIRECT_SESSION or "get" in getattr(DIRECT_SESSION, "__dict__", {}):
+        return DIRECT_SESSION
+    return get_thread_session(direct=True, headers={"User-Agent": _UA})
 
 # 1. A股核心宽基与风格指数（含大小盘与红利杠铃锚）
 CN_INDICES = [
@@ -284,7 +292,7 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
         resp = None
         for attempt in range(3):
             try:
-                r = DIRECT_SESSION.get(url, headers={"User-Agent": _UA}, timeout=15)
+                r = _direct_session().get(url, headers={"User-Agent": _UA}, timeout=15)
                 r.raise_for_status()
                 r.encoding = "gbk"
                 resp = r
@@ -342,7 +350,7 @@ def fetch_sina_macro_and_futures() -> dict[str, dict[str, Any]]:
     codes = ["fx_susdcnh", "hf_CHA50CFD", "hf_XAU", "hf_OIL", "nf_IF0", "nf_IC0", "nf_IM0"]
     out: dict[str, dict[str, Any]] = {}
     try:
-        r = DIRECT_SESSION.get(
+        r = _direct_session().get(
             "https://hq.sinajs.cn/list=" + ",".join(codes),
             headers={"User-Agent": _UA, "Referer": "https://finance.sina.com.cn/"},
             timeout=10,
@@ -405,7 +413,7 @@ def fetch_sina_macro_and_futures() -> dict[str, dict[str, Any]]:
 def fetch_btc_realtime() -> dict[str, Any] | None:
     """直连 OKX 公共行情抓取 24h 实时 BTC 报价（避免美股休市日或周一照抄 26–60h 前过期旧稿）。"""
     try:
-        r = DIRECT_SESSION.get(
+        r = _direct_session().get(
             "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT",
             headers={"User-Agent": _UA},
             timeout=6,
@@ -434,7 +442,7 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
                 "https://push2.eastmoney.com/api/qt/ulist.np/get"
                 "?fltt=2&secids=1.000001,0.399001,0.899050&fields=f12,f14,f104,f105,f106"
             )
-            r = DIRECT_SESSION.get(u_br, headers=hdrs, timeout=8)
+            r = _direct_session().get(u_br, headers=hdrs, timeout=8)
             r.raise_for_status()
             diff = ((r.json() or {}).get("data") or {}).get("diff") or []
             up_sum = sum(int(x.get("f104") or 0) for x in diff if isinstance(x, dict))
@@ -463,7 +471,7 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
                 f"?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=30"
                 f"&sort=lbc:desc&date={trade_date_compact}"
             )
-            r = DIRECT_SESSION.get(u, headers=hdrs, timeout=8)
+            r = _direct_session().get(u, headers=hdrs, timeout=8)
             r.raise_for_status()
             d = (r.json() or {}).get("data") or {}
             tc = d.get("tc")
@@ -491,7 +499,7 @@ def fetch_eastmoney_turnover_history() -> dict[str, float]:
         )
         for attempt in range(2):
             try:
-                r = DIRECT_SESSION.get(u, headers=hdrs, timeout=8)
+                r = _direct_session().get(u, headers=hdrs, timeout=8)
                 r.raise_for_status()
                 kl = ((r.json() or {}).get("data") or {}).get("klines") or []
                 mp: dict[str, float] = {}
@@ -549,7 +557,7 @@ def fetch_eastmoney_sectors_top3(
         )
         for attempt in range(2):
             try:
-                r = DIRECT_SESSION.get(u, headers=hdrs, timeout=8)
+                r = _direct_session().get(u, headers=hdrs, timeout=8)
                 r.raise_for_status()
                 diff = ((r.json() or {}).get("data") or {}).get("diff") or []
                 non_overlap, overlap = [], []
@@ -723,7 +731,7 @@ def fetch_ma_trend_detail(
     """
     try:
         url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,255,qfq"
-        resp = DIRECT_SESSION.get(url, headers={"User-Agent": _UA}, timeout=12)
+        resp = _direct_session().get(url, headers={"User-Agent": _UA}, timeout=12)
         resp.raise_for_status()
         data = resp.json().get("data", {}).get(code, {})
         klines = data.get("qfqday") or data.get("day") or []
@@ -1002,7 +1010,7 @@ def fetch_sina_telegraph(
                 f"?page={page}&page_size={pg_size}&zhibo_id=152&tag_id={tag_id}&dire=f&dpc=1"
             )
             try:
-                resp = DIRECT_SESSION.get(url, headers={"User-Agent": _UA}, timeout=10)
+                resp = _direct_session().get(url, headers={"User-Agent": _UA}, timeout=10)
                 resp.raise_for_status()
                 feed_list = (
                     resp.json()

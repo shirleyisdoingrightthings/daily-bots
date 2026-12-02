@@ -46,6 +46,7 @@ import base64
 import hashlib
 import tempfile
 import functools
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -70,7 +71,45 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import requests
+from requests.adapters import HTTPAdapter
 import feedparser
+
+_THREAD_LOCAL = threading.local()
+
+
+def get_thread_session(
+    *,
+    direct: bool = False,
+    proxy_url: str | None = None,
+    headers: dict[str, str] | None = None,
+    pool_size: int = 16,
+) -> requests.Session:
+    """Return a thread-local pooled requests.Session keyed by (direct, proxy_url)."""
+    store = getattr(_THREAD_LOCAL, "sessions", None)
+    if store is None:
+        store = {}
+        _THREAD_LOCAL.sessions = store
+
+    key = (bool(direct), proxy_url or "")
+    sess = store.get(key)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+        sess.mount("http://", adapter)
+        sess.mount("https://", adapter)
+        if direct:
+            sess.trust_env = False
+            sess.proxies = {}
+        elif proxy_url:
+            sess.trust_env = False
+            sess.proxies = {"http": proxy_url, "https": proxy_url}
+        else:
+            sess.trust_env = True
+        store[key] = sess
+
+    if headers:
+        sess.headers.update(dict(headers))
+    return sess
 
 _SECRET_URL_RE = re.compile(r"(/open-apis/bot/v2/hook/)[A-Za-z0-9_-]+")
 
@@ -207,8 +246,8 @@ def fetch_rss(feed_url: str, limit: int = 10, timeout: int = 30,
     last_exc = None
     for attempt in range(retries + 1):
         try:
-            resp = requests.get(feed_url, headers={"User-Agent": _RSS_UA},
-                                timeout=timeout)
+            resp = get_thread_session().get(feed_url, headers={"User-Agent": _RSS_UA},
+                                            timeout=timeout)
             resp.raise_for_status()
             parsed = feedparser.parse(resp.content)
             entries = list(parsed.entries or [])
@@ -351,7 +390,7 @@ def fetch_article_text(url: str, timeout: int = 10,
     if not url:
         return ""
     try:
-        with requests.get(
+        with get_thread_session().get(
             url,
             headers={"User-Agent": _ARTICLE_UA,
                      "Accept-Language": "en-US,en;q=0.9"},
@@ -1040,6 +1079,42 @@ def resolve_proxy(configured: str | None, candidates=PROXY_CANDIDATES,
     return None, False
 
 
+_ORIG_RESOLVE_PROXY = resolve_proxy
+_PROXY_CACHE_LOCK = threading.Lock()
+_PROXY_CACHE: dict[str, tuple[float, tuple[str | None, bool]]] = {}
+
+
+def clear_proxy_cache() -> None:
+    """Clear cached proxy resolution results."""
+    with _PROXY_CACHE_LOCK:
+        _PROXY_CACHE.clear()
+
+
+def resolve_proxy_cached(
+    configured: str | None,
+    timeout: int = 4,
+    *,
+    ttl: float = 300.0,
+) -> tuple[str | None, bool]:
+    """Thread-safe TTL cache around resolve_proxy(configured, timeout=timeout)."""
+    if resolve_proxy is not _ORIG_RESOLVE_PROXY:
+        return resolve_proxy(configured, timeout=timeout)
+
+    key = (configured or "").strip()
+    now = time.monotonic()
+    with _PROXY_CACHE_LOCK:
+        entry = _PROXY_CACHE.get(key)
+        if entry is not None:
+            expires_at, val = entry
+            if now < expires_at:
+                return val
+
+    res = resolve_proxy(configured, timeout=timeout)
+    with _PROXY_CACHE_LOCK:
+        _PROXY_CACHE[key] = (time.monotonic() + ttl, res)
+    return res
+
+
 # ───────────────────────────────────────────────
 # 13) 主脚本公共构件 — 三个 bot 逐字重复的那几块
 # ───────────────────────────────────────────────
@@ -1120,6 +1195,8 @@ def proxy_ok(configured: str | None, session=None) -> tuple[bool, str | None]:
         # feedparser 走 urllib，必须同步环境变量（用赋值而非 setdefault）
         os.environ["HTTP_PROXY"]  = resolved
         os.environ["HTTPS_PROXY"] = resolved
+        os.environ["http_proxy"]  = resolved
+        os.environ["https_proxy"] = resolved
     return True, resolved
 
 
@@ -1762,7 +1839,7 @@ def _resolve_exa_proxy_candidates() -> list[str | None]:
     candidates: list[str | None] = []
     configured = (os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
     if configured:
-        resolved, _ = resolve_proxy(configured, timeout=4)
+        resolved, _ = resolve_proxy_cached(configured, timeout=4)
         if resolved:
             candidates.append(resolved)
         candidates.append(None)
@@ -1779,7 +1856,8 @@ def _resolve_exa_proxy_candidates() -> list[str | None]:
 def _make_exa_session() -> requests.Session:
     """构建面向海外 api.exa.ai 的默认 Session（优先走可用本地代理，回退直连）。"""
     cands = _resolve_exa_proxy_candidates()
-    return _build_session_for_proxy(cands[0] if cands else None)
+    px = cands[0] if cands else None
+    return get_thread_session(direct=(px is None), proxy_url=px)
 
 
 def _exa_headers(api_key: str) -> dict[str, str]:
@@ -1811,7 +1889,7 @@ def _exa_request(
         # 若调用方传入的是固定 Session，仅在配置了代理环境变量时追加备选链路兜底
         env_proxy = (os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
         fallback = None if proxy_cands[0] else (
-            (resolve_proxy(env_proxy, timeout=3)[0] or None) if env_proxy else None
+            (resolve_proxy_cached(env_proxy, timeout=3)[0] or None) if env_proxy else None
         )
         if fallback != proxy_cands[0]:
             proxy_cands.append(fallback)
@@ -1819,95 +1897,86 @@ def _exa_request(
         proxy_cands = _resolve_exa_proxy_candidates()
 
     cur_idx = 0
-    cur_sess = session if session is not None else _build_session_for_proxy(proxy_cands[0])
-    owned_sess = session is None
+    if session is not None:
+        cur_sess = session
+    else:
+        px = proxy_cands[0]
+        cur_sess = get_thread_session(direct=(px is None), proxy_url=px)
     last_exc: Exception | None = None
 
-    try:
-        for attempt in range(retries + 1):
-            try:
-                resp = cur_sess.request(
-                    method,
-                    url,
-                    headers=headers,
-                    json=json_body,
-                    timeout=timeout,
-                )
-            except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-                last_exc = exc
-                if attempt < retries:
-                    # 发生 SSL/连接异常时重建干净 Session，并在代理与直连间切换一次
-                    if owned_sess:
-                        try:
-                            cur_sess.close()
-                        except Exception:
-                            pass
-                    cur_idx = (cur_idx + 1) % len(proxy_cands)
-                    cur_sess = _build_session_for_proxy(proxy_cands[cur_idx])
-                    owned_sess = True
-                    wait_s = 1.5 * (attempt + 1)
-                    via = proxy_cands[cur_idx] or "直连"
-                    print(
-                        f"[WARN] {op_name} 第 {attempt + 1} 次连接异常 ({type(exc).__name__})，"
-                        f"{wait_s:.1f}s 后切至 {via} 重试...",
-                        file=sys.stderr,
-                    )
-                    time.sleep(wait_s)
-                    continue
-                print(f"[WARN] {op_name} 请求失败（已重试 {retries} 次）: {exc}", file=sys.stderr)
-                return None
-            except Exception as exc:
-                print(f"[WARN] {op_name} 请求异常: {exc}", file=sys.stderr)
-                return None
-
-            code = resp.status_code
-            if 200 <= code < 300:
-                return resp
-            if code in (401, 403):
+    for attempt in range(retries + 1):
+        try:
+            resp = cur_sess.request(
+                method,
+                url,
+                headers=headers,
+                json=json_body,
+                timeout=timeout,
+            )
+        except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            last_exc = exc
+            if attempt < retries:
+                # 发生 SSL/连接异常时切换线程本地 Session，并在代理与直连间切换一次
+                cur_idx = (cur_idx + 1) % len(proxy_cands)
+                px_next = proxy_cands[cur_idx]
+                cur_sess = get_thread_session(direct=(px_next is None), proxy_url=px_next)
+                wait_s = 1.5 * (attempt + 1)
+                via = px_next or "直连"
                 print(
-                    f"[ERR] {op_name} 鉴权失败 (HTTP {code})：请检查 EXA_API_KEY 是否有效 — {resp.text[:180]}",
+                    f"[WARN] {op_name} 第 {attempt + 1} 次连接异常 ({type(exc).__name__})，"
+                    f"{wait_s:.1f}s 后切至 {via} 重试...",
                     file=sys.stderr,
                 )
-                return None
-            if code == 402:
-                print(
-                    f"[ERR] {op_name} 额度/余额不足 (HTTP 402)：请检查 Exa 账户余额 — {resp.text[:180]}",
-                    file=sys.stderr,
-                )
-                return None
-            if code == 400:
-                print(
-                    f"[WARN] {op_name} 参数或 Schema 校验失败 (HTTP 400): {resp.text[:240]}",
-                    file=sys.stderr,
-                )
-                return None
-            if code in (429, 500, 502, 503, 504):
-                if attempt < retries:
-                    wait_s = 2.0 * (attempt + 1)
-                    print(
-                        f"[WARN] {op_name} 服务端限流/临时错误 (HTTP {code})，{wait_s:.1f}s 后重试...",
-                        file=sys.stderr,
-                    )
-                    time.sleep(wait_s)
-                    continue
-                print(
-                    f"[WARN] {op_name} 服务端错误 (HTTP {code}，已重试 {retries} 次): {resp.text[:180]}",
-                    file=sys.stderr,
-                )
-                return None
-
-            print(f"[WARN] {op_name} 返回异常状态 (HTTP {code}): {resp.text[:180]}", file=sys.stderr)
+                time.sleep(wait_s)
+                continue
+            print(f"[WARN] {op_name} 请求失败（已重试 {retries} 次）: {exc}", file=sys.stderr)
+            return None
+        except Exception as exc:
+            print(f"[WARN] {op_name} 请求异常: {exc}", file=sys.stderr)
             return None
 
-        if last_exc:
-            print(f"[WARN] {op_name} 最终失败: {last_exc}", file=sys.stderr)
+        code = resp.status_code
+        if 200 <= code < 300:
+            return resp
+        if code in (401, 403):
+            print(
+                f"[ERR] {op_name} 鉴权失败 (HTTP {code})：请检查 EXA_API_KEY 是否有效 — {resp.text[:180]}",
+                file=sys.stderr,
+            )
+            return None
+        if code == 402:
+            print(
+                f"[ERR] {op_name} 额度/余额不足 (HTTP 402)：请检查 Exa 账户余额 — {resp.text[:180]}",
+                file=sys.stderr,
+            )
+            return None
+        if code == 400:
+            print(
+                f"[WARN] {op_name} 参数或 Schema 校验失败 (HTTP 400): {resp.text[:240]}",
+                file=sys.stderr,
+            )
+            return None
+        if code in (429, 500, 502, 503, 504):
+            if attempt < retries:
+                wait_s = 2.0 * (attempt + 1)
+                print(
+                    f"[WARN] {op_name} 服务端限流/临时错误 (HTTP {code})，{wait_s:.1f}s 后重试...",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_s)
+                continue
+            print(
+                f"[WARN] {op_name} 服务端错误 (HTTP {code}，已重试 {retries} 次): {resp.text[:180]}",
+                file=sys.stderr,
+            )
+            return None
+
+        print(f"[WARN] {op_name} 返回异常状态 (HTTP {code}): {resp.text[:180]}", file=sys.stderr)
         return None
-    finally:
-        if owned_sess and cur_sess is not None:
-            try:
-                cur_sess.close()
-            except Exception:
-                pass
+
+    if last_exc:
+        print(f"[WARN] {op_name} 最终失败: {last_exc}", file=sys.stderr)
+    return None
 
 
 def exa_fetch_contents(

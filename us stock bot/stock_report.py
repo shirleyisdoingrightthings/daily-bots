@@ -51,7 +51,7 @@ from bot_utils import (sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
-                       emit_fetch_output,
+                       emit_fetch_output, get_thread_session,
                        exa_enrich_enabled, exa_fetch_contents,
                        exa_search_fallback, exa_agent_verify_catalysts,
                        format_exa_catalyst_block)
@@ -86,6 +86,17 @@ WATCHLIST_FILE = Path(os.getenv("WATCHLIST_FILE") or (Path(__file__).parent / "w
 _PROXY = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
 SESSION = requests.Session()
 SESSION.proxies = {"http": _PROXY, "https": _PROXY}
+_ORIG_SESSION = SESSION
+
+
+def _http_session() -> requests.Session:
+    if (
+        SESSION is not _ORIG_SESSION
+        or "get" in getattr(SESSION, "__dict__", {})
+        or "post" in getattr(SESSION, "__dict__", {})
+    ):
+        return SESSION
+    return get_thread_session(proxy_url=_PROXY or None)
 # feedparser 内部使用 urllib，通过环境变量注入代理
 if _PROXY:
     os.environ.setdefault("HTTP_PROXY",  _PROXY)
@@ -221,7 +232,7 @@ def fetch_quotes(symbols: list) -> dict:
     for i in range(0, len(symbols), batch_size):
         chunk = symbols[i:i + batch_size]
         url = CNBC_QUOTE_URL.format(syms="|".join(chunk))
-        resp = SESSION.get(url, headers={"User-Agent": _UA}, timeout=20)
+        resp = _http_session().get(url, headers={"User-Agent": _UA}, timeout=20)
         resp.raise_for_status()
         data = resp.json()
         quotes = data.get("FormattedQuoteResult", {}).get("FormattedQuote", [])
@@ -328,7 +339,7 @@ def _fetch_crypto_perp_metrics(spot_chg_map: dict[str, float | None] | None = No
     out: dict = {}
     for ccy, inst in (("BTC", "BTC-USDT-SWAP"), ("ETH", "ETH-USDT-SWAP")):
         try:
-            r_fr = SESSION.get(
+            r_fr = _http_session().get(
                 f"https://www.okx.com/api/v5/public/funding-rate?instId={inst}",
                 headers={"User-Agent": _UA},
                 timeout=8,
@@ -341,7 +352,7 @@ def _fetch_crypto_perp_metrics(spot_chg_map: dict[str, float | None] | None = No
 
             oi_chg_str = "未知"
             try:
-                r_oi = SESSION.get(
+                r_oi = _http_session().get(
                     f"https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume?ccy={ccy}&period=1H",
                     headers={"User-Agent": _UA},
                     timeout=8,
@@ -377,7 +388,7 @@ def _fetch_crypto_perp_metrics(spot_chg_map: dict[str, float | None] | None = No
 
     if len(out) < 2:
         try:
-            r_hl = SESSION.post(
+            r_hl = _http_session().post(
                 "https://api.hyperliquid.xyz/info",
                 json={"type": "metaAndAssetCtxs"},
                 headers={"User-Agent": _UA},
@@ -411,7 +422,7 @@ def fetch_crypto_snapshot() -> dict:
             "?ids=bitcoin,ethereum,solana,binancecoin,ripple,hyperliquid"
             "&vs_currencies=usd&include_24hr_change=true"
         )
-        resp = SESSION.get(url, headers=cg_headers, timeout=15)
+        resp = _http_session().get(url, headers=cg_headers, timeout=15)
         resp.raise_for_status()
         pdata = resp.json()
         btc_chg_num = pdata.get("bitcoin", {}).get("usd_24h_change")
@@ -444,8 +455,8 @@ def fetch_crypto_snapshot() -> dict:
         "bull_bear_label": "未知",
     }
     try:
-        resp = SESSION.get("https://api.coingecko.com/api/v3/global",
-                           headers=cg_headers, timeout=15)
+        resp = _http_session().get("https://api.coingecko.com/api/v3/global",
+                                   headers=cg_headers, timeout=15)
         resp.raise_for_status()
         d = resp.json().get("data", {})
         btc_dom = d.get("market_cap_percentage", {}).get("btc", 0) or 0
@@ -475,7 +486,7 @@ def fetch_crypto_snapshot() -> dict:
 
     fear_val, fear_label = "未知", "未知"
     try:
-        resp = SESSION.get("https://api.alternative.me/fng/", timeout=10)
+        resp = _http_session().get("https://api.alternative.me/fng/", timeout=10)
         resp.raise_for_status()
         item = resp.json()["data"][0]
         fear_val, fear_label = item["value"], item["value_classification"]
@@ -483,7 +494,7 @@ def fetch_crypto_snapshot() -> dict:
         print(f"[WARN] 恐惧贪婪主源(alternative.me)失败: {e}，改用 CMC 备用源", file=sys.stderr)
         try:
             now_ts = int(time.time())
-            resp = SESSION.get(
+            resp = _http_session().get(
                 "https://api.coinmarketcap.com/data-api/v3/fear-greed/chart"
                 f"?start={now_ts - 86400 * 2}&end={now_ts}",
                 headers={"User-Agent": _UA}, timeout=10)
@@ -978,9 +989,7 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
     """拉取腾讯 220 日美股日 K，计算双维度趋势(MA50/MA200 + MA20/HV20标准化Z-score)、HV20/VRP、RVOL、RSI(14) 与布林 %B，并校验 K 线日期。"""
     out: dict = {}
     rvols: dict = {}
-    s = requests.Session()
-    s.trust_env = False
-    s.proxies = {}
+    s = get_thread_session(direct=True)
     for cnbc_sym, (gt_code, label) in _US_MA_MAP.items():
         klines = None
         last_err = None
@@ -1268,7 +1277,7 @@ def fetch_financial_events(
         if not dt_str:
             return out_act
         try:
-            r = SESSION.get(
+            r = _http_session().get(
                 f"https://api.nasdaq.com/api/calendar/economicevents?date={dt_str}",
                 headers=headers,
                 timeout=12,
@@ -1302,7 +1311,7 @@ def fetch_financial_events(
         day_earn: list[dict] = []
         day_econ: list[dict] = []
         try:
-            r = SESSION.get(
+            r = _http_session().get(
                 f"https://api.nasdaq.com/api/calendar/earnings?date={dt_str}",
                 headers=headers,
                 timeout=12,
@@ -1333,7 +1342,7 @@ def fetch_financial_events(
             pass
 
         try:
-            r2 = SESSION.get(
+            r2 = _http_session().get(
                 f"https://api.nasdaq.com/api/calendar/economicevents?date={dt_str}",
                 headers=headers,
                 timeout=12,
