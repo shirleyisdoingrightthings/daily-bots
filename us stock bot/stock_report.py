@@ -1621,7 +1621,7 @@ def _exa_macro_surprise_check(
 
 
 # ===== 汇总抓取 =====
-def gather() -> dict:
+def gather(*, skip_if_session: str = "") -> dict | None:
     print("📈 抓取行情...", file=sys.stderr)
     custom_wl = load_custom_watchlist()
     custom_wl_syms = custom_wl["all_symbols"] if custom_wl else []
@@ -1649,6 +1649,8 @@ def gather() -> dict:
         print("[WARN] 推不出收盘交易日，视为行情抓取失败", file=sys.stderr)
         return None
     print(f"  最近收盘交易日: {sess}", file=sys.stderr)
+    if skip_if_session and sess == skip_if_session:
+        return {"skipped_session": sess, "session": sess}
 
     print("\n📡 抓取 RSS 源...", file=sys.stderr)
     entries = []
@@ -1991,20 +1993,21 @@ def run_fetch() -> int:
         print(f"=== SKIP_PROXY === {_PROXY}")
         return 0
 
-    data = gather()
+    # 同一个收盘场次只播一次：北京时间周日/周一没有新场次，
+    # 美股假期同理。这是本 bot 特有的幂等条件，比"今天是否跑过"更准确。
+    try:
+        last = LAST_SESSION.read_text(encoding="utf-8").strip()
+    except Exception:
+        last = ""
+
+    data = gather(skip_if_session=last)
     if data is None:
         print("=== SKIP_NO_QUOTES ===")
         write_log("WARN", "行情数据抓取失败，跳过本次发送，等待下次运行")
         return 0
 
-    # 同一个收盘场次只播一次：北京时间周日/周一没有新场次，
-    # 美股假期同理。这是本 bot 特有的幂等条件，比"今天是否跑过"更准确。
     sess = data["session"]
-    try:
-        last = LAST_SESSION.read_text(encoding="utf-8").strip()
-    except Exception:
-        last = ""
-    if sess and sess == last:
+    if data.get("skipped_session") or (sess and sess == last):
         print(f"=== SKIP_NO_NEW_SESSION === {sess}")
         write_log("WARN", f"无有效新闻（{sess} 收盘已播报过，无新交易日）")
         return 0
