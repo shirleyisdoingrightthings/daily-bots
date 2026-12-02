@@ -350,13 +350,15 @@ def build_ai_context(all_entries: list) -> tuple:
         src = getattr(entry, "__src", "?")
         kept_per_source[src] = kept_per_source.get(src, 0) + 1
         picked.append((title, original_url, original_url.lower(), snippet))
+        if len(picked) >= 28:
+            break
 
     # best-effort 并发抓正文全文；抓到用正文，失败/被墙/过短则回退 RSS 摘要。
     # 全程零 API、纯 HTTP，抓不到不影响出稿。
     def _material(item):
         title, url, url_lower, snippet = item
-        body = fetch_article_text(url)          # "" 表示失败/过短
-        text = body if body else snippet[:500]
+        body = fetch_article_text(url, max_chars=950)          # "" 表示失败/过短
+        text = body[:950] if body else snippet[:500]
         src  = "正文" if body else "摘要"
         return f"[原始英文标题] {title}\n[链接] {url}\n[来源域名] {url_lower}\n[正文/摘要（{src}）] {text}\n----"
 

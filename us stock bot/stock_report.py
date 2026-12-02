@@ -602,8 +602,8 @@ def build_news_context(
 
     def _material(item):
         title, url, src, snippet, pub_date = item
-        body = fetch_article_text(url)
-        text = body if body else snippet[:500]
+        body = fetch_article_text(url, max_chars=900)
+        text = body[:900] if body else snippet[:500]
         kind = "正文" if body else "摘要"
         return {"src": src, "title": title, "url": url, "text": text, "kind": kind, "pub_date": pub_date}
 
@@ -638,12 +638,12 @@ def build_news_context(
             short_rows.sort(key=_exa_row_prio)
             target_rows = short_rows[:8]
             if target_rows:
-                exa_bodies = exa_fetch_contents([r["url"] for r in target_rows], max_chars=1800)
+                exa_bodies = exa_fetch_contents([r["url"] for r in target_rows], max_chars=900)
                 upgraded = 0
                 for r in target_rows:
                     got = exa_bodies.get(url_key(r["url"]))
                     if got and len(got) >= 300:
-                        r["text"] = got
+                        r["text"] = got[:900]
                         r["kind"] = "Exa补全正文"
                         upgraded += 1
                 if upgraded:
@@ -751,7 +751,7 @@ def build_news_context(
                 stale_earn_tag = f"\n[⚠️ T-1 滞后财报提示] 发布于 {r['pub_date']}（早于收盘日 {session_str}），中小盘请勿入选"
             lines.append(
                 f"[原始英文标题] {r['title']}\n[发布日期] {r.get('pub_date', '?')}\n[链接] {r['url']}\n[媒体] {r['src']}{wl_tag}{stale_earn_tag}\n"
-                f"[正文/摘要（{r['kind']}）] {r['text']}\n----"
+                f"[正文/摘要（{r['kind']}）] {r['text'].strip()[:900]}\n----"
             )
     return lines, kept_per_source, drops
 

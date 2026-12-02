@@ -1123,24 +1123,74 @@ def proxy_ok(configured: str | None, session=None) -> tuple[bool, str | None]:
     return True, resolved
 
 
-def emit_fetch_output(lines, save_to=None) -> str:
-    """把 fetch 阶段要给 routine 的全部 stdout 一次性打出去，同时落盘一份。
+def emit_fetch_output(lines, save_to=None, *, print_full: bool | None = None) -> str:
+    """把 fetch 阶段内容落盘到 save_to，并向 stdout 输出精简摘要或完整内容。
 
-    起因：fetch 的 context 此前只走 stdout，调用方一旦截断（tail/head）或进程
-    中途断掉，这一轮抓来的素材就没了，只能重打一遍外部 API。落盘之后，写稿失败
-    重写、auto_repair 复现、事后复盘都能直接读文件。
+    当 save_to 落盘成功且 payload 包含 ``=== CONTEXT_BEGIN ===`` 时，默认只向 stdout
+    打印 ``=== CONTEXT_BEGIN ===`` 之前的全部状态行、任意 ``=== SOURCE_ALERT ===`` 块，
+    以及一行 ``=== CONTEXT_SAVED ===`` 指针；由调用方用 read_file 读取完整上下文，避免
+    40–122 KB 原文在 stdout 重复打印与截断。
 
-    落盘失败只在 stderr 抱怨一句，绝不影响正常输出——它是附带品，不是主路径。"""
+    若 print_full=True、环境变量 BOT_PRINT_FULL_CONTEXT=1、未传/落盘失败或不含
+    ``=== CONTEXT_BEGIN ===``（如 SKIP/NO_NEWS 等短标记），则原样打印完整 payload。"""
     payload = "\n".join(str(x) for x in lines)
-    print(payload)
+    saved_ok = False
+    path = None
     if save_to:
         try:
             path = Path(save_to)
             path.parent.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             path.write_text(f"# fetch 生成于 {stamp}\n{payload}\n", encoding="utf-8")
+            saved_ok = True
         except Exception as e:
             print(f"  ⚠️ context 落盘失败（不影响本次输出）：{e}", file=sys.stderr)
+
+    if (
+        print_full is True
+        or os.getenv("BOT_PRINT_FULL_CONTEXT") == "1"
+        or not saved_ok
+        or "=== CONTEXT_BEGIN ===" not in payload
+    ):
+        print(payload)
+        return payload
+
+    payload_lines = payload.splitlines()
+    ctx_begin_idx = next(
+        (i for i, line in enumerate(payload_lines) if line.strip() == "=== CONTEXT_BEGIN ==="),
+        None,
+    )
+    if ctx_begin_idx is None:
+        print(payload)
+        return payload
+
+    summary_lines: list[str] = list(payload_lines[:ctx_begin_idx])
+
+    # 若在 === CONTEXT_END === 之后还附带 === SOURCE_ALERT ===，一并透传到 stdout
+    ctx_end_idx = next(
+        (i for i in range(ctx_begin_idx + 1, len(payload_lines)) if payload_lines[i].strip() == "=== CONTEXT_END ==="),
+        len(payload_lines) - 1,
+    )
+    in_alert = False
+    for line in payload_lines[ctx_end_idx + 1 :]:
+        stripped = line.strip()
+        if stripped.startswith("=== SOURCE_ALERT ==="):
+            in_alert = True
+            summary_lines.append(line)
+            continue
+        if in_alert:
+            if stripped == "=== SOURCE_ALERT_END ===":
+                summary_lines.append(line)
+                in_alert = False
+            elif stripped.startswith("==="):
+                in_alert = False
+            else:
+                summary_lines.append(line)
+
+    n_bytes = len(payload.encode("utf-8"))
+    n_lines = payload.count("\n") + 1
+    summary_lines.append(f"=== CONTEXT_SAVED === {path} ({n_bytes} bytes, {n_lines} lines)")
+    print("\n".join(summary_lines))
     return payload
 
 

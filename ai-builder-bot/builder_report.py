@@ -81,6 +81,9 @@ PER_BUILDER_CAP = int(os.getenv("BUILDER_PER_ACCOUNT_CAP", "4"))
 WINDOW_H = int(os.getenv("BUILDER_WINDOW_H", "24"))
 LIST_SCAN_LIMIT = int(os.getenv("BUILDER_LIST_SCAN_LIMIT", "300"))
 INCLUDE_REPLIES = os.getenv("BUILDER_INCLUDE_REPLIES", "0") == "1"
+MAX_CONTEXT_TWEETS = 30
+_ARTICLE_EXCERPT_CHARS = 3500
+_EXT_BLOG_EXCERPT_CHARS = 1500
 
 FEISHU_WEBHOOK = os.getenv("FEISHU_WEBHOOK", "")
 
@@ -634,7 +637,7 @@ def _fetch_x_list_twitterapi(
                 "isQuote": bool(t.get("quoted_tweet") or t.get("quotedTweet")),
                 "has_article": has_art,
                 "article_title": art_title,
-                "article_full_text": initial_full[:15000] if art_has_blocks else "",
+                "article_full_text": initial_full[:_ARTICLE_EXCERPT_CHARS] if art_has_blocks else "",
                 "ext_urls": ext_urls,
                 "ext_excerpts": [],
                 "top_replies": [],
@@ -667,12 +670,12 @@ def _fetch_x_list_twitterapi(
     enriched_blogs = 0
     enriched_replies = 0
     if enrich_details and rows:
-        article_rows = [r for r in rows if r.get("has_article") and not r.get("article_full_text")][:8]
+        article_rows = [r for r in rows if r.get("has_article") and not r.get("article_full_text")][:6]
         for r in article_rows:
             try:
                 a_title, full_art = _fetch_twitterapi_article(str(r["id"]), api_key)
                 if full_art:
-                    r["article_full_text"] = full_art[:15000]
+                    r["article_full_text"] = full_art[:_ARTICLE_EXCERPT_CHARS]
                     if a_title and not r.get("article_title"):
                         r["article_title"] = a_title
                     enriched_articles += 1
@@ -720,15 +723,15 @@ def _fetch_x_list_twitterapi(
                 if uk and uk not in seen_ext:
                     seen_ext.add(uk)
                     ext_tasks.append((r, u))
-                if len(ext_tasks) >= 15:
+                if len(ext_tasks) >= 8:
                     break
-            if len(ext_tasks) >= 15:
+            if len(ext_tasks) >= 8:
                 break
 
         if ext_tasks:
             with ThreadPoolExecutor(max_workers=5) as ex:
                 fut_map = [
-                    (r, u, ex.submit(fetch_article_text, u, 10, 4000, 180))
+                    (r, u, ex.submit(fetch_article_text, u, 10, _EXT_BLOG_EXCERPT_CHARS, 180))
                     for r, u in ext_tasks
                 ]
                 for r, u, fut in fut_map:
@@ -791,6 +794,8 @@ def _format_context(rows: list[dict], stats: dict) -> str:
 
     fetched_at = stats["fetched_at"]
     backend_label = stats.get("backend") or "x_list"
+    shown_rows = rows[:MAX_CONTEXT_TWEETS]
+    omitted = len(rows) - len(shown_rows)
     lines = [
         f"【抓取模式】X List 直连 / {backend_label}（List ID: {stats['list_id']}，回看窗口 {WINDOW_H}h，抓取时间 {fetched_at.strftime('%Y-%m-%d %H:%M')} UTC）",
         f"【推文实际时间区间】{span}",
@@ -800,10 +805,12 @@ def _format_context(rows: list[dict], stats: dict) -> str:
         f"深抓评论区 {stats.get('enriched_replies', 0)} 帖、X 长文 {stats.get('enriched_articles', 0)} 篇、外链正文 {stats.get('enriched_blogs', 0)} 篇）",
         "",
         "排序规则：按综合讨论热度分（赞 + 评×12 + 转×3 + 引×8，参照 HN 高赞高讨论逻辑）由高到低排列；赞/转/回均为 X 真实互动量，可照实写。",
-        "",
     ]
+    if omitted > 0:
+        lines.append(f"（已按热度分截取前 {len(shown_rows)} 条输出，其余 {omitted} 条低热度推文已省略）")
+    lines.append("")
 
-    for i, x in enumerate(rows, 1):
+    for i, x in enumerate(shown_rows, 1):
         when = _iso(x["createdAt"])
         when_s = when.strftime("%m-%d %H:%M UTC") if when else x["createdAt"]
         flags = []
@@ -833,10 +840,10 @@ def _format_context(rows: list[dict], stats: dict) -> str:
         if x.get("article_full_text"):
             a_title = x.get("article_title") or "X Article"
             lines.append(f"[X Article 全文摘录（《{a_title}》，直接归属上面的 [原推] 链接，正文勿另挂 x.com/i/article 链接）]:")
-            lines.append(x["article_full_text"])
+            lines.append(str(x["article_full_text"])[:_ARTICLE_EXCERPT_CHARS])
         for ext_u, ext_txt in x.get("ext_excerpts") or []:
             lines.append(f"[外链技术博客/文档链接] {ext_u}")
-            lines.append(f"[外链正文摘录]:\n{ext_txt}")
+            lines.append(f"[外链正文摘录]:\n{str(ext_txt)[:_EXT_BLOG_EXCERPT_CHARS]}")
         lines.append("")
 
     return "\n".join(lines)

@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -158,6 +160,62 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
                 self.assertIn("禁用「后续：」前缀", ctx)
                 self.assertNotIn("则以「后续：」切入", ctx)
 
+    def test_emit_fetch_output_prints_markers_only_when_saved_and_keeps_full_on_disk(self):
+        big_body = "BODY_PAYLOAD_MARKER_" + ("X" * 60000)
+        lines = [
+            "=== FETCH_OK ===",
+            "今天日期：2026-12-02",
+            "=== SOURCE_ALERT ===",
+            "example.com 已连续 3 天零产",
+            "=== SOURCE_ALERT_END ===",
+            "=== CONTEXT_BEGIN ===",
+            big_body,
+            "=== CONTEXT_END ===",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = Path(tmp) / "last_context.txt"
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PRINT_FULL_CONTEXT": ""}), contextlib.redirect_stdout(buf):
+                ret = bu.emit_fetch_output(lines, save_to=save_path)
+            stdout_text = buf.getvalue()
+            self.assertIn("=== FETCH_OK ===", stdout_text)
+            self.assertIn("=== SOURCE_ALERT ===", stdout_text)
+            self.assertIn("example.com 已连续 3 天零产", stdout_text)
+            self.assertIn(f"=== CONTEXT_SAVED === {save_path}", stdout_text)
+            self.assertNotIn("BODY_PAYLOAD_MARKER_", stdout_text)
+            self.assertNotIn("=== CONTEXT_BEGIN ===", stdout_text)
+            self.assertIn("BODY_PAYLOAD_MARKER_", ret)
+            disk_text = save_path.read_text(encoding="utf-8")
+            self.assertIn(big_body, disk_text)
+
+            # Post-CONTEXT_END SOURCE_ALERT should also be preserved in summary stdout
+            trailing_alert_lines = [
+                "=== FETCH_OK ===",
+                "=== CONTEXT_BEGIN ===",
+                big_body,
+                "=== CONTEXT_END ===",
+                "=== SOURCE_ALERT ===",
+                "trailing-source.com 连续 3 天零产",
+                "=== SOURCE_ALERT_END ===",
+            ]
+            buf_trail = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PRINT_FULL_CONTEXT": ""}), contextlib.redirect_stdout(buf_trail):
+                bu.emit_fetch_output(trailing_alert_lines, save_to=save_path)
+            self.assertIn("trailing-source.com 连续 3 天零产", buf_trail.getvalue())
+            self.assertNotIn("BODY_PAYLOAD_MARKER_", buf_trail.getvalue())
+
+            # BOT_PRINT_FULL_CONTEXT=1 prints full body
+            buf_full = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PRINT_FULL_CONTEXT": "1"}), contextlib.redirect_stdout(buf_full):
+                bu.emit_fetch_output(lines, save_to=save_path)
+            self.assertIn(big_body, buf_full.getvalue())
+
+            # Marker-only lines print verbatim
+            buf_skip = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PRINT_FULL_CONTEXT": ""}), contextlib.redirect_stdout(buf_skip):
+                bu.emit_fetch_output(["=== SKIP_ALREADY_RAN ==="], save_to=save_path)
+            self.assertEqual(buf_skip.getvalue().strip(), "=== SKIP_ALREADY_RAN ===")
+
 
 class TestAIDailyAndCrossPlatformUpgrades(unittest.TestCase):
     def test_strip_tldr_read_time_and_clean_link(self):
@@ -272,6 +330,55 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
         self.assertEqual(len(summary_lines), 2)
         self.assertTrue(summary_lines[0].startswith("① Hugging Face"))
         self.assertTrue(summary_lines[1].startswith("② 不用装新 App"))
+
+    def test_format_context_caps_tweets_and_excerpts(self):
+        rows = []
+        for idx in range(35):
+            rows.append({
+                "id": str(1000 + idx),
+                "handle": f"builder{idx}",
+                "name": f"Builder {idx}",
+                "bio": "AI engineer",
+                "url": f"https://x.com/builder{idx}/status/{1000 + idx}",
+                "text": f"Tweet body {idx}",
+                "createdAt": "2026-12-02T01:00:00+00:00",
+                "likes": 100 - idx,
+                "replies": 10,
+                "retweets": 5,
+                "quotes": 1,
+                "heat_score": 200 - idx,
+                "isQuote": False,
+                "has_article": idx == 0,
+                "article_title": "Long Art" if idx == 0 else "",
+                "article_full_text": ("A" * 5000) if idx == 0 else "",
+                "ext_excerpts": [("https://example.com/blog", "B" * 3000)] if idx == 1 else [],
+                "top_replies": [],
+                "is_repeat_ext": False,
+                "is_icymi": False,
+            })
+        stats = {
+            "backend": "twitterapi.io",
+            "list_id": 123,
+            "builders": 35,
+            "scanned": 50,
+            "dropped_rt": 5,
+            "dropped_reply": 5,
+            "dropped_old": 5,
+            "dropped_dup": 0,
+            "dropped_cap": 0,
+            "enriched_replies": 0,
+            "enriched_articles": 1,
+            "enriched_blogs": 1,
+            "fetched_at": datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc),
+        }
+        ctx = br._format_context(rows, stats)
+        self.assertIn("--- 30. @builder29", ctx)
+        self.assertNotIn("--- 31. @builder30", ctx)
+        self.assertIn("其余 5 条低热度推文已省略", ctx)
+        self.assertIn("A" * 3500, ctx)
+        self.assertNotIn("A" * 3501, ctx)
+        self.assertIn("B" * 1500, ctx)
+        self.assertNotIn("B" * 1501, ctx)
 
 
 class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
