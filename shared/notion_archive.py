@@ -29,6 +29,12 @@ import requests
 from datetime import datetime
 from pathlib import Path
 
+_SHARED_DIR = Path(__file__).resolve().parent
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+
+from env_loader import read_env_value  # noqa: E402
+
 # 常量定义
 DEFAULT_DATABASE_ID = ""
 NOTION_VERSION = "2022-06-28"
@@ -37,19 +43,11 @@ TEXT_LIMIT = 2000
 
 def _read_dotenv_value(var_name: str) -> str:
     """按环境变量 -> shared/.env -> 仓库根目录 .env 顺序读取配置值。"""
-    val = os.getenv(var_name, "").strip()
-    if val:
-        return val
     shared_dir = Path(__file__).resolve().parent
-    for env_path in (shared_dir / ".env", shared_dir.parent / ".env"):
-        if env_path.exists():
-            for line in env_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith(f"{var_name}="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
-    return ""
+    return read_env_value(
+        var_name,
+        dotenv_paths=(shared_dir / ".env", shared_dir.parent / ".env"),
+    )
 
 
 # 从环境变量或 .env 获取专属归档 API KEY 与 Database ID

@@ -117,6 +117,29 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
         rising = [100.0 + i for i in range(25)]
         self.assertEqual(asr._calc_wilder_rsi(rising, 14), 100.0)
 
+    def test_us_and_a_share_quant_math_parity(self):
+        us_dir = str(REPO_ROOT / "us stock bot")
+        if us_dir not in sys.path:
+            sys.path.insert(0, us_dir)
+        import stock_report as sr
+
+        flat_20 = [100.0] * 20
+        self.assertEqual(sr._compute_rsi14(flat_20), 50.0)
+        self.assertEqual(asr._calc_wilder_rsi(flat_20, 14), 50.0)
+        self.assertIsNone(sr._compute_bollinger_20(flat_20))
+        self.assertIsNone(asr._calc_bollinger_pct_b(flat_20, 20, 2.0))
+
+        series = [100.0 + (i % 5) * 1.5 - (i % 3) * 0.7 for i in range(30)]
+        self.assertAlmostEqual(sr._compute_rsi14(series), asr._calc_wilder_rsi(series, 14), places=9)
+        self.assertAlmostEqual(sr._compute_hv20(series), asr._calc_hv20(series), places=9)
+        us_bb = sr._compute_bollinger_20(series)
+        cn_bb = asr._calc_bollinger_pct_b(series, 20, 2.0)
+        self.assertIsNotNone(us_bb)
+        self.assertIsNotNone(cn_bb)
+        self.assertAlmostEqual(us_bb[3], cn_bb[0], places=9)
+        self.assertAlmostEqual(us_bb[1], cn_bb[1], places=9)
+        self.assertAlmostEqual(us_bb[2], cn_bb[2], places=9)
+
     def test_fetch_ma_trend_detail_z_vol_and_intraday_rvol_scaling(self):
         # Build 60 synthetic daily bars ending on 2026-11-27
         bars = []

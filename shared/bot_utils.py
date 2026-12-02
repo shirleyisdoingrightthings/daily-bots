@@ -50,6 +50,7 @@ import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 try:
@@ -175,6 +176,38 @@ def redact_secrets(text: str) -> str:
     return s
 
 
+DEFAULT_BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+
+
+def atomic_write_text(path, text: str) -> Path:
+    """通过同目录临时文件 + os.replace 原子写入文本，失败时自动清理临时文件。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
+            tmp_fh.write(text)
+            tmp_fh.flush()
+            os.fsync(tmp_fh.fileno())
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return p
+
+
+def atomic_json_write(path, data, *, indent=2) -> Path:
+    """将对象序列化为 JSON 并通过 atomic_write_text 原子写入目标路径。"""
+    payload = json.dumps(data, ensure_ascii=False, indent=indent)
+    return atomic_write_text(path, payload)
+
+
 def atomic_json_update(path, mutator, *, indent=None):
     """使用独立 .lock 文件锁 + 临时文件 os.replace 原子更新 JSON 状态文件。
 
@@ -197,20 +230,7 @@ def atomic_json_update(path, mutator, *, indent=None):
             except Exception:
                 data = {}
             new_data = mutator(data)
-            payload = json.dumps(new_data, ensure_ascii=False, indent=indent)
-            fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tmp_fh:
-                    tmp_fh.write(payload)
-                    tmp_fh.flush()
-                    os.fsync(tmp_fh.fileno())
-                os.replace(tmp_name, p)
-            except Exception:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+            atomic_json_write(p, new_data, indent=indent)
             return new_data
         finally:
             if fcntl is not None:
@@ -290,10 +310,7 @@ def with_retry(max_retries: int = 3, base_delay: float = 5,
 # 因此代理由调用方（脚本/launchd plist）通过环境变量注入即可。
 # 单个源失败时返回 []，避免一个坏源拖垮整次运行。
 
-_RSS_UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-)
+_RSS_UA = DEFAULT_BROWSER_UA
 
 
 def fetch_rss(feed_url: str, limit: int = 10, timeout: int = 30,
@@ -1181,10 +1198,11 @@ def make_pending_saver(cache_file):
     cache_file = Path(cache_file)
 
     def save_pending(messages: list) -> None:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(cache_file, "w", encoding="utf-8") as f:
-            json.dump({"ts": datetime.now().isoformat(), "messages": messages},
-                      f, ensure_ascii=False)
+        atomic_json_write(
+            cache_file,
+            {"ts": datetime.now().isoformat(), "messages": messages},
+            indent=None,
+        )
 
     return save_pending
 
@@ -1484,21 +1502,41 @@ def validate_draft_freshness_and_identity(
     return True, ""
 
 
-def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_urls,
-                         webhook, write_log, save_pending,
-                         link_label: str = "原帖",
-                         source_name: str | None = None,
-                         expected_title_markers: tuple[str, ...] = (),
-                         record_all_hrefs: bool = False,
-                         date_str: str | None = None) -> int:
-    """读取写好的单份稿件 → 新鲜度与原帖闸门 → 推飞书 → 归档去重 → 写日志。
-
-    source_name 显式指定 Notion 信源与账本键名；留空时兼容旧调用回退 link_label。
-    返回值即进程退出码：0 成功或当天已跑过，1 失败。
-    """
+def deliver_report(
+    draft_path,
+    *,
+    log_file,
+    cache_file,
+    fetch_meta,
+    webhook: str,
+    source_name: str,
+    write_log,
+    save_pending,
+    expected_title_markers: tuple[str, ...] = (),
+    require_hrefs: bool = True,
+    require_x_links: bool = False,
+    link_label: str = "原帖",
+    report_type: str | Callable[[dict], str] = "日报",
+    archive_dir: Path | None = None,
+    date_str: str | None = None,
+    sent_urls=None,
+    record_all_hrefs: bool = False,
+    extra_metrics: dict | None = None,
+    exclude_meta_metric_keys: tuple[str, ...] = (),
+    on_after_send: Callable[[str, list[str], dict, str], None] | None = None,
+    already_ran_today_fn=None,
+    validate_draft_fn=None,
+    send_feishu_fn=None,
+    archive_and_sync_notion_fn=None,
+    record_daily_ledger_fn=None,
+    record_sent_urls_fn=None,
+    now_fn=None,
+) -> int:
+    """单份稿件统一发稿流水线：幂等检查 → 新鲜度与链接闸门 → 推飞书 → 去重/账本/钩子 → 归档 Notion → 写日志。"""
     t0 = time.time()
 
-    if already_ran_today(log_file):
+    _already_ran = already_ran_today_fn or already_ran_today
+    if _already_ran(log_file):
         print("今天已成功运行过，跳过发送。如需强制请设置 FORCE_RUN=1。", file=sys.stderr)
         return 0
 
@@ -1513,31 +1551,33 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
 
     report = sanitize_html(report)
 
-    ok_gate, gate_err = validate_draft_freshness_and_identity(
+    _validate = validate_draft_fn or validate_draft_freshness_and_identity
+    ok_gate, gate_err = _validate(
         draft_path,
         report,
         fetch_meta_path=Path(fetch_meta),
         webhook=webhook,
         expected_title_markers=expected_title_markers,
-        require_hrefs=True,
+        require_hrefs=require_hrefs,
     )
     if not ok_gate:
         write_log("FAIL", gate_err)
         return 1
 
-    # 出稿硬约束：一份没有原帖直链的播报等于二手转述，宁可不发也不发一份只有
-    # 转述的。这条闸门是这两个 bot 存在的理由，别为了"至少发出去"而放宽。
     hrefs = extract_hrefs(report)
     x_links = [u for u in hrefs if X_POST_RE.search(u)]
-    if not x_links:
-        write_log("FAIL",
-                  f"稿件里没有任何 x.com {link_label}链接，拒绝发送（见 prompt.md 的硬性要求）")
+    if require_x_links and not x_links:
+        write_log(
+            "FAIL",
+            f"稿件里没有任何 x.com {link_label}链接，拒绝发送（见 prompt.md 的硬性要求）",
+        )
         return 1
 
     save_pending([report])
     print("📨 推送到飞书...", file=sys.stderr)
+    _send = send_feishu_fn or (lambda txt: send_feishu(txt, webhook))
     try:
-        sent = send_feishu(report, webhook)
+        sent = _send(report)
     except Exception as exc:
         err = redact_secrets(f"飞书推送失败：{exc}")
         write_log("FAIL", err)
@@ -1551,38 +1591,108 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
     except Exception:
         meta = {"log_summary": "", "metrics": {}}
 
+    _now = now_fn or datetime.now
     doc_date = (
         date_str
         or extract_report_date(report)
         or meta.get("fetch_date")
-        or datetime.now().strftime("%Y-%m-%d")
+        or meta.get("date_str")
+        or _now().strftime("%Y-%m-%d")
     )
 
-    # 先落盘去重档案与跨 Bot 当日账本，确保下游流水线 Bot 即时可见最新状态
-    resolved_source = source_name or "🔥 X 热点 & AI Builder"
-    urls_to_record = list(hrefs) if record_all_hrefs else list(x_links)
-    total = record_sent_urls(sent_urls, urls_to_record)
-    record_daily_ledger(resolved_source, report, hrefs, date_str=doc_date)
-    print(f"  ✓ 已归档 {len(x_links)} 条{link_label}链接用于跨天去重（档案共 {total} 条）", file=sys.stderr)
+    _record_sent = record_sent_urls_fn or record_sent_urls
+    _record_ledger = record_daily_ledger_fn or record_daily_ledger
 
-    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并保留本地日期归档
-    notion_meta = archive_and_sync_notion(
+    if sent_urls is not None:
+        urls_to_record = list(hrefs) if (record_all_hrefs or not require_x_links) else list(x_links)
+        if urls_to_record:
+            total = _record_sent(sent_urls, urls_to_record)
+            if require_x_links:
+                print(
+                    f"  ✓ 已归档 {len(x_links)} 条{link_label}链接用于跨天去重（档案共 {total} 条）",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"  ✓ 已归档 {len(urls_to_record)} 条链接用于跨天去重（档案共 {total} 条）",
+                    file=sys.stderr,
+                )
+
+    if on_after_send is not None:
+        on_after_send(report, hrefs, meta, doc_date)
+
+    _record_ledger(source_name, report, hrefs, date_str=doc_date)
+
+    resolved_type = report_type(meta) if callable(report_type) else report_type
+    _archive = archive_and_sync_notion_fn or archive_and_sync_notion
+    notion_meta = _archive(
         report,
-        resolved_source,
+        source_name,
         date_str=doc_date,
-        archive_dir=draft_path.parent / "archive",
+        archive_dir=archive_dir or (draft_path.parent / "archive"),
         archive_filename=f"{doc_date}.txt",
+        report_type=resolved_type,
     )
     notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
+
     duration = round(time.time() - t0, 1)
-    write_log("OK",
-              f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功"
-              f"（{sent} 条 / {len(report)}字 / {len(x_links)} 条{link_label}）{notion_tag}",
-              metrics={**meta.get("metrics", {}), **notion_meta, "ai_calls": 0,
-                       "duration_s": duration, "report_chars": len(report),
-                       "x_links": len(x_links),
-                       "source": "antigravity"})
+    raw_meta_metrics = meta.get("metrics", {}) or {}
+    if exclude_meta_metric_keys:
+        base_metrics = {
+            k: v for k, v in raw_meta_metrics.items() if k not in exclude_meta_metric_keys
+        }
+    else:
+        base_metrics = dict(raw_meta_metrics)
+    final_metrics = {
+        **base_metrics,
+        **notion_meta,
+        **(extra_metrics or {}),
+        "duration_s": duration,
+        "report_chars": len(report),
+    }
+    if require_x_links:
+        final_metrics["x_links"] = len(x_links)
+
+    x_part = f" / {len(x_links)} 条{link_label}" if require_x_links else ""
+    write_log(
+        "OK",
+        f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功"
+        f"（{sent} 条 / {len(report)}字{x_part}）{notion_tag}",
+        metrics=final_metrics,
+    )
     return 0
+
+
+def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_urls,
+                         webhook, write_log, save_pending,
+                         link_label: str = "原帖",
+                         source_name: str | None = None,
+                         expected_title_markers: tuple[str, ...] = (),
+                         record_all_hrefs: bool = False,
+                         date_str: str | None = None) -> int:
+    """读取写好的单份稿件 → 新鲜度与原帖闸门 → 推飞书 → 归档去重 → 写日志。
+
+    source_name 显式指定 Notion 信源与账本键名；留空时兼容旧调用回退 link_label。
+    返回值即进程退出码：0 成功或当天已跑过，1 失败。
+    """
+    return deliver_report(
+        draft_path,
+        log_file=log_file,
+        cache_file=cache_file,
+        fetch_meta=fetch_meta,
+        webhook=webhook,
+        source_name=source_name or "🔥 X 热点 & AI Builder",
+        write_log=write_log,
+        save_pending=save_pending,
+        expected_title_markers=expected_title_markers,
+        require_hrefs=True,
+        require_x_links=True,
+        link_label=link_label,
+        sent_urls=sent_urls,
+        record_all_hrefs=record_all_hrefs,
+        date_str=date_str,
+        extra_metrics={"ai_calls": 0, "source": "antigravity"},
+    )
 
 
 # ───────────────────────────────────────────────

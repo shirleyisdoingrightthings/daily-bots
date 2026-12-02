@@ -24,60 +24,14 @@ BOTS_ROOT = SHARED_DIR.parent
 if str(SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(SHARED_DIR))
 
+from bot_registry import (  # noqa: E402
+    BOT_ALIASES,
+    BOT_SPECS,
+    load_jsonl_rows,
+    resolve_bot_filter,
+)
 from bot_utils import extract_report_date  # noqa: E402
 from notion_archive import archive_to_notion  # noqa: E402
-
-BOT_SPECS: dict[str, dict[str, str]] = {
-    "github-hn-bot": {"source": "🐙 GitHub & HN"},
-    "us stock bot": {"source": "🗽 美股与加密"},
-    "a-share-bot": {"source": "🇨🇳 A股"},
-    "AI Daily News Bot": {"source": "🤖 AI 产业日报"},
-    "ai-builder-bot": {"source": "🔥 X 热点 & AI Builder"},
-}
-
-BOT_ALIASES: dict[str, str] = {
-    "github-hn": "github-hn-bot",
-    "gh-hn": "github-hn-bot",
-    "us-stock": "us stock bot",
-    "us-stock-bot": "us stock bot",
-    "a-share": "a-share-bot",
-    "cn": "a-share-bot",
-    "ai-news": "AI Daily News Bot",
-    "ai-daily": "AI Daily News Bot",
-    "ai-builder": "ai-builder-bot",
-    "x-builder": "ai-builder-bot",
-}
-
-
-def resolve_bot_filter(raw: str | None) -> str | None:
-    if not raw:
-        return None
-    if raw in BOT_SPECS:
-        return raw
-    low = raw.strip().lower()
-    if low in BOT_ALIASES:
-        return BOT_ALIASES[low]
-    for k in BOT_SPECS:
-        if k.lower() == low:
-            return k
-    return raw
-
-
-def load_jsonl_rows(jsonl_path: Path) -> list[dict]:
-    if not jsonl_path.exists():
-        return []
-    rows: list[dict] = []
-    for raw in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-            if isinstance(obj, dict):
-                rows.append(obj)
-        except Exception:
-            continue
-    return rows
 
 
 def collect_failed_keys(rows: list[dict], target_dates: set[str]) -> set[tuple[str, str]]:

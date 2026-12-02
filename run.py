@@ -24,9 +24,7 @@ run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容�
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import plistlib
 import re
 import subprocess
 import sys
@@ -43,92 +41,20 @@ for _stream in (sys.stdout, sys.stderr):
 
 REPO_ROOT = Path(__file__).resolve().parent
 SHARED_DIR = REPO_ROOT / "shared"
+if str(SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(SHARED_DIR))
 
-# 5 个现役 Bot 注册表（canonical key -> 配置与别名）
-BOTS: dict[str, dict] = {
-    "ai-news": {
-        "aliases": ("ai-daily-news-bot", "AI Daily News Bot", "news"),
-        "dir": "AI Daily News Bot",
-        "bot_id": "ai-daily-news-bot",
-        "display": "AI Daily News Bot",
-        "schedule": "Daily 09:00 (AI 3-in-1 Stage 1/3)",
-        "script": "daily_report.py",
-        "drafts": ["logs/report_draft.txt"],
-        "catchup_from": 9,
-        "no_news_pattern": r"无有效新闻",
-        "no_news_msg": "今天无有效新闻，未出稿（非故障）",
-        "stale_key": "rss_stale_sources",
-        "zero_key": "rss_zero_sources",
-        "min_metrics": [("rss_kept", 3, "本次日报仅保留 {val} 条新闻，请检查 RSS 源")],
-    },
-    "ai-builder": {
-        "aliases": ("ai-builder-bot", "builder", "x-builder"),
-        "dir": "ai-builder-bot",
-        "bot_id": "ai-builder-bot",
-        "display": "X Hotspots & AI Builder Bot",
-        "schedule": "Daily 09:00 (AI 3-in-1 Stage 2/3)",
-        "script": "builder_report.py",
-        "drafts": ["logs/report_draft.txt"],
-        "catchup_from": 9,
-        "no_news_pattern": r"没有可用的新推文",
-        "no_news_msg": "今天 X List 窗口内没有可用新推文，未出稿（非故障）",
-        "stale_key": "",
-        "zero_key": "",
-        "min_metrics": [("tweets", 5, "本次仅 {val} 条推文，请检查 X List 与 twitterapi.io Key 状态")],
-    },
-    "github-hn": {
-        "aliases": ("github-hn-bot", "gh-hn", "github"),
-        "dir": "github-hn-bot",
-        "bot_id": "github-hn-bot",
-        "display": "GitHub Trending & HN Bot",
-        "schedule": "Daily 09:00 (AI 3-in-1 Stage 3/3)",
-        "script": "github_hn_report.py",
-        "drafts": ["logs/report_draft.txt"],
-        "catchup_from": 9,
-        "no_news_pattern": r"均未抓到有效条目",
-        "no_news_msg": "今天未抓到有效条目，未出稿",
-        "stale_key": "",
-        "zero_key": "",
-        "min_metrics": [
-            ("gh_count", 3, "本次 GitHub Trending 仅抓到 {val} 个项目，请检查页面结构"),
-            ("hn_count", 3, "本次 Hacker News 仅抓到 {val} 条热帖，请检查 Algolia/Firebase API"),
-        ],
-    },
-    "us-stock": {
-        "aliases": ("us-stock-bot", "us stock bot", "us"),
-        "dir": "us stock bot",
-        "bot_id": "us-stock-bot",
-        "display": "US Stock & Crypto Bot",
-        "schedule": "Tue-Sat 09:05 (Market Chain Stage 1/2)",
-        "script": "stock_report.py",
-        "drafts": ["logs/report_market.txt", "logs/report_news.txt"],
-        "catchup_from": 10,
-        "no_news_pattern": r"无有效新闻|休市|无新场次|SKIP_NO_NEW_SESSION",
-        "no_news_msg": "今日美股休市或无有效新场次，未出稿（非故障）",
-        "stale_key": "rss_stale_sources",
-        "zero_key": "rss_zero_sources",
-        "min_metrics": [("rss_kept", 3, "本次仅保留 {val} 条新闻，请检查 RSS 源")],
-        "check_spx": True,
-    },
-    "a-share": {
-        "aliases": ("a-share-bot", "cn"),
-        "dir": "a-share-bot",
-        "bot_id": "a-share-bot",
-        "plist_fallbacks": ("cn-hk-stock-bot",),  # 兼容既有本地凭据 plist 命名
-        "display": "China A-Share Bot",
-        "schedule": "Mon-Fri 09:05 Premarket (Stage 2/2) & 16:15 Close",
-        "script": "a_share_report.py",
-        "drafts": ["logs/report_cn.txt"],
-        "catchup_from": 9,
-        "no_news_pattern": r"周末非交易日|今日休市|未到.*开盘前瞻窗口|已过.*开盘前瞻窗口|未到.*收盘|法定节假日",
-        "no_news_msg": "今日非交易日或非本场次窗口，正常跳过",
-        "stale_key": "",
-        "zero_key": "",
-        "min_metrics": [],
-    },
-}
-
-AI_CHAIN_ORDER = ("ai-news", "ai-builder", "github-hn")
+from bot_registry import (  # noqa: E402
+    AI_CHAIN_ORDER,
+    BOTS,
+    load_jsonl_rows,
+    resolve_bot,
+)
+from env_loader import (  # noqa: E402
+    build_bot_env,
+    load_plist_env,
+    parse_dotenv,
+)
 
 _TRANSIENT_RE = re.compile(
     r"time( |d )?out|timeout|connection|connect|network|网络|proxy|代理|temporar|"
@@ -136,103 +62,6 @@ _TRANSIENT_RE = re.compile(
     r"ReadTimeout|getaddrinfo|Remote end closed|unreachable|EOF occurred",
     re.IGNORECASE,
 )
-
-
-def resolve_bot(name: str) -> tuple[str, dict]:
-    low = (name or "").strip().lower()
-    for key, spec in BOTS.items():
-        if low == key.lower() or low in {a.lower() for a in spec["aliases"]}:
-            return key, spec
-    valid = ", ".join(BOTS.keys())
-    raise SystemExit(f"ERROR: 未知 Bot '{name}'。可选值: {valid}")
-
-
-def parse_dotenv(path: Path) -> dict[str, str]:
-    """解析标准 .env 文件（支持 export 前缀、单双引号与 CRLF）。"""
-    if not path.is_file():
-        return {}
-    out: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
-        if not m:
-            continue
-        k, v = m.group(1), m.group(2).strip()
-        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
-            v = v[1:-1]
-        out[k] = v
-    return out
-
-
-def load_plist_env(plist_path: Path) -> dict[str, str]:
-    """用 Python 标准库 plistlib 读取 macOS LaunchAgent EnvironmentVariables（零外部依赖）。"""
-    if not plist_path.is_file():
-        return {}
-    try:
-        with plist_path.open("rb") as fh:
-            data = plistlib.load(fh)
-        env_map = data.get("EnvironmentVariables") or {}
-        return {str(k): str(v) for k, v in env_map.items() if isinstance(k, str) and v is not None}
-    except Exception:
-        return {}
-
-
-def build_bot_env(
-    bot_dir: Path,
-    bot_id: str,
-    *,
-    base_env: dict[str, str] | None = None,
-    repo_root: Path = REPO_ROOT,
-    plist_fallbacks: tuple[str, ...] = (),
-) -> dict[str, str]:
-    """按固定优先级构造子进程环境变量（已有环境变量永远优先，不覆盖）：
-    1. 当前进程已有环境变量（如 FORCE_RUN=1）
-    2. Bot 局部 <bot_dir>/.env
-    3. 可选 macOS LaunchAgent plist（BOT_PLIST 或 BOT_PLIST_PREFIX）
-    4. shared/.env 与仓库根目录 .env
-    """
-    env = dict(os.environ if base_env is None else base_env)
-
-    def _merge(pairs: dict[str, str]) -> None:
-        for k, v in pairs.items():
-            if k not in env:
-                env[k] = v
-
-    # 1. Bot 局部 .env
-    _merge(parse_dotenv(bot_dir / ".env"))
-
-    # 2. 可选 macOS LaunchAgent plist（优先主 bot_id，缺失时回退兼容旧命名）
-    shared_env = parse_dotenv(repo_root / "shared" / ".env")
-    root_env = parse_dotenv(repo_root / ".env")
-    plist_paths: list[Path] = []
-    explicit_plist = env.get("BOT_PLIST", "").strip()
-    if explicit_plist:
-        plist_paths.append(Path(explicit_plist).expanduser())
-    else:
-        prefix = (
-            env.get("BOT_PLIST_PREFIX")
-            or shared_env.get("BOT_PLIST_PREFIX")
-            or root_env.get("BOT_PLIST_PREFIX")
-            or ""
-        ).strip()
-        if prefix and bot_id:
-            la_dir = Path.home() / "Library" / "LaunchAgents"
-            for bid in (bot_id, *plist_fallbacks):
-                cand = la_dir / f"{prefix}.{bid}.plist"
-                if cand.is_file():
-                    plist_paths.append(cand)
-                    break
-    for pp in plist_paths:
-        _merge(load_plist_env(pp))
-
-    # 3. 共享与根目录 .env 兜底
-    _merge(shared_env)
-    _merge(root_env)
-    return env
 
 
 def _normalize_bot_extra_args(bot_key: str, mode: str, extra: list[str]) -> list[str]:
@@ -303,41 +132,17 @@ def _jsonl_matches_session(row: dict, session_filter: str) -> bool:
 
 
 def _read_last_jsonl_today(jsonl_path: Path, today: str, session_filter: str = "") -> dict:
-    if not jsonl_path.is_file():
-        return {}
     last: dict = {}
-    for raw in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if today not in raw:
-            continue
-        try:
-            obj = json.loads(raw)
-            if (
-                isinstance(obj, dict)
-                and str(obj.get("ts") or "").startswith(today)
-                and _jsonl_matches_session(obj, session_filter)
-            ):
-                last = obj
-        except Exception:
-            continue
+    for obj in load_jsonl_rows(jsonl_path):
+        if str(obj.get("ts") or "").startswith(today) and _jsonl_matches_session(obj, session_filter):
+            last = obj
     return last
 
 
 def _check_notion_failed_today(jsonl_path: Path, today: str, session_filter: str = "") -> str:
-    if not jsonl_path.is_file():
-        return ""
     failed_by_sess: dict[str, str] = {}
-    for raw in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if today not in raw:
-            continue
-        try:
-            d = json.loads(raw)
-        except Exception:
-            continue
-        if (
-            not isinstance(d, dict)
-            or not str(d.get("ts") or "").startswith(today)
-            or not _jsonl_matches_session(d, session_filter)
-        ):
+    for d in load_jsonl_rows(jsonl_path):
+        if not str(d.get("ts") or "").startswith(today) or not _jsonl_matches_session(d, session_filter):
             continue
         if d.get("status") == "OK" and "notion_ok" in d:
             sess = str(d.get("session") or (d.get("metrics") or {}).get("session") or "")

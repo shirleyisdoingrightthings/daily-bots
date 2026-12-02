@@ -44,11 +44,12 @@ from pathlib import Path
 # 从脚本自身位置推导共享层（bot 目录的同级 shared/），
 # 这样整个 bots 文件夹搬到任何位置都不用改路径
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import (sanitize_html, with_retry, fetch_rss, parse_entry_date,
+from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        already_ran_today, fetch_article_text,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        load_daily_ledger, format_ledger_context,
                        archive_and_sync_notion,
+                       atomic_json_write,
                        validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
@@ -58,6 +59,9 @@ from bot_utils import (sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        exa_enrich_enabled, exa_fetch_contents,
                        exa_search_fallback, exa_agent_verify_catalysts,
                        format_exa_catalyst_block)
+from quant_utils import (calc_bollinger_20, calc_hv20, calc_wilder_rsi,
+                         fetch_gtimg_kline_bars, load_market_memory,
+                         save_market_memory)
 
 LOG_FILE   = Path(__file__).parent / "logs" / "run.log"
 JSONL_FILE = Path(__file__).parent / "logs" / "run.jsonl"
@@ -317,8 +321,7 @@ def load_custom_watchlist(path: Path | None = None) -> dict | None:
         return None
 
 
-_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+_UA = DEFAULT_BROWSER_UA
 
 
 def fmt_quote(q: dict) -> str:
@@ -1071,75 +1074,32 @@ _US_MA_MAP = {
 
 def _compute_rsi14(closes: list[float]) -> float | None:
     """按 Wilder 平滑法计算 14 日 RSI。"""
-    if len(closes) < 15:
-        return None
-    deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    gains = [max(d, 0.0) for d in deltas]
-    losses = [max(-d, 0.0) for d in deltas]
-    avg_gain = sum(gains[:14]) / 14.0
-    avg_loss = sum(losses[:14]) / 14.0
-    for g, l in zip(gains[14:], losses[14:]):
-        avg_gain = (avg_gain * 13.0 + g) / 14.0
-        avg_loss = (avg_loss * 13.0 + l) / 14.0
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
+    return calc_wilder_rsi(closes, period=14)
 
 
 def _compute_bollinger_20(closes: list[float]) -> tuple[float, float, float, float] | None:
     """计算 20 日布林带 (mid, upper, lower, pct_b)，标准差取 2σ。"""
-    if len(closes) < 20:
-        return None
-    win = closes[-20:]
-    mid = sum(win) / 20.0
-    var = sum((x - mid) ** 2 for x in win) / 20.0
-    std = var ** 0.5
-    upper = mid + 2.0 * std
-    lower = mid - 2.0 * std
-    pct_b = (closes[-1] - lower) / (upper - lower) if upper > lower else 0.5
-    return mid, upper, lower, pct_b
+    return calc_bollinger_20(closes, period=20, num_std=2.0)
 
 
 def _compute_hv20(closes: list[float]) -> float | None:
     """计算 20 日年化对数收益已实现波动率 HV20（单位：%）。"""
-    if len(closes) < 21:
-        return None
-    win = closes[-21:]
-    rets = []
-    for i in range(1, len(win)):
-        if win[i - 1] > 0 and win[i] > 0:
-            rets.append(math.log(win[i] / win[i - 1]))
-    if len(rets) < 15:
-        return None
-    mean_r = sum(rets) / len(rets)
-    var = sum((r - mean_r) ** 2 for r in rets) / max(1, len(rets) - 1)
-    return (var ** 0.5) * math.sqrt(252.0) * 100.0
+    return calc_hv20(closes)
 
 
 def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = None) -> tuple[dict, dict]:
     """拉取腾讯 220 日美股日 K，计算双维度趋势(MA50/MA200 + MA20/HV20标准化Z-score)、HV20/VRP、RVOL、RSI(14) 与布林 %B，并校验 K 线日期。"""
     def _fetch_one(entry: tuple[str, tuple[str, str]]) -> tuple[str, str | None, float | None]:
         cnbc_sym, (gt_code, label) = entry
-        s = get_thread_session(direct=True)
-        klines = None
-        last_err = None
-        for ep in ("usfqkline/get", "fqkline/get"):
-            try:
-                url = f"https://web.ifzq.gtimg.cn/appstock/app/{ep}?param={gt_code},day,,,220,qfq"
-                resp = s.get(url, headers={"User-Agent": _UA}, timeout=8)
-                if resp.status_code != 200:
-                    last_err = f"HTTP {resp.status_code}"
-                    continue
-                node = resp.json().get("data", {}).get(gt_code, {})
-                cand = node.get("qfqday") or node.get("day") or []
-                if cand:
-                    klines = cand
-                    break
-            except Exception as exc:
-                last_err = str(exc)
+        klines = fetch_gtimg_kline_bars(
+            gt_code,
+            days=220,
+            endpoints=("usfqkline/get", "fqkline/get"),
+            timeout=8,
+            user_agent=_UA,
+            log_label=label,
+        )
         if not klines:
-            print(f"[WARN] {label}({gt_code}) 日K抓取失败: {last_err}", file=sys.stderr)
             return cnbc_sym, None, None
 
         try:
@@ -1570,14 +1530,7 @@ def fetch_financial_events(
 
 
 def _load_us_memory() -> list:
-    try:
-        if MARKET_MEMORY.exists():
-            rows = json.loads(MARKET_MEMORY.read_text(encoding="utf-8"))
-            if isinstance(rows, list):
-                return rows
-    except Exception:
-        pass
-    return []
+    return load_market_memory(MARKET_MEMORY)
 
 
 def _format_us_memory_block() -> str:
@@ -2280,10 +2233,10 @@ def run_fetch() -> int:
         "top3_gainers": [f"{n}({s} {p})" for n, s, p, _ in sec_rows[:3]],
         "top3_losers": [f"{n}({s} {p})" for n, s, p, _ in reversed(sec_rows[-3:])] if len(sec_rows) >= 3 else [],
     }
-    FETCH_META.write_text(
-        json.dumps({"log_summary": summary, "metrics": metrics,
-                    "session": sess, "snapshot": snapshot}, ensure_ascii=False),
-        encoding="utf-8",
+    atomic_json_write(
+        FETCH_META,
+        {"log_summary": summary, "metrics": metrics, "session": sess, "snapshot": snapshot},
+        indent=None,
     )
 
     # 先攒成列表再一次性交给 emit_fetch_output，顺带落盘 logs/last_context.txt。
@@ -2365,8 +2318,7 @@ def run_send() -> int:
             return 1
         meta["market_sent_session"] = sess_date
         try:
-            FETCH_META.parent.mkdir(parents=True, exist_ok=True)
-            FETCH_META.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            atomic_json_write(FETCH_META, meta, indent=None)
         except Exception:
             pass
     else:
@@ -2380,8 +2332,7 @@ def run_send() -> int:
     if "market_sent_session" in meta:
         meta.pop("market_sent_session", None)
         try:
-            FETCH_META.parent.mkdir(parents=True, exist_ok=True)
-            FETCH_META.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            atomic_json_write(FETCH_META, meta, indent=None)
         except Exception:
             pass
     CACHE_FILE.unlink(missing_ok=True)
@@ -2406,13 +2357,10 @@ def run_send() -> int:
         if snap.get("session"):
             sig, focus = _extract_us_signal_and_focus(market)
             entry = {**snap, "signal": sig, "focus": focus}
-            hist = [r for r in _load_us_memory() if r.get("session") != entry["session"]]
-            hist.append(entry)
-            MARKET_MEMORY.write_text(
-                json.dumps(hist[-MAX_MEMORY_DAYS:], ensure_ascii=False, indent=2),
-                encoding="utf-8",
+            saved = save_market_memory(
+                MARKET_MEMORY, entry, id_field="session", max_days=MAX_MEMORY_DAYS
             )
-            print(f"  ✓ 已更新美股跨日盘面状态记忆库（保留最近 {len(hist[-MAX_MEMORY_DAYS:])} 个交易日）",
+            print(f"  ✓ 已更新美股跨日盘面状态记忆库（保留最近 {len(saved)} 个交易日）",
                   file=sys.stderr)
     except Exception as e:
         print(f"[WARN] market_memory.json 写入失败: {e}", file=sys.stderr)

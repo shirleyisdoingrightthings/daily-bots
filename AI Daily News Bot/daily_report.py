@@ -28,10 +28,11 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 # 从脚本自身位置推导共享层（bot 目录的同级 shared/），
 # 这样整个 bots 文件夹搬到任何位置都不用改路径
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import (sanitize_html, fetch_rss, parse_entry_date,
+from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, fetch_rss, parse_entry_date,
                        already_ran_today, fetch_article_text,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        extract_report_date, archive_and_sync_notion,
+                       atomic_json_write, deliver_report,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, record_daily_ledger,
@@ -303,8 +304,7 @@ def _source_label(feed_url: str) -> str:
 #
 # ⚠️ 只匹配标题，不匹配摘要——正当报道的正文里出现价格、"register" 都很正常。
 # TLDR 落地页是普通网页，需要浏览器 UA（和 CNBC quote 同类防爬）
-_TLDR_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36")
+_TLDR_UA = DEFAULT_BROWSER_UA
 
 _LOW_VALUE_RE = re.compile(
     # ① 促销与评测
@@ -529,19 +529,17 @@ def run_fetch() -> int:
     # 写边车：OK 日志摘要 + metrics，供 send 模式回填（保持 health_check 监控存活）
     today = datetime.now().strftime("%Y-%m-%d")
     log_summary = f"抓取{rss_fetched}条 → 保留{entry_count}条"
-    FETCH_META.write_text(
-        json.dumps(
-            {"log_summary": log_summary,
-             "kind": "daily",
-             "fetch_date": today,
-             "metrics": {"rss_fetched": rss_fetched, "rss_kept": entry_count,
-                         "rss_zero_sources": zero_sources,
-                         "rss_source_stats": source_stats,
-                         "rss_stale_sources": stale_sources,
-                         "report_kind": "daily"}},
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
+    atomic_json_write(
+        FETCH_META,
+        {"log_summary": log_summary,
+         "kind": "daily",
+         "fetch_date": today,
+         "metrics": {"rss_fetched": rss_fetched, "rss_kept": entry_count,
+                     "rss_zero_sources": zero_sources,
+                     "rss_source_stats": source_stats,
+                     "rss_stale_sources": stale_sources,
+                     "report_kind": "daily"}},
+        indent=None,
     )
 
     # 注入过去 3 天本栏目已播标题，拦住 TLDR 隔日换 URL 重播同一事件
@@ -568,89 +566,27 @@ def run_fetch() -> int:
 
 # ===== 模式 2：send — 读取写好的稿子并发送（零 API 成本）=====
 def run_send(draft_path: Path) -> int:
-    t0 = time.time()
-
-    if already_ran_today(LOG_FILE):
-        print("今天已成功运行过，跳过发送。如需强制请设置 FORCE_RUN=1。", file=sys.stderr)
-        return 0
-
-    if not draft_path.exists():
-        write_log("FAIL", f"稿子文件不存在：{draft_path}")
-        return 1
-    report = draft_path.read_text(encoding="utf-8").strip()
-    if not report:
-        write_log("FAIL", f"稿子文件为空：{draft_path}")
-        return 1
-
-    # HTML 白名单清洗：这里的 HTML 只是内部中间格式，send_report 会把它翻译成
-    # 飞书的富文本结构；清洗保证正文里的裸 < > & 不会被后面的标签解析吃掉。
-    report = sanitize_html(report)
-
-    ok_gate, gate_err = validate_draft_freshness_and_identity(
+    return deliver_report(
         draft_path,
-        report,
-        fetch_meta_path=FETCH_META,
+        log_file=LOG_FILE,
+        cache_file=CACHE_FILE,
+        fetch_meta=FETCH_META,
         webhook=FEISHU_WEBHOOK,
+        source_name="🤖 AI 产业日报",
+        write_log=write_log,
+        save_pending=save_pending,
         expected_title_markers=("AI 产业日报", "AI产业日报"),
         require_hrefs=True,
+        require_x_links=False,
+        sent_urls=SENT_URLS,
+        record_all_hrefs=True,
+        extra_metrics={"ai_calls": 0, "source": "antigravity"},
+        already_ran_today_fn=already_ran_today,
+        send_feishu_fn=send_report,
+        record_daily_ledger_fn=record_daily_ledger,
+        record_sent_urls_fn=record_sent_urls,
+        now_fn=datetime.now,
     )
-    if not ok_gate:
-        write_log("FAIL", gate_err)
-        return 1
-
-    # P2: 先持久化缓存，防止推送失败时内容丢失
-    # 这里不再做代理预检：飞书直连可达，推送阶段本来就不需要翻墙代理。
-    # （Telegram 时代代理一挂当天就整个不播，现在只有抓取阶段依赖它。）
-    save_pending([report])
-    print("📨 推送到飞书...", file=sys.stderr)
-    try:
-        sent = send_report(report)
-    except Exception as exc:
-        err = redact_secrets(f"飞书推送失败：{exc}")
-        write_log("FAIL", err)
-        print(f"  ✗ {err}", file=sys.stderr)
-        return 1
-    print(f"  ✓ 推送成功（{sent} 条）", file=sys.stderr)
-    CACHE_FILE.unlink(missing_ok=True)
-
-    # 归档本次真正播出去的链接，供后续 fetch 跨天去重。
-    # 记在发送成功之后：发失败的那批不该被标成"已播"。
-    hrefs = extract_hrefs(report)
-    if hrefs:
-        total = record_sent_urls(SENT_URLS, hrefs)
-        print(f"  ✓ 已归档 {len(hrefs)} 条链接用于跨天去重（档案共 {total} 条）",
-              file=sys.stderr)
-
-    # OK 日志/Notion 边车：提前读取 fetch_meta 以复用 fetch_date 兜底
-    try:
-        meta = json.loads(FETCH_META.read_text(encoding="utf-8"))
-    except Exception:
-        meta = {"log_summary": "", "metrics": {}}
-
-    # 自动同步归档到 Notion「每日情报归档与决策看板」数据库，并留存每日历史文稿
-    report_date = (
-        extract_report_date(report)
-        or meta.get("fetch_date")
-        or datetime.now().strftime("%Y-%m-%d")
-    )
-    record_daily_ledger("🤖 AI 产业日报", report, hrefs, date_str=report_date)
-    notion_meta = archive_and_sync_notion(
-        report,
-        "🤖 AI 产业日报",
-        date_str=report_date,
-        archive_dir=draft_path.parent / "archive",
-        archive_filename=f"{report_date}.txt",
-    )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
-
-    duration = round(time.time() - t0, 1)
-    write_log(
-        "OK",
-        f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功（{sent} 条 / {len(report)}字）{notion_tag}",
-        metrics={**meta.get("metrics", {}), **notion_meta, "ai_calls": 0, "duration_s": duration,
-                 "report_chars": len(report), "source": "antigravity"},
-    )
-    return 0
 
 
 if __name__ == "__main__":

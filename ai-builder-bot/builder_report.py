@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import plistlib
 import re
 import sys
 import threading
@@ -39,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from bot_utils import (already_ran_today, load_sent_urls, url_key,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, send_x_linked_report,
-                       get_thread_session,
+                       get_thread_session, atomic_json_write,
                        sanitize_html, extract_hrefs, X_POST_RE,
                        extract_report_date, archive_and_sync_notion,
                        record_sent_urls, fetch_article_text,
@@ -47,6 +46,7 @@ from bot_utils import (already_ran_today, load_sent_urls, url_key,
                        format_ledger_context,
                        format_recent_self_headlines,
                        redact_secrets)
+from env_loader import build_bot_env
 
 BASE = Path(__file__).parent
 LOG_FILE = BASE / "logs" / "run.log"
@@ -58,26 +58,6 @@ FETCH_META = BASE / "logs" / "fetch_meta.json"
 LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 SENT_URLS = BASE / "logs" / "sent_urls.json"
 
-
-def _resolve_plist_path() -> Path | None:
-    """解析可选的 macOS LaunchAgent plist 路径（支持 BOT_PLIST / BOT_PLIST_PREFIX，Linux/无 plist 时返回 None）。"""
-    explicit = os.getenv("BOT_PLIST", "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
-    prefix = os.getenv("BOT_PLIST_PREFIX", "").strip()
-    if not prefix:
-        for env_path in (BASE / ".env", BASE.parent / "shared" / ".env", BASE.parent / ".env"):
-            if env_path.exists():
-                for line in env_path.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if line.startswith("BOT_PLIST_PREFIX="):
-                        prefix = line.split("=", 1)[1].strip().strip('"').strip("'")
-                        break
-            if prefix:
-                break
-    if not prefix:
-        return None
-    return Path.home() / "Library" / "LaunchAgents" / f"{prefix}.ai-builder-bot.plist"
 
 # 每位 builder 最多进多少条，避免高频账号刷屏挤掉其他人
 PER_BUILDER_CAP = int(os.getenv("BUILDER_PER_ACCOUNT_CAP", "4"))
@@ -105,41 +85,14 @@ def _proxy_ok() -> bool:
     return ok
 
 
-def _load_dotenv_file(env_path: Path) -> None:
-    if not env_path.exists():
-        return
-    try:
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            k = k.strip().removeprefix("export ").strip()
-            v = v.strip().strip('"').strip("'")
-            if k and k not in os.environ:
-                os.environ[k] = v
-    except Exception:
-        pass
-
-
 def _load_plist_env_if_needed() -> None:
-    """直接运行 test-list / archive-only 时补全环境变量，优先级与 report_base.sh 严格一致：
+    """直接运行 test-list / archive-only 时补全环境变量，优先级与 env_loader 严格一致：
     shell env > bot/.env > plist > shared/.env > repo/.env。"""
     global _PROXY, FEISHU_WEBHOOK, PER_BUILDER_CAP, WINDOW_H, LIST_SCAN_LIMIT, INCLUDE_REPLIES
-    _load_dotenv_file(BASE / ".env")
-    plist_path = _resolve_plist_path()
-    if plist_path and plist_path.exists():
-        try:
-            with plist_path.open("rb") as fh:
-                data = plistlib.load(fh)
-            env_map = data.get("EnvironmentVariables") or {}
-            for k, v in env_map.items():
-                if isinstance(k, str) and v is not None and k not in os.environ:
-                    os.environ[k] = str(v)
-        except Exception as exc:
-            print(f"[WARN] 读取 plist 环境变量失败: {exc}", file=sys.stderr)
-    _load_dotenv_file(BASE.parent / "shared" / ".env")
-    _load_dotenv_file(BASE.parent / ".env")
+    merged = build_bot_env(BASE, "ai-builder-bot", repo_root=BASE.parent)
+    for k, v in merged.items():
+        if k not in os.environ:
+            os.environ[k] = v
     _PROXY = os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or _PROXY
     FEISHU_WEBHOOK = os.getenv("FEISHU_WEBHOOK", FEISHU_WEBHOOK)
     PER_BUILDER_CAP = int(os.getenv("BUILDER_PER_ACCOUNT_CAP", str(PER_BUILDER_CAP)))
@@ -948,10 +901,13 @@ def run_fetch() -> int:
         write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
         return 0
 
-    FETCH_META.write_text(json.dumps(
+    atomic_json_write(
+        FETCH_META,
         {"log_summary": f"builder {metrics['builders']} 位 / 推文 {metrics['tweets']} 条（X List 直连）",
          "fetch_date": datetime.now().strftime("%Y-%m-%d"),
-         "metrics": metrics}, ensure_ascii=False), encoding="utf-8")
+         "metrics": metrics},
+        indent=None,
+    )
 
     out = [
         "=== FETCH_OK ===",

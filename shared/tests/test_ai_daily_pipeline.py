@@ -684,5 +684,50 @@ class TestParallelFetchHardening(unittest.TestCase):
         self.assertEqual(txt2, "")
 
 
+class TestEnvLoaderAndAtomicWrite(unittest.TestCase):
+    def test_parse_dotenv_and_notion_read_dotenv_value_strip_export_and_quotes(self):
+        import env_loader
+        import notion_archive as na
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            tmp_shared = tmp_root / "shared"
+            tmp_shared.mkdir()
+            dotenv_file = tmp_shared / ".env"
+            dotenv_file.write_bytes(
+                b'# comment\r\nexport KEY_DOUBLE="val"\r\nexport KEY_SINGLE=\'single_val\'\r\nPLAIN=abc\r\n'
+            )
+
+            parsed = env_loader.parse_dotenv(dotenv_file)
+            self.assertEqual(parsed["KEY_DOUBLE"], "val")
+            self.assertEqual(parsed["KEY_SINGLE"], "single_val")
+            self.assertEqual(parsed["PLAIN"], "abc")
+
+            with patch.object(na, "__file__", str(tmp_shared / "notion_archive.py")), \
+                 patch.dict(os.environ, {"KEY_DOUBLE": ""}, clear=False):
+                self.assertEqual(na._read_dotenv_value("KEY_DOUBLE"), "val")
+                self.assertEqual(na._read_dotenv_value("KEY_SINGLE"), "single_val")
+
+    def test_atomic_json_write_writes_valid_json_and_leaves_no_tmp_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            target = tdir / "nested" / "state.json"
+            payload = {"ts": "2026-12-02", "items": ["中文", 123]}
+            bu.atomic_json_write(target, payload, indent=2)
+
+            self.assertTrue(target.is_file())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), payload)
+            leftovers = [p.name for p in target.parent.iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(leftovers, [])
+
+            # Failure during os.replace must clean up any .tmp file and keep original intact
+            with patch.object(bu.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    bu.atomic_json_write(target, {"broken": True}, indent=2)
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), payload)
+            leftovers_after = [p.name for p in target.parent.iterdir() if p.name.endswith(".tmp")]
+            self.assertEqual(leftovers_after, [])
+
+
 if __name__ == "__main__":
     unittest.main()

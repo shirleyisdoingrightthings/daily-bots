@@ -28,6 +28,8 @@ from bot_utils import (
     already_ran_today,
     archive_and_sync_notion,
     atomic_json_update,
+    atomic_json_write,
+    deliver_report,
     emit_fetch_output,
     extract_hrefs,
     extract_report_date,
@@ -308,100 +310,57 @@ def run_fetch(since_override: str | None = None) -> int:
             "hn_url_pairs": hn_url_pairs,
         },
     }
-    FETCH_META.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_json_write(FETCH_META, meta, indent=2)
     emit_fetch_output(out, LAST_CONTEXT)
     return 0
 
 
 def run_send(since_override: str | None = None) -> int:
-    t0 = time.time()
-    if already_ran_today(LOG_FILE):
-        print("今天已成功运行过，跳过发送。如需强制请设置 FORCE_RUN=1。", file=sys.stderr)
-        return 0
+    def _resolve_report_type(meta: dict) -> str:
+        since = (
+            since_override
+            or os.getenv("GH_TRENDING_SINCE", "").strip().lower()
+            or str(meta.get("metrics", {}).get("since", "")).strip().lower()
+        )
+        if since not in ("daily", "weekly"):
+            since = "weekly" if datetime.now().weekday() == 6 else "daily"
+        return "周盘点" if since == "weekly" else "日报"
 
-    if not DRAFT_FILE.exists():
-        write_log("FAIL", f"稿子文件不存在：{DRAFT_FILE}")
-        return 1
+    def _after_send(_report: str, hrefs: list[str], meta: dict, _doc_date: str) -> None:
+        # 仅记录实际出现在成稿中的 hrefs 及其配对的 HN/外链 URL，绝不把未发布的备选池 #9-#12 污染进 seen_history.json
+        hn_url_pairs = meta.get("metrics", {}).get("hn_url_pairs", {}) or {}
+        published_urls: list[str] = []
+        for u in hrefs:
+            published_urls.append(u)
+            uk = url_key(u)
+            if uk in hn_url_pairs:
+                published_urls.extend(hn_url_pairs[uk])
 
-    report = DRAFT_FILE.read_text(encoding="utf-8").strip()
-    if not report:
-        write_log("FAIL", f"稿子文件为空：{DRAFT_FILE}")
-        return 1
+        total_seen = record_seen_history(SEEN_HISTORY, published_urls)
+        print(f"  ✓ 已更新跨天在榜记忆库（仅记实发条目，档案共 {total_seen} 条 URL）", file=sys.stderr)
 
-    report = sanitize_html(report)
-    ok_gate, gate_err = validate_draft_freshness_and_identity(
+    return deliver_report(
         DRAFT_FILE,
-        report,
-        fetch_meta_path=FETCH_META,
+        log_file=LOG_FILE,
+        cache_file=CACHE_FILE,
+        fetch_meta=FETCH_META,
         webhook=FEISHU_WEBHOOK,
+        source_name="🐙 GitHub & HN",
+        write_log=write_log,
+        save_pending=save_pending,
         expected_title_markers=("GitHub", "Hacker News"),
         require_hrefs=True,
-    )
-    if not ok_gate:
-        write_log("FAIL", gate_err)
-        return 1
-
-    hrefs = extract_hrefs(report)
-
-    save_pending([report])
-    print("📨 推送到飞书...", file=sys.stderr)
-    try:
-        sent = send_feishu(report, FEISHU_WEBHOOK)
-    except Exception as exc:
-        err = redact_secrets(f"飞书推送失败：{exc}")
-        write_log("FAIL", err)
-        print(f"  ✗ {err}", file=sys.stderr)
-        return 1
-    print(f"  ✓ 推送成功（{sent} 条）", file=sys.stderr)
-    CACHE_FILE.unlink(missing_ok=True)
-
-    try:
-        meta = json.loads(FETCH_META.read_text(encoding="utf-8"))
-    except Exception:
-        meta = {"log_summary": "", "metrics": {}}
-
-    since = (
-        since_override
-        or os.getenv("GH_TRENDING_SINCE", "").strip().lower()
-        or str(meta.get("metrics", {}).get("since", "")).strip().lower()
-    )
-    if since not in ("daily", "weekly"):
-        since = "weekly" if datetime.now().weekday() == 6 else "daily"
-    is_weekly = (since == "weekly")
-
-    doc_date = extract_report_date(report) or meta.get("date_str") or datetime.now().strftime("%Y-%m-%d")
-
-    # 仅记录实际出现在成稿中的 hrefs 及其配对的 HN/外链 URL，绝不把未发布的备选池 #9-#12 污染进 seen_history.json
-    hn_url_pairs = meta.get("metrics", {}).get("hn_url_pairs", {}) or {}
-    published_urls: list[str] = []
-    for u in hrefs:
-        published_urls.append(u)
-        uk = url_key(u)
-        if uk in hn_url_pairs:
-            published_urls.extend(hn_url_pairs[uk])
-
-    total_seen = record_seen_history(SEEN_HISTORY, published_urls)
-    record_daily_ledger("🐙 GitHub & HN", report, hrefs, date_str=doc_date)
-    print(f"  ✓ 已更新跨天在榜记忆库（仅记实发条目，档案共 {total_seen} 条 URL）", file=sys.stderr)
-
-    notion_meta = archive_and_sync_notion(
-        report,
-        "🐙 GitHub & HN",
-        date_str=doc_date,
+        require_x_links=False,
+        report_type=_resolve_report_type,
         archive_dir=ARCHIVE_DIR,
-        archive_filename=f"{doc_date}.txt",
-        report_type="周盘点" if is_weekly else "日报",
+        exclude_meta_metric_keys=("track_urls", "hn_url_pairs"),
+        on_after_send=_after_send,
+        already_ran_today_fn=already_ran_today,
+        send_feishu_fn=lambda txt: send_feishu(txt, FEISHU_WEBHOOK),
+        archive_and_sync_notion_fn=archive_and_sync_notion,
+        record_daily_ledger_fn=record_daily_ledger,
+        now_fn=datetime.now,
     )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
-
-    duration = round(time.time() - t0, 1)
-    metrics = {k: v for k, v in meta.get("metrics", {}).items() if k not in ("track_urls", "hn_url_pairs")}
-    write_log(
-        "OK",
-        f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功（{sent} 条 / {len(report)}字）{notion_tag}",
-        metrics={**metrics, **notion_meta, "duration_s": duration, "report_chars": len(report)},
-    )
-    return 0
 
 
 def main() -> int:

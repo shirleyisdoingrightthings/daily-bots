@@ -32,7 +32,9 @@ import requests
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "shared"))
 from bot_utils import (
+    DEFAULT_BROWSER_UA,
     archive_and_sync_notion,
+    atomic_json_write,
     emit_fetch_output,
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
@@ -46,6 +48,14 @@ from bot_utils import (
     redact_secrets,
     sanitize_html,
     send_feishu,
+)
+from quant_utils import (
+    calc_bollinger_20,
+    calc_hv20,
+    calc_wilder_rsi,
+    fetch_gtimg_kline_bars,
+    load_market_memory,
+    save_market_memory,
 )
 
 BASE = Path(__file__).parent
@@ -71,10 +81,7 @@ DIRECT_SESSION = requests.Session()
 DIRECT_SESSION.trust_env = False
 DIRECT_SESSION.proxies = {}
 _ORIG_DIRECT_SESSION = DIRECT_SESSION
-_UA = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-)
+_UA = DEFAULT_BROWSER_UA
 
 
 def _direct_session() -> requests.Session:
@@ -685,50 +692,20 @@ def compute_pool_sectors_top3(
 
 
 def _calc_wilder_rsi(closes: list[float], period: int = 14) -> float | None:
-    if len(closes) < period + 1:
-        return None
-    deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    gains = [max(d, 0.0) for d in deltas]
-    losses = [max(-d, 0.0) for d in deltas]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for i in range(period, len(deltas)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-    if avg_loss == 0:
-        return 50.0 if avg_gain == 0 else 100.0
-    rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
+    return calc_wilder_rsi(closes, period=period)
 
 
 def _calc_bollinger_pct_b(closes: list[float], period: int = 20, num_std: float = 2.0) -> tuple[float, float, float] | None:
-    if len(closes) < period:
+    bb = calc_bollinger_20(closes, period=period, num_std=num_std)
+    if bb is None:
         return None
-    win = closes[-period:]
-    mid = sum(win) / period
-    var = sum((x - mid) ** 2 for x in win) / period
-    std = math.sqrt(var)
-    if std <= 0:
-        return None
-    upper = mid + num_std * std
-    lower = mid - num_std * std
-    pct_b = (closes[-1] - lower) / (upper - lower)
+    _, upper, lower, pct_b = bb
     return pct_b, upper, lower
 
 
 def _calc_hv20(closes: list[float]) -> float | None:
     """20 日年化已实现波动率 HV20 (%)。"""
-    if len(closes) < 21:
-        return None
-    rets = []
-    for a, b in zip(closes[-21:-1], closes[-20:]):
-        if a > 0 and b > 0:
-            rets.append(math.log(b / a))
-    if len(rets) < 15:
-        return None
-    mean_r = sum(rets) / len(rets)
-    var = sum((r - mean_r) ** 2 for r in rets) / (len(rets) - 1)
-    return math.sqrt(max(var, 0.0) * 252.0) * 100.0
+    return calc_hv20(closes)
 
 
 def fetch_ma_trend_detail(
@@ -747,11 +724,15 @@ def fetch_ma_trend_detail(
     - strict_prior_close=True（premarket 遇盘中调试时）：自动剥离 date >= today_str 的盘中未收盘 K 线，锁定真实前日收盘。
     """
     try:
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,255,qfq"
-        resp = _direct_session().get(url, headers={"User-Agent": _UA}, timeout=12)
-        resp.raise_for_status()
-        data = resp.json().get("data", {}).get(code, {})
-        klines = data.get("qfqday") or data.get("day") or []
+        klines = fetch_gtimg_kline_bars(
+            code,
+            days=255,
+            endpoints=("fqkline/get",),
+            session=_direct_session(),
+            timeout=12,
+            user_agent=_UA,
+            log_label="A股",
+        )
         if not klines:
             return {"text": "", "bar": None}
 
@@ -1211,14 +1192,7 @@ def enrich_cn_macro_events(telegraph: list[str], today_str: str) -> list[str]:
 
 
 def _load_market_memory() -> list[dict[str, Any]]:
-    if not MARKET_MEMORY.exists():
-        return []
-    try:
-        data = json.loads(MARKET_MEMORY.read_text(encoding="utf-8"))
-        rows = data.get("cn", [])
-        return rows if isinstance(rows, list) else []
-    except Exception:
-        return []
+    return load_market_memory(MARKET_MEMORY, key="cn")
 
 
 def _load_latest_a_share_close_archive(today_str: str = "") -> tuple[str, str]:
@@ -1963,9 +1937,8 @@ def run_fetch(session_mode: str) -> int:
         },
         "snapshot": snapshot_for_memory,
     }
-    meta_json = json.dumps(meta, ensure_ascii=False, indent=2)
-    _session_meta_path(session_mode).write_text(meta_json, encoding="utf-8")
-    FETCH_META.write_text(meta_json, encoding="utf-8")
+    atomic_json_write(_session_meta_path(session_mode), meta, indent=2)
+    atomic_json_write(FETCH_META, meta, indent=2)
     emit_fetch_output(out, LAST_CONTEXT)
     return 0
 
@@ -2059,14 +2032,15 @@ def run_send(session_override: str | None = None) -> int:
         if sess_mode == "close" and snap and snap.get("cn") and not (meta.get("metrics") or {}).get("intraday_snapshot"):
             cn_sig, cn_focus = _extract_signal_and_focus(text_cn)
             cn_entry = {**snap["cn"], "signal": cn_sig, "focus": cn_focus}
-            cn_hist = [r for r in _load_market_memory() if r.get("date") != cn_entry["date"]]
-            cn_hist.append(cn_entry)
-            cn_hist.sort(key=lambda r: r.get("date", ""))
-            MARKET_MEMORY.write_text(
-                json.dumps({"cn": cn_hist[-MAX_MEMORY_DAYS:]}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
+            saved = save_market_memory(
+                MARKET_MEMORY,
+                cn_entry,
+                id_field="date",
+                max_days=MAX_MEMORY_DAYS,
+                key="cn",
+                sort_by_id=True,
             )
-            print(f"  ✓ 已更新 A 股跨日盘面状态记忆库（保留最近 {len(cn_hist[-MAX_MEMORY_DAYS:])} 个交易日）", file=sys.stderr)
+            print(f"  ✓ 已更新 A 股跨日盘面状态记忆库（保留最近 {len(saved)} 个交易日）", file=sys.stderr)
     except Exception as exc:
         print(f"[WARN] 更新 market_memory.json 失败: {exc}", file=sys.stderr)
 
