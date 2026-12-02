@@ -56,6 +56,28 @@ Market coverage is organized around actual trading hours into a **09:05 sequenti
 | **09:05 Stage 2** | 🇨🇳 **China A-Share Premarket** | Mon–Fri<br>*(completes before 09:30; skips Sat)* | Synthesizes three inputs before the `09:30` open: yesterday's A-share close memory, overnight domestic policy/sector telegraphs, and the freshly generated US close + live FTSE A50 / USDCNH / gold / crude / index-futures basis, with collapsible interactive A-share chart embed (`docs/cn-dashboard.html`) in Notion | [Dir](./a-share-bot/) · [Docs](./a-share-bot/README.md) |
 | **16:15 Standalone** | 🇨🇳 **China A-Share Close Review** | Mon–Fri | Tracks 10 broad/style indices, exchange-level breadth & limit-up/down counts, RMB turnover delta, 255d technicals (`MA20`/`50`/`200`, `HV20`, `CLV`, `RVOL`, `RSI`, `%B`), ETF premium/discount alerts, and 16 institutional themes; embeds the interactive A-share dashboard in Notion and saves state for the next morning's premarket | [Dir](./a-share-bot/) · [Docs](./a-share-bot/README.md) |
 
+<details>
+<summary><strong>📸 Output Showcase (Click to Expand · AI Daily 3-in-1 Notion & Feishu Card 2.0)</strong></summary>
+
+> High-resolution first-screen previews (tap any image on mobile to zoom); each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview (US & A-Share close previews coming next).
+
+| 🤖 AI Industry News · Notion Archive | 🤖 AI Industry News · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/ai-news-notion-preview.webp" alt="AI Industry News Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/ai-news-feishu-preview.webp" alt="AI Industry News Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/ai-news-notion-full.webp) | [View full capture](./docs/assets/screenshots/ai-news-feishu-full.webp) |
+
+| 🔥 X Hotspots & AI Builder · Notion Archive | 🔥 X Hotspots & AI Builder · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/ai-builder-notion-preview.webp" alt="X Hotspots & AI Builder Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/ai-builder-feishu-preview.webp" alt="X Hotspots & AI Builder Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/ai-builder-notion-full.webp) | [View full capture](./docs/assets/screenshots/ai-builder-feishu-full.webp) |
+
+| 🐙 GitHub & HN · Notion Archive | 🐙 GitHub & HN · Feishu Card 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/github-hn-notion-preview.webp" alt="GitHub & HN Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/github-hn-feishu-preview.webp" alt="GitHub & HN Feishu Card Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/github-hn-notion-full.webp) | [View full capture](./docs/assets/screenshots/github-hn-feishu-full.webp) |
+
+</details>
+
 ---
 
 ## Key Engineering Highlights
@@ -83,7 +105,7 @@ daily-bots/
 ├── .env.example                   # Environment configuration template
 ├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 offline tests
 ├── docs/
-│   ├── assets/                    # Bilingual light/dark horizontal system architecture SVGs
+│   ├── assets/                    # Bilingual horizontal architecture SVGs & screenshots/ showcase captures
 │   ├── dashboard.css              # Shared interactive dashboard theme & compact iframe layout
 │   ├── dashboard-core.js          # Shared chart engine (Lightweight Charts, safe DOM, fallbacks)
 │   ├── tv-dashboard.html          # Interactive US & Crypto Notion chart widget

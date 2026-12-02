@@ -40,6 +40,23 @@ flowchart TD
 
 ---
 
+## Output Showcase
+
+| Notion Archive (First-Screen Preview) | Feishu Card 2.0 (First-Screen Preview) |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/ai-news-notion-preview.webp" alt="AI Daily News Notion Archive Preview" width="100%"> | <img src="../docs/assets/screenshots/ai-news-feishu-preview.webp" alt="AI Daily News Feishu Card Preview" width="100%"> |
+
+<details>
+<summary>View full-length captures (Notion &amp; Feishu)</summary>
+
+| Notion Full Capture | Feishu Full Capture |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/ai-news-notion-full.webp" alt="AI Daily News Notion Full Capture" width="100%"> | <img src="../docs/assets/screenshots/ai-news-feishu-full.webp" alt="AI Daily News Feishu Full Capture" width="100%"> |
+
+</details>
+
+---
+
 ## CLI Usage
 
 ```bash

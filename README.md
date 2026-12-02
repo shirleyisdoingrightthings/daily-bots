@@ -56,6 +56,28 @@
 | **09:05 第 2 棒** | 🇨🇳 **A 股开盘前瞻** | 周一至周五<br>（`09:30` 前完成；周六跳过） | `09:30` 开盘前自动融合三路输入：昨日 A 股收盘记忆、隔夜至盘前国内宏观政策与行业电报、以及第 1 棒刚生成的美股收盘正稿 + 实时富时 A50 / 离岸人民币 / 黄金 / 原油 / 期指基差，Notion 顶部同步嵌入折叠版交互行情看板（`docs/cn-dashboard.html`） | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
 | **16:15 独立棒** | 🇨🇳 **A 股收盘复盘** | 周一至周五 | 量化追踪 10 大宽基与风格指数、交易所级市场宽度与涨跌停统计、两市成交额环比、255 日技术指标（`MA20`/`50`/`200`、`HV20`、`CLV`、`RVOL`、`RSI`、`%B`）、宽基 ETF 折溢价告警及 16 大高纯度机构主线；Notion 内置红涨绿跌交互看板并沉淀状态供次日盘前联动 | [目录](./a-share-bot/) · [说明](./a-share-bot/README.md) |
 
+<details>
+<summary><strong>📸 输出效果预览（点击展开 · AI Daily 三合一 Notion 归档 & 飞书卡片 2.0）</strong></summary>
+
+> 以下为首屏高清预览（手机端可点击图片全屏缩放查看）；每组左侧为 Notion 知识库归档，右侧为飞书卡片 2.0 推送。完整长图可点击下方链接查看（美股与 A 股实盘效果预览待补充）。
+
+| 🤖 AI 产业日报 · Notion 归档 | 🤖 AI 产业日报 · 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/ai-news-notion-preview.webp" alt="AI 产业日报 Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/ai-news-feishu-preview.webp" alt="AI 产业日报飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/ai-news-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/ai-news-feishu-full.webp) |
+
+| 🔥 X 热点 & AI Builder · Notion 归档 | 🔥 X 热点 & AI Builder · 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/ai-builder-notion-preview.webp" alt="X 热点与 AI Builder Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/ai-builder-feishu-preview.webp" alt="X 热点与 AI Builder 飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/ai-builder-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/ai-builder-feishu-full.webp) |
+
+| 🐙 GitHub & HN 早报 · Notion 归档 | 🐙 GitHub & HN 早报 · 飞书卡片 2.0 |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/github-hn-notion-preview.webp" alt="GitHub 与 HN Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/github-hn-feishu-preview.webp" alt="GitHub 与 HN 飞书卡片预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/github-hn-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/github-hn-feishu-full.webp) |
+
+</details>
+
 ---
 
 ## 核心工程特性
@@ -83,7 +105,7 @@ daily-bots/
 ├── .env.example                   # 环境变量配置模板
 ├── .github/workflows/ci.yml       # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 项离线单测
 ├── docs/
-│   ├── assets/                    # 中英双语浅/深色模式横向系统架构 SVG
+│   ├── assets/                    # 中英双语横向架构 SVG 与 screenshots/ 效果截图
 │   ├── dashboard.css              # 共享交互看板主题与紧凑 iframe 布局样式
 │   ├── dashboard-core.js          # 共享行情图引擎（Lightweight Charts、安全 DOM 与兜底机制）
 │   ├── tv-dashboard.html          # 美股与加密 Notion 交互行情组件

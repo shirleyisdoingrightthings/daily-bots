@@ -37,6 +37,23 @@ flowchart TD
 
 ---
 
+## Output Showcase
+
+| Notion Archive (First-Screen Preview) | Feishu Card 2.0 (First-Screen Preview) |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/ai-builder-notion-preview.webp" alt="X Hotspots & AI Builder Notion Archive Preview" width="100%"> | <img src="../docs/assets/screenshots/ai-builder-feishu-preview.webp" alt="X Hotspots & AI Builder Feishu Card Preview" width="100%"> |
+
+<details>
+<summary>View full-length captures (Notion &amp; Feishu)</summary>
+
+| Notion Full Capture | Feishu Full Capture |
+| :---: | :---: |
+| <img src="../docs/assets/screenshots/ai-builder-notion-full.webp" alt="X Hotspots & AI Builder Notion Full Capture" width="100%"> | <img src="../docs/assets/screenshots/ai-builder-feishu-full.webp" alt="X Hotspots & AI Builder Feishu Full Capture" width="100%"> |
+
+</details>
+
+---
+
 ## CLI Usage
 
 ```bash
