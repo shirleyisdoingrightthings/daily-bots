@@ -31,6 +31,7 @@
 
 - **Zero secrets or personal paths in tracked files**: Never commit `.env`, `.env.*` (except `.env.example`), `*.plist` (except `docs/launchd-env.plist.example`), `watchlist.json` (except `watchlist.example.json`), `GEMINI.md`, `logs/`, local user home paths, Notion DB IDs, or real webhook/API tokens.
 - **Keep `.example` templates and CI aligned**: Whenever adding new config keys or Python modules, update `.env.example` and verify offline CI compatibility (`Python >= 3.9`, Ubuntu + Windows).
+- **Windows-safe subprocess tests**: Because Windows CI defaults to `cp1252` stdout, subprocess tests must pass `PYTHONUTF8=1` + `encoding="utf-8"` and serialize non-ASCII output with `json.dumps(..., ensure_ascii=True)`.
 - **Mandatory checks before `git push`**:
   1. `python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .`
   2. `python3 run.py list`
