@@ -671,15 +671,13 @@ class TestParallelFetchHardening(unittest.TestCase):
             headers={"Content-Type": "text/html; charset=utf-8"},
             encoding="utf-8",
         )
+        mock_resp.is_redirect = False
         mock_resp.iter_content.side_effect = _trickle_chunks
         mock_cm = MagicMock()
         mock_cm.__enter__.return_value = mock_resp
         mock_cm.__exit__.return_value = False
-        mock_sess = MagicMock()
-        mock_sess.get.return_value = mock_cm
-
         with patch.object(bu, "time", _FakeTime()), \
-             patch.object(bu, "get_thread_session", return_value=mock_sess):
+             patch("_bot_core.network._open_article", return_value=mock_cm):
             txt = bu.fetch_article_text("https://example.com/slow-stream", timeout=10, min_chars=50)
 
         self.assertEqual(chunks_pulled[0], 2)
@@ -699,7 +697,7 @@ class TestParallelFetchHardening(unittest.TestCase):
 
         mock_resp.iter_content.side_effect = _stalled_first_chunk
         with patch.object(bu, "time", _FakeTime()), \
-             patch.object(bu, "get_thread_session", return_value=mock_sess):
+             patch("_bot_core.network._open_article", return_value=mock_cm):
             txt2 = bu.fetch_article_text("https://example.com/stalled", timeout=10, min_chars=50)
 
         self.assertEqual(stalled_pulled[0], 1)

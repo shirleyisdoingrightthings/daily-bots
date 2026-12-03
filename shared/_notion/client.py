@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 import requests
 
@@ -18,6 +19,13 @@ from _notion import NOTION_MARKDOWN_VERSION, NOTION_VERSION, na_attr
 from _notion.tables import _build_fit_width_updates
 
 _UNSET = object()
+
+
+def _curl_escape(value: str) -> str:
+    """Quote a value for a double-quoted curl config entry."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("Invalid control character in curl config value")
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def _safe_json(resp, default=None):
@@ -173,20 +181,19 @@ class NotionClient:
                     tmp_path = tf.name
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".hdr", delete=False) as hf:
                 hdr_tmp_path = hf.name
-            if any(c in self.api_key for c in ("\r", "\n", '"')):
-                raise ValueError("Invalid control character in Notion API key")
 
             last_exc = None
             for px in candidates:
-                if px and any(c in px for c in ("\r", "\n", '"')):
-                    raise ValueError("Invalid control character in proxy URL")
                 Path(hdr_tmp_path).write_text("", encoding="utf-8")
-                cmd = ["/usr/bin/curl", "-sS", "--max-time", str(timeout), "-X", method, url,
+                cmd = ["/usr/bin/curl", "-q", "-sS", "--globoff", "--max-time", str(timeout), "-X", method,
                        "-H", f"Notion-Version: {notion_version}", "-K", "-", "-D", hdr_tmp_path, "-w", "\n%{http_code}"]
                 if tmp_path is not None:
                     cmd += ["-H", "Content-Type: application/json", "--data-binary", f"@{tmp_path}"]
-                curl_cfg = f'header = "Authorization: Bearer {self.api_key}"\n' + (f'proxy = "{px}"\n' if px else "")
-                r = sub_mod.run(cmd, input=curl_cfg, text=True, capture_output=True, timeout=timeout + 5)
+                cmd.extend(["--", url])
+                curl_cfg = f'header = "Authorization: Bearer {_curl_escape(self.api_key)}"\n'
+                if px:
+                    curl_cfg += f'proxy = "{_curl_escape(px)}"\n'
+                r = sub_mod.run(cmd, input=curl_cfg, encoding="utf-8", capture_output=True, timeout=timeout + 5)
                 if r.returncode != 0:
                     last_exc = RuntimeError(f"curl exit {r.returncode}: {r.stderr.strip()}")
                     if not retry_on_ambiguous and r.returncode == 28:
@@ -347,7 +354,7 @@ class NotionClient:
             for idx in range(2):
                 time_mod.sleep(0.35 if idx == 0 else 0.7)
                 m_resp, m_err = self.request_with_retry(
-                    "GET", f"https://api.notion.com/v1/pages/{target_page_id}/markdown",
+                    "GET", f"https://api.notion.com/v1/pages/{quote(target_page_id, safe='')}/markdown",
                     timeout=30, notion_version=NOTION_MARKDOWN_VERSION,
                 )
                 m_data, m_err_msg = self._expect_json_dict(m_resp, m_err, f"Notion 读取表格 Markdown ({target_page_id})")
@@ -362,7 +369,7 @@ class NotionClient:
                 return
             time_mod.sleep(0.35)
             u_resp, u_err = self.request_with_retry(
-                "PATCH", f"https://api.notion.com/v1/pages/{target_page_id}/markdown",
+                "PATCH", f"https://api.notion.com/v1/pages/{quote(target_page_id, safe='')}/markdown",
                 json_body={"type": "update_content", "update_content": {"content_updates": updates}},
                 timeout=30, notion_version=NOTION_MARKDOWN_VERSION,
             )
@@ -376,7 +383,7 @@ class NotionClient:
         created_ids: list[str] = []
         for idx, chunk in enumerate(chunks):
             app_resp, app_err = self.request_with_retry(
-                "PATCH", f"https://api.notion.com/v1/blocks/{target_page_id}/children",
+                "PATCH", f"https://api.notion.com/v1/blocks/{quote(target_page_id, safe='')}/children",
                 json_body={"children": chunk}, timeout=35,
             )
             app_data, err_msg = self._expect_json_dict(app_resp, app_err, "追加区块")
@@ -389,7 +396,7 @@ class NotionClient:
 
     def query_matching_pages(self, database_id: str, query_body: dict) -> tuple[bool, list[dict], str]:
         q_resp, q_err = self.request_with_retry(
-            "POST", f"https://api.notion.com/v1/databases/{database_id}/query",
+            "POST", f"https://api.notion.com/v1/databases/{quote(database_id, safe='')}/query",
             json_body=query_body, timeout=30,
         )
         q_data, err_msg = self._expect_json_dict(q_resp, q_err, "Notion API 查询")
@@ -406,7 +413,7 @@ class NotionClient:
 
         def _delete_old_block(oid: str) -> str | None:
             delete_bucket.acquire()
-            d_resp, d_err = self.request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{oid}", timeout=30, worker_tls=delete_tls)
+            d_resp, d_err = self.request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{quote(oid, safe='')}", timeout=30, worker_tls=delete_tls)
             if d_resp is None:
                 return f"Notion 删除旧区块异常 ({page_url}, block={oid}): {d_err}"
             if d_resp.status_code >= 400:
@@ -468,7 +475,10 @@ class NotionClient:
         old_ids: list[str] = []
         cursor: str | None = None
         while True:
-            list_url = f"https://api.notion.com/v1/blocks/{page_id}/children?page_size=100" + (f"&start_cursor={cursor}" if cursor else "")
+            params = {"page_size": "100"}
+            if cursor:
+                params["start_cursor"] = cursor
+            list_url = f"https://api.notion.com/v1/blocks/{quote(page_id, safe='')}/children?{urlencode(params)}"
             l_resp, l_err = self.request_with_retry("GET", list_url, timeout=30)
             l_data, err_msg = self._expect_json_dict(l_resp, l_err, f"Notion 读取旧区块 ({page_url})")
             if l_data is None:
@@ -504,7 +514,7 @@ class NotionClient:
         if not l_ok:
             return False, l_err_msg
 
-        p_resp, p_err = self.request_with_retry("PATCH", f"https://api.notion.com/v1/pages/{page_id}", json_body={"icon": payload["icon"], "properties": dict(payload["properties"])}, timeout=30)
+        p_resp, p_err = self.request_with_retry("PATCH", f"https://api.notion.com/v1/pages/{quote(page_id, safe='')}", json_body={"icon": payload["icon"], "properties": dict(payload["properties"])}, timeout=30)
         if p_resp is None or p_resp.status_code >= 400:
             err_detail = f"异常 ({page_url}): {p_err}" if p_resp is None else f"失败 ({page_url}) HTTP {p_resp.status_code}: {p_resp.text}"
             return False, f"Notion 页面属性更新{err_detail}"
@@ -516,7 +526,7 @@ class NotionClient:
                 for cid in created_ids:
                     time_mod.sleep(0.35)
                     try:
-                        self.request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{cid}", timeout=30)
+                        self.request_with_retry("DELETE", f"https://api.notion.com/v1/blocks/{quote(cid, safe='')}", timeout=30)
                     except Exception:
                         pass
                 return False, f"Notion 页面更新追加区块失败 ({page_url}): {app_err}"
@@ -529,7 +539,7 @@ class NotionClient:
             if not dup.get("id"):
                 continue
             time_mod.sleep(0.35)
-            arch_resp, arch_err = self.request_with_retry("PATCH", f"https://api.notion.com/v1/pages/{dup['id']}", json_body={"archived": True}, timeout=30)
+            arch_resp, arch_err = self.request_with_retry("PATCH", f"https://api.notion.com/v1/pages/{quote(dup['id'], safe='')}", json_body={"archived": True}, timeout=30)
             if arch_resp is None or arch_resp.status_code >= 400:
                 print(f"  [WARN] 归档重复页 {dup['id']} 失败: {arch_err or getattr(arch_resp, 'text', '')}", file=sys.stderr)
 

@@ -528,12 +528,13 @@ class TestBotUtilsFetchHelpersCharacterization(unittest.TestCase):
         mock_resp.status_code = 200
         mock_resp.headers = {"Content-Type": "text/html; charset=utf-8"}
         mock_resp.encoding = "utf-8"
+        mock_resp.is_redirect = False
         mock_resp.iter_content.return_value = [html_doc]
         mock_cm = MagicMock()
         mock_cm.__enter__.return_value = mock_resp
         mock_cm.__exit__.return_value = False
 
-        with patch.object(bot_utils, "get_thread_session", return_value=MagicMock(**{"get.return_value": mock_cm})):
+        with patch("_bot_core.network._open_article", return_value=mock_cm):
             text = bot_utils.fetch_article_text(
                 "https://example.com/article",
                 max_chars=120,

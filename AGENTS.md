@@ -25,6 +25,7 @@
 
 - **Atomic state writes**: Guard shared state files (`daily_topic_ledger.json`, `sent_urls.json`, `market_memory.json`) with cross-platform file locking (`fcntl.flock` / `msvcrt.locking`) + `os.replace`.
 - **Never write drafts via shell heredocs**: Always write UTF-8 report drafts directly via file-write tools rather than `cat <<EOF` / `echo`, preventing shell `$` variable expansion from corrupting currency figures.
+- **External links and credentials**: Validate every article redirect and connect only to its verified public address. Keep credentials out of process arguments, text logs, and structured metrics.
 - **No redundant fetches**: After `fetch`, `prefetch`, or `render`, read `logs/last_context.txt` directly instead of re-running network scrapes.
 
 ## 5. Public Repo Hygiene & Pre-Push Verification Gate

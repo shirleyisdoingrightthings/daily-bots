@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import concurrent.futures
 import html
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from urllib.parse import urljoin, urlunsplit
 
 import feedparser
 import requests
@@ -18,6 +22,7 @@ from requests.adapters import HTTPAdapter
 
 from _bot_core import bu_attr
 from _bot_core.runtime import DEFAULT_BROWSER_UA
+from _bot_core.web_urls import http_url_parts
 
 _THREAD_LOCAL = threading.local()
 
@@ -196,47 +201,105 @@ def _decode_http_bytes(raw_bytes: bytes, content_type: str = "", resp_encoding: 
     return raw_bytes.decode("utf-8", errors="replace")
 
 
+def _public_article_addresses(host, port):
+    records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = list(dict.fromkeys(ipaddress.ip_address(record[4][0]) for record in records))
+    for ip in addresses:
+        # IPv6 transition mechanisms can embed destinations of a different scope.
+        if (not ip.is_global or ip.is_multicast or ip.is_reserved or
+            (ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo))):
+            raise ValueError("Article host must resolve exclusively to public addresses")
+    return addresses
+
+
+class _ArticleAdapter(HTTPAdapter):
+    """Connect to a verified address while authenticating TLS for the original DNS name."""
+
+    def __init__(self, tls_host):
+        self.tls_options = {"server_hostname": tls_host, "assert_hostname": tls_host} if tls_host else {}
+        super().__init__()
+
+    def init_poolmanager(self, connections, maxsize, block=False, **kwargs):
+        super().init_poolmanager(connections, maxsize, block, **self.tls_options, **kwargs)
+
+    def proxy_manager_for(self, proxy, **kwargs):
+        return super().proxy_manager_for(proxy, **self.tls_options, **kwargs)
+
+
+@contextmanager
+def _open_article(url, deadline, clock):
+    http_url_parts(url)
+    req = requests.Request("GET", url, headers={
+        "User-Agent": _ARTICLE_UA, "Accept-Language": "en-US,en;q=0.9",
+    }).prepare()
+    parts = http_url_parts(req.url)
+    req.headers["Host"] = parts.netloc
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    addresses = _public_article_addresses(parts.hostname, port)
+    session = bu_attr("get_thread_session", get_thread_session)()
+    settings = session.merge_environment_settings(req.url, {}, True, None, None)
+    # Select the proxy for the original hostname, before pinning the wire destination.
+    proxy = requests.utils.select_proxy(req.url, settings["proxies"])
+    settings["proxies"] = {parts.scheme: proxy} if proxy else {}
+    adapter = _ArticleAdapter(parts.hostname if parts.scheme == "https" else None)
+    try:
+        for ip in addresses:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            netloc = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
+            req.url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+            try:
+                response = adapter.send(req, timeout=remaining, **settings)
+            except requests.ConnectionError:
+                continue
+            with response:
+                yield response
+            return
+        raise OSError("No public address could be reached before the deadline")
+    finally:
+        adapter.close()
+
+
 def fetch_article_text(url: str, timeout: int = 10,
                        max_chars: int = 1800, min_chars: int = 300) -> str:
-    """best-effort 抓文章正文；失败/被墙/非 HTML/超大文件/正文过短一律返回 ""（调用方回退 RSS 摘要）。"""
-    if not url:
-        return ""
-    time_mod = bu_attr("time", time)
-    sess_fn = bu_attr("get_thread_session", get_thread_session)
-    deadline = time_mod.monotonic() + max(float(timeout), 3.0)
+    """Best-effort public article fetch. Return empty text to fall back to the RSS summary."""
+    clock = bu_attr("time", time).monotonic
+    deadline = clock() + timeout
     try:
-        with sess_fn().get(
-            url,
-            headers={"User-Agent": _ARTICLE_UA,
-                     "Accept-Language": "en-US,en;q=0.9"},
-            timeout=timeout,
-            stream=True,
-        ) as resp:
-            if resp.status_code != 200:
-                return ""
-            ct = (resp.headers.get("Content-Type") or "").lower()
-            if ct and not any(allowed in ct for allowed in _ARTICLE_ALLOWED_CT):
-                return ""
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in resp.iter_content(chunk_size=65536):
-                if time_mod.monotonic() >= deadline:
-                    break
-                if not chunk:
+        for _ in range(6):  # Initial request and at most five independently validated redirects.
+            with _open_article(url, deadline, clock) as resp:
+                if resp.is_redirect:
+                    url = urljoin(url, resp.headers["Location"])
                     continue
-                chunks.append(chunk)
-                total += len(chunk)
-                if total >= _ARTICLE_MAX_BYTES:
-                    break
-            raw = _decode_http_bytes(b"".join(chunks), ct, resp.encoding)
+                if resp.status_code != 200:
+                    return ""
+                ct = (resp.headers.get("Content-Type") or "").lower()
+                mime = ct.partition(";")[0].strip()
+                if mime and mime not in _ARTICLE_ALLOWED_CT:
+                    return ""
+                body = bytearray()
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if clock() >= deadline:
+                        break
+                    body.extend(chunk[:_ARTICLE_MAX_BYTES - len(body)])
+                    if len(body) == _ARTICLE_MAX_BYTES:
+                        break
+                raw = _decode_http_bytes(bytes(body), ct, resp.encoding)
+                break
+        else:
+            return ""
     except Exception:
         return ""
 
-    text = _article_from_jsonld(raw)
-    if len(text) < min_chars:
-        alt = _article_from_paragraphs(raw)
-        if len(alt) > len(text):
-            text = alt
+    if mime == "text/plain":
+        text = _ARTICLE_WS_RE.sub(" ", raw).strip()
+    else:
+        text = _article_from_jsonld(raw)
+        if len(text) < min_chars:
+            alt = _article_from_paragraphs(raw)
+            if len(alt) > len(text):
+                text = alt
     if len(text) < min_chars:
         return ""
     return text[:max_chars]

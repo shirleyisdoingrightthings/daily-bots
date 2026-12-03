@@ -10,16 +10,29 @@ import json
 import os
 import re
 import time
+from html.parser import HTMLParser
 
 import requests
 
 from _bot_core import bu_attr
 from _bot_core.runtime import redact_secrets, with_retry
+from _bot_core.web_urls import http_url_parts
 
 _ALLOWED_TAGS = r"(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|tg-spoiler|blockquote)"
-_TAG_RE = re.compile(rf"</?\s*{_ALLOWED_TAGS}(?:\s+[^<>]*?)?>", re.IGNORECASE)
+_TAG_RE = re.compile(rf"<(/?)\s*({_ALLOWED_TAGS})(?:\s+[^<>]*?)?>", re.IGNORECASE)
 _SENTINEL_RE = re.compile("\x00(\\d+)\x00")
 _UNESCAPED_AMP_RE = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)")
+
+
+class _AnchorHref(HTMLParser):
+    """Read only the href attribute using HTML's quoting and entity rules."""
+
+    href = ""
+
+    def handle_starttag(self, tag, attrs):
+        hrefs = [value for name, value in attrs if name == "href"]
+        if tag == "a" and len(hrefs) == 1:
+            self.href = hrefs[0] or ""
 
 
 def sanitize_html(text: str) -> str:
@@ -29,8 +42,26 @@ def sanitize_html(text: str) -> str:
 
     stash: list[str] = []
 
+    anchors = []
+
     def _hold(m: re.Match) -> str:
-        stash.append(m.group(0))
+        closing, tag = m.group(1), m.group(2).lower()
+        canonical = f"<{closing}{tag}>"
+        if tag == "a":
+            if closing:
+                if not anchors or not anchors.pop():
+                    return ""
+            else:
+                parser = _AnchorHref()
+                parser.feed(m.group(0))
+                try:
+                    http_url_parts(parser.href)
+                except ValueError:
+                    anchors.append(False)
+                    return ""
+                anchors.append(True)
+                canonical = f'<a href="{html.escape(parser.href, quote=True)}">'
+        stash.append(canonical)
         return f"\x00{len(stash) - 1}\x00"
 
     tmp = _TAG_RE.sub(_hold, text)

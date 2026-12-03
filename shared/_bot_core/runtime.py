@@ -34,11 +34,13 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 _SECRET_URL_RE = re.compile(r"(/open-apis/bot/v2/hook/)[A-Za-z0-9_-]+")
-_SECRET_USERINFO_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
+_SECRET_USERINFO_RE = re.compile(r"((?:https?|socks(?:4a?|5h?))://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
 _SECRET_BEARER_RE = re.compile(
     r"(Authorization\s*:\s*Bearer\s+|Bearer\s+)[A-Za-z0-9._~+/-]+=*",
     re.IGNORECASE,
 )
+_SECRET_HEADER_RE = re.compile(r"""(\bx-api-key['"]?\s*[:=]\s*['"]?)[^,\s'";}]+""", re.IGNORECASE)
+_NOTION_TOKEN_RE = re.compile(r"\b(?:ntn_|secret_)[A-Za-z0-9_-]+")
 _SECRET_QUERY_RE = re.compile(
     r"([?&](?:exaApiKey|api_key|apikey|token)=)[^&\s'\"]+",
     re.IGNORECASE,
@@ -59,7 +61,20 @@ def redact_secrets(text: str) -> str:
     s = _SECRET_USERINFO_RE.sub(r"\1***:***@", s)
     s = _SECRET_BEARER_RE.sub(r"\1***", s)
     s = _SECRET_QUERY_RE.sub(r"\1***", s)
-    return s
+    s = _SECRET_HEADER_RE.sub(r"\1***", s)
+    return _NOTION_TOKEN_RE.sub("***", s)
+
+
+def _safe_metric(value):
+    if isinstance(value, dict):
+        return {
+            key: "***" if str(key).lower() in {"x-api-key", "authorization", "api_key", "token", "password"}
+            else _safe_metric(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_safe_metric(item) for item in value]
+    return redact_secrets(value) if isinstance(value, str) else value
 
 
 def atomic_write_text(path, text: str) -> Path:
@@ -199,7 +214,7 @@ def make_logger(log_file, jsonl_file):
         print(line, end="")
         if metrics:
             jsonl_file.parent.mkdir(parents=True, exist_ok=True)
-            record = {"ts": ts, "status": status, "msg": safe_msg, **metrics}
+            record = {"ts": ts, "status": status, "msg": safe_msg, **_safe_metric(metrics)}
             with open(jsonl_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
