@@ -121,10 +121,12 @@
 daily-bots/
 ├── README.md                              # 当前页面（简体中文默认主页）
 ├── README.en.md                           # English Homepage
+├── AGENTS.md                              # 跨 Code Agent 公开仓库工程与写作规范
+├── SECURITY.md                            # 安全漏洞私密反馈通道与边界声明
 ├── run.py                                 # 统一跨平台 CLI 入口（fetch/prefetch/render/send/health/reconcile）
 ├── pyproject.toml                         # Python 3.9+ 项目与 Ruff lint 配置
-├── LICENSE                                # MIT 开源协议
 ├── CONTRIBUTING.md                        # 架构规范与 PR 自检清单
+├── LICENSE                                # MIT 开源协议
 ├── requirements.txt                       # 统一 Python 依赖
 ├── .env.example                           # 环境变量配置模板
 ├── .github/workflows/ci.yml               # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 项离线单测

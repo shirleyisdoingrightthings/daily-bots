@@ -121,10 +121,12 @@ Market coverage is organized around actual trading hours into a **09:05 sequenti
 daily-bots/
 ├── README.md                              # 简体中文主页（默认）
 ├── README.en.md                           # You are here (English)
+├── AGENTS.md                              # Cross-Agent repository engineering & editorial rules
+├── SECURITY.md                            # Vulnerability reporting & security boundaries
 ├── run.py                                 # Unified cross-platform CLI (fetch/prefetch/render/send/health/reconcile)
 ├── pyproject.toml                         # Python 3.9+ project & Ruff lint configuration
-├── LICENSE                                # MIT License
 ├── CONTRIBUTING.md                        # Architecture rules & PR checklist
+├── LICENSE                                # MIT License
 ├── requirements.txt                       # Unified Python dependencies
 ├── .env.example                           # Environment configuration template
 ├── .github/workflows/ci.yml               # Ubuntu (3.9/3.11/3.12) + Windows (3.11/3.12) · Ruff · compileall · 153 offline tests
