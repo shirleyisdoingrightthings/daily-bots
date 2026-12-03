@@ -473,20 +473,35 @@ def run_chain_health(*, repo_root: Path = REPO_ROOT) -> int:
 def run_prune_logs(
     *,
     keep_days: int | None = None,
+    archive_keep_days: int | None = None,
     dry_run: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> int:
-    """按滚动保留天数清理全部 Bot 的过期 run.log / run.jsonl 行与 logs/archive/*.txt。"""
-    from _bot_core.runtime import prune_bot_logs, resolve_log_retention_days
+    """按滚动保留天数清理全部 Bot 的过期 run.log / run.jsonl（默认 15 天）与 logs/archive/*.txt（默认 7 天）。"""
+    from _bot_core.runtime import (
+        prune_bot_logs,
+        resolve_archive_retention_days,
+        resolve_log_retention_days,
+    )
 
-    days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
+    log_days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
+    arch_days = (
+        resolve_archive_retention_days() if archive_keep_days is None else max(1, int(archive_keep_days))
+    )
     mode_tag = "[DRY-RUN] " if dry_run else ""
     totals = {"run_log": 0, "run_jsonl": 0, "archive": 0}
     cutoff_shown = ""
+    arch_cutoff_shown = ""
     for key, spec in BOTS.items():
         logs_dir = repo_root / spec["dir"] / "logs"
-        res = prune_bot_logs(logs_dir, keep_days=days, dry_run=dry_run)
+        res = prune_bot_logs(
+            logs_dir,
+            keep_days=log_days,
+            archive_keep_days=arch_days,
+            dry_run=dry_run,
+        )
         cutoff_shown = str(res["cutoff"])
+        arch_cutoff_shown = str(res["archive_cutoff"])
         r_log = int(res["run_log_removed"])
         r_jsonl = int(res["run_jsonl_removed"])
         r_arch = int(res["archive_removed"])
@@ -495,11 +510,11 @@ def run_prune_logs(
         totals["archive"] += r_arch
         if r_log or r_jsonl or r_arch:
             print(
-                f"{mode_tag}{key:12s} (< {cutoff_shown}): "
+                f"{mode_tag}{key:12s} (log<{cutoff_shown}, archive<{arch_cutoff_shown}): "
                 f"run.log -{r_log} 行 | run.jsonl -{r_jsonl} 条 | archive -{r_arch} 个"
             )
     print(
-        f"{mode_tag}日志保留清理完成（保留近 {days} 天，cutoff={cutoff_shown}）："
+        f"{mode_tag}日志保留清理完成（日志近 {log_days} 天 cutoff={cutoff_shown}，归档近 {arch_days} 天 cutoff={arch_cutoff_shown}）："
         f"共清理 run.log {totals['run_log']} 行 / run.jsonl {totals['run_jsonl']} 条 / archive {totals['archive']} 个。"
     )
     return 0
@@ -523,10 +538,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "prune-logs":
         p = argparse.ArgumentParser(prog="run.py prune-logs")
-        p.add_argument("--days", type=int, default=None, help="保留最近 N 天日志与本地归档（默认 15 天或 BOT_LOG_RETENTION_DAYS）")
+        p.add_argument("--days", type=int, default=None, help="保留最近 N 天 run.log/run.jsonl（默认 15 天或 BOT_LOG_RETENTION_DAYS）")
+        p.add_argument("--archive-days", type=int, default=None, help="保留最近 N 天 logs/archive/*.txt（默认 7 天或 BOT_ARCHIVE_RETENTION_DAYS）")
         p.add_argument("--dry-run", action="store_true", help="仅预览待清理数量，不修改文件")
         ns = p.parse_args(args[1:])
-        return run_prune_logs(keep_days=ns.days, dry_run=ns.dry_run)
+        return run_prune_logs(keep_days=ns.days, archive_keep_days=ns.archive_days, dry_run=ns.dry_run)
 
     if cmd == "reconcile":
         script = SHARED_DIR / "notion_reconcile.py"
@@ -565,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
             "  python3 run.py health <bot> [--session premarket|close]\n"
             "  python3 run.py chain-health\n"
             "  python3 run.py reconcile [--dry-run] [--force]\n"
-            "  python3 run.py prune-logs [--days 15] [--dry-run]\n"
+            "  python3 run.py prune-logs [--days 15] [--archive-days 7] [--dry-run]\n"
             "  python3 run.py list",
             file=sys.stderr,
         )

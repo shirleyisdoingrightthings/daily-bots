@@ -1,13 +1,14 @@
-"""Offline tests for 15-day rolling log and archive retention."""
+"""Offline tests for 15-day rolling log retention and 7-day local archive retention."""
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
-from io import StringIO
 from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,6 +24,18 @@ import run as run_cli  # noqa: E402
 
 
 class TestLogRetention(unittest.TestCase):
+    def test_resolve_retention_days_defaults_and_env_overrides(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(bot_utils.resolve_log_retention_days(), 15)
+            self.assertEqual(bot_utils.resolve_archive_retention_days(), 7)
+        with patch.dict(
+            os.environ,
+            {"BOT_LOG_RETENTION_DAYS": "21", "BOT_ARCHIVE_RETENTION_DAYS": "10"},
+            clear=True,
+        ):
+            self.assertEqual(bot_utils.resolve_log_retention_days(), 21)
+            self.assertEqual(bot_utils.resolve_archive_retention_days(), 10)
+
     def test_prune_run_log_drops_expired_entries_and_continuations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logs_dir = Path(tmp) / "logs"
@@ -38,8 +51,9 @@ class TestLogRetention(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            res = bot_utils.prune_bot_logs(logs_dir, keep_days=15, reference_date="2026-12-03")
+            res = bot_utils.prune_bot_logs(logs_dir, reference_date="2026-12-03")
             self.assertEqual(res["cutoff"], "2026-11-18")
+            self.assertEqual(res["archive_cutoff"], "2026-11-26")
             self.assertEqual(res["run_log_removed"], 3)
             kept = log_path.read_text(encoding="utf-8")
             self.assertNotIn("2026-10-01", kept)
@@ -49,7 +63,7 @@ class TestLogRetention(unittest.TestCase):
             self.assertIn("continuation detail of kept run", kept)
             self.assertIn("2026-12-03 09:20  [OK]  today run", kept)
 
-            res2 = bot_utils.prune_bot_logs(logs_dir, keep_days=15, reference_date="2026-12-03")
+            res2 = bot_utils.prune_bot_logs(logs_dir, reference_date="2026-12-03")
             self.assertEqual(res2["run_log_removed"], 0)
 
     def test_prune_run_jsonl_drops_expired_and_preserves_recent_or_undated(self) -> None:
@@ -66,7 +80,7 @@ class TestLogRetention(unittest.TestCase):
             ]
             jsonl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-            res = bot_utils.prune_bot_logs(logs_dir, keep_days=15, reference_date="2026-12-03")
+            res = bot_utils.prune_bot_logs(logs_dir, reference_date="2026-12-03")
             self.assertEqual(res["run_jsonl_removed"], 2)
             kept_lines = jsonl_path.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(kept_lines), 3)
@@ -76,34 +90,33 @@ class TestLogRetention(unittest.TestCase):
             self.assertIn("day-15 kept", joined)
             self.assertIn("{corrupted-undated-line", joined)
 
-    def test_prune_archive_txt_handles_daily_and_session_files_and_dry_run(self) -> None:
+    def test_prune_archive_txt_defaults_to_7_days_and_supports_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logs_dir = Path(tmp) / "logs"
             archive_dir = logs_dir / "archive"
             archive_dir.mkdir(parents=True)
 
-            expired_daily = archive_dir / "2026-11-01.txt"
-            expired_pre = archive_dir / "2026-11-17_premarket.txt"
-            excluded_old = archive_dir / "2026-10-20_close.txt"
-            kept_boundary = archive_dir / "2026-11-18_close.txt"
+            expired_daily = archive_dir / "2026-11-25.txt"
+            expired_pre = archive_dir / "2026-11-24_premarket.txt"
+            excluded_old = archive_dir / "2026-11-10_close.txt"
+            kept_boundary = archive_dir / "2026-11-26_close.txt"
             kept_today = archive_dir / "2026-12-03.txt"
             for f in (expired_daily, expired_pre, excluded_old, kept_boundary, kept_today):
                 f.write_text("draft content", encoding="utf-8")
 
             dry = bot_utils.prune_bot_logs(
                 logs_dir,
-                keep_days=15,
                 reference_date="2026-12-03",
                 exclude_paths={excluded_old},
                 dry_run=True,
             )
+            self.assertEqual(dry["archive_cutoff"], "2026-11-26")
             self.assertEqual(dry["archive_removed"], 2)
             self.assertTrue(expired_daily.exists())
             self.assertTrue(expired_pre.exists())
 
             live = bot_utils.prune_bot_logs(
                 logs_dir,
-                keep_days=15,
                 reference_date="2026-12-03",
                 exclude_paths={excluded_old},
                 dry_run=False,
@@ -115,15 +128,16 @@ class TestLogRetention(unittest.TestCase):
             self.assertTrue(kept_boundary.exists())
             self.assertTrue(kept_today.exists())
 
-    def test_archive_and_sync_notion_auto_prunes_relative_to_date_str(self) -> None:
+    def test_archive_and_sync_notion_auto_prunes_7d_archive_and_15d_logs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logs_dir = Path(tmp) / "logs"
             archive_dir = logs_dir / "archive"
             archive_dir.mkdir(parents=True)
-            (archive_dir / "2026-10-01.txt").write_text("stale archive", encoding="utf-8")
+            (archive_dir / "2026-11-06.txt").write_text("stale archive", encoding="utf-8")
+            (archive_dir / "2026-11-07.txt").write_text("7d boundary archive", encoding="utf-8")
             (logs_dir / "run.log").write_text(
-                "2026-10-01 09:00  [OK]  stale\n"
-                "2026-11-14 09:00  [OK]  active\n",
+                "2026-10-29 09:00  [OK]  stale log\n"
+                "2026-11-06 09:00  [OK]  15d-kept log\n",
                 encoding="utf-8",
             )
 
@@ -138,10 +152,13 @@ class TestLogRetention(unittest.TestCase):
 
             self.assertTrue(meta["notion_ok"])
             self.assertTrue((archive_dir / "2026-11-14.txt").exists())
-            self.assertFalse((archive_dir / "2026-10-01.txt").exists())
-            self.assertNotIn("2026-10-01", (logs_dir / "run.log").read_text(encoding="utf-8"))
+            self.assertTrue((archive_dir / "2026-11-07.txt").exists())
+            self.assertFalse((archive_dir / "2026-11-06.txt").exists())
+            log_txt = (logs_dir / "run.log").read_text(encoding="utf-8")
+            self.assertNotIn("2026-10-29", log_txt)
+            self.assertIn("2026-11-06", log_txt)
 
-    def test_run_prune_logs_scans_all_bots_dry_run_and_live(self) -> None:
+    def test_run_prune_logs_scans_all_bots_with_separate_windows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo_root = Path(tmp)
             ai_logs = repo_root / "AI Daily News Bot" / "logs"
@@ -153,15 +170,20 @@ class TestLogRetention(unittest.TestCase):
             (ai_logs / "archive" / "2026-10-01.txt").write_text("old", encoding="utf-8")
 
             buf_dry = StringIO()
-            with patch("sys.argv", ["run.py"]), redirect_stdout(buf_dry):
-                rc_dry = run_cli.run_prune_logs(keep_days=15, dry_run=True, repo_root=repo_root)
+            with redirect_stdout(buf_dry):
+                rc_dry = run_cli.run_prune_logs(
+                    keep_days=15, archive_keep_days=7, dry_run=True, repo_root=repo_root
+                )
             self.assertEqual(rc_dry, 0)
             self.assertIn("[DRY-RUN]", buf_dry.getvalue())
+            self.assertIn("归档近 7 天", buf_dry.getvalue())
             self.assertTrue((ai_logs / "archive" / "2026-10-01.txt").exists())
 
             buf_live = StringIO()
             with redirect_stdout(buf_live):
-                rc_live = run_cli.run_prune_logs(keep_days=15, dry_run=False, repo_root=repo_root)
+                rc_live = run_cli.run_prune_logs(
+                    keep_days=15, archive_keep_days=7, dry_run=False, repo_root=repo_root
+                )
             self.assertEqual(rc_live, 0)
             self.assertIn("run.log 1 行", buf_live.getvalue())
             self.assertIn("archive 1 个", buf_live.getvalue())

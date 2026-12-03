@@ -299,13 +299,13 @@ def emit_fetch_output(lines, save_to=None, *, print_full: bool | None = None) ->
 
 
 LOG_RETENTION_DAYS = 15
+ARCHIVE_RETENTION_DAYS = 7
 _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?!\d)")
 
 
-def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS) -> int:
-    """解析日志与本地归档保留天数（读取 BOT_LOG_RETENTION_DAYS，最小 1 天）。"""
+def _resolve_retention_days(env_name: str, default: int) -> int:
     os_mod = bu_attr("os", os)
-    raw = (os_mod.getenv("BOT_LOG_RETENTION_DAYS") or "").strip()
+    raw = (os_mod.getenv(env_name) or "").strip()
     if raw:
         try:
             return max(1, int(raw))
@@ -314,18 +314,32 @@ def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS) -> int:
     return max(1, int(default))
 
 
+def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS) -> int:
+    """解析 run.log / run.jsonl 保留天数（读取 BOT_LOG_RETENTION_DAYS，默认 15 天，最小 1 天）。"""
+    return _resolve_retention_days("BOT_LOG_RETENTION_DAYS", default)
+
+
+def resolve_archive_retention_days(default: int = ARCHIVE_RETENTION_DAYS) -> int:
+    """解析 logs/archive/*.txt 本地归档保留天数（读取 BOT_ARCHIVE_RETENTION_DAYS，默认 7 天，最小 1 天）。"""
+    return _resolve_retention_days("BOT_ARCHIVE_RETENTION_DAYS", default)
+
+
 def prune_bot_logs(
     logs_dir,
     *,
     keep_days: int | None = None,
+    archive_keep_days: int | None = None,
     reference_date: str | None = None,
     exclude_paths: set[Path] | None = None,
     dry_run: bool = False,
 ) -> dict[str, object]:
-    """按滚动保留天数裁剪 run.log、run.jsonl 与 archive/*.txt（保留 >= cutoff）。"""
+    """按各自滚动保留天数裁剪 run.log / run.jsonl（默认 15 天）与 archive/*.txt（默认 7 天）。"""
     dt_cls = bu_attr("datetime", datetime)
     write_text_fn = bu_attr("atomic_write_text", atomic_write_text)
-    days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
+    log_days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
+    arch_days = (
+        resolve_archive_retention_days() if archive_keep_days is None else max(1, int(archive_keep_days))
+    )
 
     base_dt = None
     if reference_date:
@@ -336,7 +350,8 @@ def prune_bot_logs(
     if base_dt is None:
         base_dt = dt_cls.now()
 
-    cutoff_str = (base_dt - timedelta(days=days)).strftime("%Y-%m-%d")
+    cutoff_str = (base_dt - timedelta(days=log_days)).strftime("%Y-%m-%d")
+    archive_cutoff_str = (base_dt - timedelta(days=arch_days)).strftime("%Y-%m-%d")
     excluded = {Path(p).resolve() for p in (exclude_paths or ())}
     ldir = Path(logs_dir)
 
@@ -406,13 +421,14 @@ def prune_bot_logs(
                     file_date = dt_cls.fromtimestamp(txt_path.stat().st_mtime).strftime("%Y-%m-%d")
                 except OSError:
                     continue
-            if file_date < cutoff_str:
+            if file_date < archive_cutoff_str:
                 archive_removed += 1
                 if not dry_run:
                     txt_path.unlink(missing_ok=True)
 
     return {
         "cutoff": cutoff_str,
+        "archive_cutoff": archive_cutoff_str,
         "run_log_removed": run_log_removed,
         "run_jsonl_removed": run_jsonl_removed,
         "archive_removed": archive_removed,

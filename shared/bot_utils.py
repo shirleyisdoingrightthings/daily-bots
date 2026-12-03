@@ -149,6 +149,7 @@ from _bot_core.network import (  # noqa: E402, F401
     resolve_proxy_cached,
 )
 from _bot_core.runtime import (  # noqa: E402, F401
+    ARCHIVE_RETENTION_DAYS,
     DEFAULT_BROWSER_UA,
     LOG_RETENTION_DAYS,
     _SECRET_BEARER_RE,
@@ -167,6 +168,7 @@ from _bot_core.runtime import (  # noqa: E402, F401
     parse_entry_date,
     prune_bot_logs,
     redact_secrets,
+    resolve_archive_retention_days,
     resolve_log_retention_days,
     with_retry,
 )
