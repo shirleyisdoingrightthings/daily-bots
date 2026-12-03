@@ -1,6 +1,6 @@
 # 🇨🇳 A-Share Stock Bot (`a-share-bot`)
 
-> [← 返回 Daily Bots 根目录 README](../README.md)
+> [← Back to Daily Bots Root README](../README.md) · [简体中文主页](../README.zh-CN.md)
 
 **A 股买方量化与策略决策机器人**，覆盖 **周一至周五 `09:05` 开盘前瞻（`premarket`，紧接美股收盘串行并在 `09:30` 前完成）** 与 **工作日 `16:15` 收盘复盘（`close`）** 双场次。确定性脚本负责行情采集、255 日量化指标计算、交易所级宽度统计、政策电报过滤与 5 日收盘记忆维护；AI Agent 仅按 `prompt_premarket.md` / `prompt_close.md` 撰写精简研报并投递至独立 **A 股飞书群** 与 **Notion 知识库**。
 

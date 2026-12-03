@@ -1,0 +1,106 @@
+# Daily Bots — Setup, Environment & Operations Reference
+
+> [← Back to Daily Bots README](../README.md) · [简体中文主页](../README.zh-CN.md)
+
+This reference holds the full setup checklist, Notion database schema, environment variable definitions, custom LLM adapter example, and testing/operations commands linked from the root README.
+
+---
+
+## Agent-Guided Setup
+
+When onboarding a builder from this repository URL, an AI coding agent (Antigravity, Claude Code, Codex, Cursor, or Gemini CLI) should read [`.env.example`](../.env.example), [`AGENTS.md`](../AGENTS.md), and this guide, then walk through these steps:
+
+1. **Bootstrap local config**: Copy `.env.example` to `.env` at the repository root (or create per-bot `<bot>/.env` files to route different bots to separate Feishu group chats; bot-local `.env` overrides the root `.env`).
+2. **Collect Feishu webhooks & signing secrets**: Prompt for `FEISHU_WEBHOOK`. If enabling `a-share-bot`, require a dedicated `FEISHU_WEBHOOK_CN` (it never falls back to `FEISHU_WEBHOOK`). Offer optional `FEISHU_SECRET` / `FEISHU_SECRET_CN` for HMAC-SHA256 webhook signing.
+3. **Configure X List source (if enabling `ai-builder`)**: Prompt for a paid [twitterapi.io](https://twitterapi.io/) API key (`TWITTERAPI_IO_KEY`) and a public X List ID (`X_LIST_ID` or full `https://x.com/i/lists/<id>` URL). Note that the other 4 bots rely strictly on free public data sources.
+4. **Configure optional Notion archiving**: If enabling Notion sync, guide the user to create a Notion Internal Integration, share the target database with it, set `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, and verify that all 6 properties in the [Notion Database Schema](#notion-database-schema) match exactly.
+5. **Optional charts, watchlists, Exa, proxy & schedulers**:
+   - Interactive Notion chart toggles: set `US_STOCK_NOTION_EMBED_URL` (`./tv-dashboard.html`) and/or `A_SHARE_NOTION_EMBED_URL` (`./cn-dashboard.html`).
+   - Private US AI watchlist: copy [`../us stock bot/watchlist.example.json`](../us%20stock%20bot/watchlist.example.json) to `us stock bot/watchlist.json` (git-ignored) or set `WATCHLIST_FILE`.
+   - Selective stock catalyst verification: set `EXA_API_KEY` and `ENABLE_EXA_ENRICH=1` (`EXA_AGENT_EFFORT=medium`).
+   - Network proxy: set `HTTP_PROXY` / `HTTPS_PROXY` if outbound access to GitHub, X, or US feeds requires a local proxy.
+   - Scheduler wiring: point `SKILL.md`-compatible schedulers at [`../shared/scheduled-tasks/README.md`](../shared/scheduled-tasks/README.md) (on macOS, optional plist template: [`./launchd-env.plist.example`](./launchd-env.plist.example)).
+
+---
+
+## Notion Database Schema
+
+If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create a Notion database with these **exact 6 property names and types** (and share the database with your Notion Integration) so first-time archiving succeeds with zero HTTP 400 errors:
+
+| Property Name | Notion Type | Example Value |
+| :--- | :--- | :--- |
+| `标题` | **Title** | `2026-11-28 AI 产业日报` |
+| `日期` | **Date** | `2026-11-28` |
+| `周次` | **Select** | `2026-W48` (auto-created by Notion) |
+| `信源` | **Select** | `🤖 AI 产业日报` / `🔥 X 热点 & AI Builder` / `🐙 GitHub & HN` / `🗽 美股与加密` / `🇨🇳 A股` |
+| `类型` | **Select** | `日报` / `周盘点` / `开盘前瞻` / `收盘复盘` |
+| `30秒速览` | **Text** (`rich_text`) | Auto-extracted circled-number executive summary |
+
+---
+
+## Environment Variables
+
+| Variable | Used By | Description |
+| :--- | :--- | :--- |
+| `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | All bots / A-Share | Feishu (Lark) custom bot webhook URL (`FEISHU_WEBHOOK_CN` is required for `a-share-bot`, no fallback) |
+| `FEISHU_SECRET` / `FEISHU_SECRET_CN` | Optional (All / A-Share) | Feishu webhook HMAC-SHA256 signing secret (automatically signs `timestamp` + `sign` per webhook) |
+| `TWITTERAPI_IO_KEY` | X Hotspots & AI Builder | Paid API key from [twitterapi.io](https://twitterapi.io/) for public X List fetching |
+| `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
+| `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
+| `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
+| `BOT_ASYNC_NOTION` | Optional (all bots) | Set `1` (or pass `--async-notion` to `run.py <bot> send`) to run Notion sync in background after Feishu delivery |
+| `US_STOCK_NOTION_EMBED_URL` | Optional (US Stock) | Hosted `docs/tv-dashboard.html` URL auto-embedded in a collapsed Toggle under US H1 |
+| `A_SHARE_NOTION_EMBED_URL` | Optional (A-Share) | Hosted `docs/cn-dashboard.html` URL auto-embedded in a collapsed Toggle under A-Share H1 |
+| `WATCHLIST_FILE` | Optional (US Stock) | Custom path to private stratified `watchlist.json` |
+| `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | Optional (Stock bots) | Set `ENABLE_EXA_ENRICH=1` to verify uncovered stock catalysts via Exa |
+| `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` (default) / `high` |
+| `COINGECKO_API_KEY` / `CMC_API_KEY` | Optional (US Stock) | Optional keys for higher crypto quote / Fear & Greed rate limits |
+| `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
+| `BOT_PLIST_PREFIX` | Optional (macOS only) | Prefix for `~/Library/LaunchAgents/<prefix>.<bot-id>.plist` |
+
+---
+
+## Custom LLM Drafting Adapter
+
+For cron jobs or custom pipelines outside Antigravity, Claude Code, Codex, Cursor, or Gemini CLI, insert any ~12-line Step-2 LLM script between `python3 run.py <bot> fetch` and `python3 run.py <bot> send` (or point `SKILL.md`-compatible schedulers at [`../shared/scheduled-tasks/README.md`](../shared/scheduled-tasks/README.md)):
+
+```python
+# Minimal Step-2 drafting adapter (works with any OpenAI-compatible or Gemini API)
+from pathlib import Path
+from openai import OpenAI  # or google-genai / anthropic
+
+bot_dir = Path("AI Daily News Bot")
+prompt = (bot_dir / "prompt.md").read_text(encoding="utf-8")
+context = (bot_dir / "logs/last_context.txt").read_text(encoding="utf-8")
+resp = OpenAI().chat.completions.create(
+    model="gpt-4.1",
+    messages=[{"role": "system", "content": prompt}, {"role": "user", "content": context}],
+)
+(bot_dir / "logs/report_draft.txt").write_text(resp.choices[0].message.content, encoding="utf-8")
+```
+
+---
+
+## Testing and Operations
+
+All unit tests run 100% offline with zero external network calls:
+
+```bash
+# Run full offline unit test suite (154 tests)
+python3 -m unittest discover -s shared/tests -v
+
+# Syntax-check all Python modules cleanly (Python 3.9+)
+python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .
+
+# Concurrently prefetch all network sources for the 09:00 AI pipeline
+python3 run.py prefetch ai-daily
+
+# Re-render downstream context locally (<50ms) after Stage 1 updates the shared ledger
+python3 run.py render ai-builder
+
+# Preview locally archived reports missing from Notion (dry-run)
+python3 run.py reconcile --dry-run
+
+# Run sequential cross-platform health audit for the 09:00 AI 3-in-1 chain
+python3 run.py chain-health
+```

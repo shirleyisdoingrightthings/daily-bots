@@ -16,7 +16,7 @@ Thank you for your interest in contributing to **Daily Bots**!
    - `prompt.md` defining output rules and formatting
    - `README.md` documenting workflow diagram, data sources, CLI usage, and env vars
 2. Register your bot in `shared/bot_registry.py` (`BOTS` dict; `.github/workflows/ci.yml` automatically checks all modules via `compileall`).
-3. Add a corresponding `SKILL.md` under `shared/scheduled-tasks/` and link your bot in the root `README.md` / `README.en.md`.
+3. Add a corresponding `SKILL.md` under `shared/scheduled-tasks/` and link your bot in the root `README.md` / `README.zh-CN.md`.
 
 ## Verification Before Opening a PR
 

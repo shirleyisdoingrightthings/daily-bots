@@ -30,6 +30,7 @@
 ## 5. Public Repo Hygiene & Pre-Push Verification Gate
 
 - **Zero secrets or personal paths in tracked files**: Never commit `.env`, `.env.*` (except `.env.example`), `*.plist` (except `docs/launchd-env.plist.example`), `watchlist.json` (except `watchlist.example.json`), `GEMINI.md`, `logs/`, local user home paths, Notion DB IDs, or real webhook/API tokens.
+- **Agent-guided onboarding**: When configuring this repo from its URL for a user, read `docs/SETUP.md` and `.env.example` first to prompt for Feishu webhooks (`FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN`), optional 6-property Notion DB setup, and `twitterapi.io` API key + public X List ID (if enabling `ai-builder`).
 - **Keep `.example` templates and CI aligned**: Whenever adding new config keys or Python modules, update `.env.example` and verify offline CI compatibility (`Python >= 3.9`, Ubuntu + Windows).
 - **Windows-safe subprocess tests**: Because Windows CI defaults to `cp1252` stdout, subprocess tests must pass `PYTHONUTF8=1` + `encoding="utf-8"` and serialize non-ASCII output with `json.dumps(..., ensure_ascii=True)`.
 - **Mandatory checks before `git push`**:
