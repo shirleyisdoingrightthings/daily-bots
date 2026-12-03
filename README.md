@@ -6,7 +6,7 @@
 
 🌐 **English** | [简体中文](./README.zh-CN.md)
 
-`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines**, automating source fetching, cross-bot deduplication, verification, and Chinese briefing generation across **AI Industry News, X Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and China A-Shares** for **Feishu (Lark) Card 2.0** and **Notion**. Built with **zero LLM vendor lock-in**, every Python script (`*_report.py`) handles only deterministic fetching, deduplication, HTML sanitization, delivery, and archiving with no hardcoded LLM SDK calls, while all editorial and analytical rules stay in pure Markdown (`prompt*.md` and `SKILL.md`) compatible with Gemini, Claude, GPT, Codex, or any AI agent.
+`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines**, automating source fetching, cross-bot deduplication, verification, and Chinese briefing generation across **AI News, X (Twitter) Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and A-Share Premarket & Close** for **Feishu (Lark) Card 2.0** and **Notion**. Built with zero LLM vendor lock-in, every Python script (`*_report.py`) handles only deterministic fetching, deduplication, HTML sanitization, delivery, and archiving with no hardcoded LLM SDK calls, while all editorial and analytical rules stay in pure Markdown (`prompt*.md` and `SKILL.md`) compatible with any AI agent.
 
 ---
 
@@ -20,7 +20,7 @@ All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zer
   <img alt="Daily Bots Horizontal System Architecture" src="./docs/assets/architecture-en-light.svg" width="100%">
 </picture>
 
-- **Single-bot mode (`fetch → draft → send`)**: `fetch` pulls primary sources into `logs/last_context.txt`; your AI agent reads `prompt*.md` + context to write `logs/report_draft.txt`; `send` checks freshness, delivers paginated **Feishu Card 2.0** messages, upserts to **Notion**, and updates the shared ledger.
+- **Single-bot mode (`fetch → draft → send`)**: `fetch` pulls primary sources into `logs/last_context.txt`; your AI agent reads `prompt*.md` + context to write `logs/report_draft.txt`; `send` checks freshness, delivers paginated Feishu Card 2.0 messages, upserts to Notion, and updates the shared ledger.
 - **Chained mode (`prefetch → render`)**: `python3 run.py prefetch <ai-daily|morning-catchup>` overlaps downstream network scraping with Stage 1 drafting, `--async-notion` offloads Notion writes after Feishu delivery, and `python3 run.py render <bot>` assembles fresh downstream context locally in `<50ms`.
 
 ---
@@ -29,7 +29,7 @@ All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zer
 
 ### Option A — Agent-Guided Setup (Recommended)
 
-Paste this repository URL into **Antigravity, Claude Code, Codex, Cursor, or Gemini CLI** and ask it to configure `daily-bots` for you. The agent reads [`.env.example`](./.env.example), [`AGENTS.md`](./AGENTS.md), and [`docs/SETUP.md`](./docs/SETUP.md) to walk you through Feishu webhooks, optional 6-property Notion database setup, [twitterapi.io](https://twitterapi.io/) API key + public X List setup (for `ai-builder`), and scheduler wiring automatically.
+Paste this repository URL into **Antigravity, Claude Code, Codex, or Cursor** and ask it to configure `daily-bots` for you. The agent reads [`.env.example`](./.env.example), [`AGENTS.md`](./AGENTS.md), and [`docs/SETUP.md`](./docs/SETUP.md) to walk you through Feishu webhooks, optional 6-property Notion database setup, [twitterapi.io](https://twitterapi.io/) API key + public X List setup (for `ai-builder`), and scheduler wiring automatically.
 
 ### Option B — Manual CLI (Windows / macOS / Linux)
 
@@ -37,7 +37,7 @@ Paste this repository URL into **Antigravity, Claude Code, Codex, Cursor, or Gem
 git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
 cd daily-bots
 pip install -r requirements.txt
-cp .env.example .env            # Add FEISHU_WEBHOOK (and FEISHU_WEBHOOK_CN for a-share-bot)
+cp .env.example .env            # Add FEISHU_WEBHOOK
 
 python3 run.py list             # Inspect all 5 bots and schedules
 python3 run.py ai-news fetch    # Step 1: Deterministic fetch -> AI Daily News Bot/logs/last_context.txt
@@ -46,6 +46,23 @@ python3 run.py ai-news send     # Step 3: Validate, deliver to Feishu, archive t
 ```
 
 > Full environment reference, Notion 6-property schema, custom Python LLM adapter, and operations commands: **[Setup & Operations Guide](./docs/SETUP.md)** · **[Scheduler `SKILL.md` Specs](./shared/scheduled-tasks/README.md)**
+
+---
+
+## Repository Layout
+
+```text
+daily-bots/
+├── run.py                  # Unified cross-platform CLI (fetch/prefetch/render/send/health/reconcile)
+├── .env.example            # Environment variable template (Feishu, X List, Notion, Exa, Proxy)
+├── AI Daily News Bot/      # 09:00 Stage 1: Global AI Industry News
+├── ai-builder-bot/         # 09:00 Stage 2: X Hotspots & AI Builder (Public X List)
+├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
+├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
+├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 159 tests)
+└── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
+```
 
 ---
 
@@ -63,7 +80,7 @@ python3 run.py ai-news send     # Step 3: Validate, deliver to Feishu, archive t
 <details>
 <summary><strong>📸 Output Showcase (Click to Expand · All 5 Bots · Notion Archive & Feishu Card 2.0)</strong></summary>
 
-> High-resolution first-screen previews (tap any image on mobile to zoom); each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview.
+> Each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview.
 
 #### 1. Morning AI Daily 3-in-1 (`09:00`)
 
@@ -112,26 +129,9 @@ python3 run.py ai-news send     # Step 3: Validate, deliver to Feishu, archive t
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(154 offline unit tests, `compileall`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(159 offline unit tests, `compileall`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
-
----
-
-## Repository Layout
-
-```text
-daily-bots/
-├── run.py                  # Unified cross-platform CLI (fetch/prefetch/render/send/health/reconcile)
-├── .env.example            # Environment variable template (Feishu, X List, Notion, Exa, Proxy)
-├── AI Daily News Bot/      # 09:00 Stage 1: Global AI Industry News
-├── ai-builder-bot/         # 09:00 Stage 2: X Hotspots & AI Builder (Public X List)
-├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
-├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
-├── a-share-bot/            # 09:05 Stage 2 & 16:15: China A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 154 tests)
-└── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
-```
 
 ---
 

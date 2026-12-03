@@ -150,6 +150,7 @@ from _bot_core.network import (  # noqa: E402, F401
 )
 from _bot_core.runtime import (  # noqa: E402, F401
     DEFAULT_BROWSER_UA,
+    LOG_RETENTION_DAYS,
     _SECRET_BEARER_RE,
     _SECRET_QUERY_RE,
     _SECRET_URL_RE,
@@ -164,6 +165,8 @@ from _bot_core.runtime import (  # noqa: E402, F401
     make_pending_saver,
     msvcrt,
     parse_entry_date,
+    prune_bot_logs,
     redact_secrets,
+    resolve_log_retention_days,
     with_retry,
 )

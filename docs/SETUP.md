@@ -56,6 +56,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` (default) / `high` |
 | `COINGECKO_API_KEY` / `CMC_API_KEY` | Optional (US Stock) | Optional keys for higher crypto quote / Fear & Greed rate limits |
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
+| `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log`, `run.jsonl`, and `logs/archive/*.txt` (default: `15`) |
 | `BOT_PLIST_PREFIX` | Optional (macOS only) | Prefix for `~/Library/LaunchAgents/<prefix>.<bot-id>.plist` |
 
 ---
@@ -86,7 +87,7 @@ resp = OpenAI().chat.completions.create(
 All unit tests run 100% offline with zero external network calls:
 
 ```bash
-# Run full offline unit test suite (154 tests)
+# Run full offline unit test suite (159 tests)
 python3 -m unittest discover -s shared/tests -v
 
 # Syntax-check all Python modules cleanly (Python 3.9+)
@@ -100,6 +101,9 @@ python3 run.py render ai-builder
 
 # Preview locally archived reports missing from Notion (dry-run)
 python3 run.py reconcile --dry-run
+
+# Preview or prune bot logs & local archives older than 15 days
+python3 run.py prune-logs --dry-run
 
 # Run sequential cross-platform health audit for the 09:00 AI 3-in-1 chain
 python3 run.py chain-health

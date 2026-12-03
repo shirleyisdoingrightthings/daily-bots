@@ -9,7 +9,7 @@ import re
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from _bot_core import bu_attr
@@ -296,3 +296,124 @@ def emit_fetch_output(lines, save_to=None, *, print_full: bool | None = None) ->
     summary_lines.append(f"=== CONTEXT_SAVED === {path} ({n_bytes} bytes, {n_lines} lines)")
     print("\n".join(summary_lines))
     return payload
+
+
+LOG_RETENTION_DAYS = 15
+_ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?!\d)")
+
+
+def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS) -> int:
+    """解析日志与本地归档保留天数（读取 BOT_LOG_RETENTION_DAYS，最小 1 天）。"""
+    os_mod = bu_attr("os", os)
+    raw = (os_mod.getenv("BOT_LOG_RETENTION_DAYS") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, int(default))
+
+
+def prune_bot_logs(
+    logs_dir,
+    *,
+    keep_days: int | None = None,
+    reference_date: str | None = None,
+    exclude_paths: set[Path] | None = None,
+    dry_run: bool = False,
+) -> dict[str, object]:
+    """按滚动保留天数裁剪 run.log、run.jsonl 与 archive/*.txt（保留 >= cutoff）。"""
+    dt_cls = bu_attr("datetime", datetime)
+    write_text_fn = bu_attr("atomic_write_text", atomic_write_text)
+    days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
+
+    base_dt = None
+    if reference_date:
+        try:
+            base_dt = datetime.strptime(str(reference_date).strip(), "%Y-%m-%d")
+        except ValueError:
+            base_dt = None
+    if base_dt is None:
+        base_dt = dt_cls.now()
+
+    cutoff_str = (base_dt - timedelta(days=days)).strftime("%Y-%m-%d")
+    excluded = {Path(p).resolve() for p in (exclude_paths or ())}
+    ldir = Path(logs_dir)
+
+    run_log_removed = 0
+    run_log = ldir / "run.log"
+    if run_log.is_file():
+        lines = run_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        kept_lines: list[str] = []
+        keep_current = True
+        for line in lines:
+            m = _ISO_DATE_PREFIX_RE.match(line)
+            if m:
+                keep_current = m.group(1) >= cutoff_str
+            if keep_current:
+                kept_lines.append(line)
+            else:
+                run_log_removed += 1
+        if run_log_removed > 0 and not dry_run:
+            body = "".join(kept_lines)
+            if body and not body.endswith("\n"):
+                body += "\n"
+            write_text_fn(run_log, body)
+
+    run_jsonl_removed = 0
+    run_jsonl = ldir / "run.jsonl"
+    if run_jsonl.is_file():
+        kept_jsonl: list[str] = []
+        for raw_line in run_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            row_date = ""
+            try:
+                obj = json.loads(stripped)
+            except Exception:
+                obj = None
+            if isinstance(obj, dict):
+                for key in ("ts", "notion_date"):
+                    cand = str(obj.get(key) or "").strip()
+                    m = _ISO_DATE_PREFIX_RE.match(cand)
+                    if m:
+                        row_date = m.group(1)
+                        break
+            if row_date and row_date < cutoff_str:
+                run_jsonl_removed += 1
+            else:
+                kept_jsonl.append(stripped)
+        if run_jsonl_removed > 0 and not dry_run:
+            write_text_fn(run_jsonl, ("\n".join(kept_jsonl) + "\n") if kept_jsonl else "")
+
+    archive_removed = 0
+    archive_dir = ldir / "archive"
+    if archive_dir.is_dir():
+        for txt_path in sorted(archive_dir.glob("*.txt")):
+            if not txt_path.is_file():
+                continue
+            try:
+                if txt_path.resolve() in excluded:
+                    continue
+            except OSError:
+                pass
+            m = _ISO_DATE_PREFIX_RE.match(txt_path.stem)
+            if m:
+                file_date = m.group(1)
+            else:
+                try:
+                    file_date = dt_cls.fromtimestamp(txt_path.stat().st_mtime).strftime("%Y-%m-%d")
+                except OSError:
+                    continue
+            if file_date < cutoff_str:
+                archive_removed += 1
+                if not dry_run:
+                    txt_path.unlink(missing_ok=True)
+
+    return {
+        "cutoff": cutoff_str,
+        "run_log_removed": run_log_removed,
+        "run_jsonl_removed": run_jsonl_removed,
+        "archive_removed": archive_removed,
+    }

@@ -6,7 +6,7 @@ run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容�
 1. 按优先级加载凭据（Shell 环境变量 > Bot 局部 .env > 可选 macOS LaunchAgent plist > shared/.env > 根目录 .env）
 2. 执行各 Bot 的 fetch / raw-fetch / render / send / archive-only / test-list 及链式并行 prefetch
 3. 跨平台健康检查与 Level 1 瞬时故障重发兜底（health / chain-health）
-4. Notion 漏归档补同步（reconcile）
+4. Notion 漏归档补同步（reconcile）与滚动日志清理（prune-logs）
 
 常用示例：
   python3 run.py list
@@ -24,6 +24,7 @@ run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容�
   python3 run.py health ai-news
   python3 run.py chain-health
   python3 run.py reconcile --dry-run
+  python3 run.py prune-logs --dry-run
 """
 
 from __future__ import annotations
@@ -469,6 +470,41 @@ def run_chain_health(*, repo_root: Path = REPO_ROOT) -> int:
     return overall_rc
 
 
+def run_prune_logs(
+    *,
+    keep_days: int | None = None,
+    dry_run: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """按滚动保留天数清理全部 Bot 的过期 run.log / run.jsonl 行与 logs/archive/*.txt。"""
+    from _bot_core.runtime import prune_bot_logs, resolve_log_retention_days
+
+    days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
+    mode_tag = "[DRY-RUN] " if dry_run else ""
+    totals = {"run_log": 0, "run_jsonl": 0, "archive": 0}
+    cutoff_shown = ""
+    for key, spec in BOTS.items():
+        logs_dir = repo_root / spec["dir"] / "logs"
+        res = prune_bot_logs(logs_dir, keep_days=days, dry_run=dry_run)
+        cutoff_shown = str(res["cutoff"])
+        r_log = int(res["run_log_removed"])
+        r_jsonl = int(res["run_jsonl_removed"])
+        r_arch = int(res["archive_removed"])
+        totals["run_log"] += r_log
+        totals["run_jsonl"] += r_jsonl
+        totals["archive"] += r_arch
+        if r_log or r_jsonl or r_arch:
+            print(
+                f"{mode_tag}{key:12s} (< {cutoff_shown}): "
+                f"run.log -{r_log} 行 | run.jsonl -{r_jsonl} 条 | archive -{r_arch} 个"
+            )
+    print(
+        f"{mode_tag}日志保留清理完成（保留近 {days} 天，cutoff={cutoff_shown}）："
+        f"共清理 run.log {totals['run_log']} 行 / run.jsonl {totals['run_jsonl']} 条 / archive {totals['archive']} 个。"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
@@ -484,6 +520,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "chain-health":
         return run_chain_health()
+
+    if cmd == "prune-logs":
+        p = argparse.ArgumentParser(prog="run.py prune-logs")
+        p.add_argument("--days", type=int, default=None, help="保留最近 N 天日志与本地归档（默认 15 天或 BOT_LOG_RETENTION_DAYS）")
+        p.add_argument("--dry-run", action="store_true", help="仅预览待清理数量，不修改文件")
+        ns = p.parse_args(args[1:])
+        return run_prune_logs(keep_days=ns.days, dry_run=ns.dry_run)
 
     if cmd == "reconcile":
         script = SHARED_DIR / "notion_reconcile.py"
@@ -522,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
             "  python3 run.py health <bot> [--session premarket|close]\n"
             "  python3 run.py chain-health\n"
             "  python3 run.py reconcile [--dry-run] [--force]\n"
+            "  python3 run.py prune-logs [--days 15] [--dry-run]\n"
             "  python3 run.py list",
             file=sys.stderr,
         )

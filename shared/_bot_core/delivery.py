@@ -16,7 +16,7 @@ from typing import Callable
 from _bot_core import bu_attr
 from _bot_core.feishu import FEISHU_WEBHOOK_ENV, sanitize_html, send_feishu
 from _bot_core.ledger import X_POST_RE, extract_hrefs, record_daily_ledger, record_sent_urls
-from _bot_core.runtime import already_ran_today, redact_secrets
+from _bot_core.runtime import already_ran_today, prune_bot_logs, redact_secrets
 
 
 def extract_report_date(report_text: str, default: str | None = None) -> str | None:
@@ -69,6 +69,14 @@ def archive_and_sync_notion(
             candidate = adir / fname
             candidate.write_text(report_text, encoding="utf-8")
             archive_path = candidate
+            try:
+                bu_attr("prune_bot_logs", prune_bot_logs)(
+                    adir.parent,
+                    reference_date=date_str,
+                    exclude_paths={archive_path},
+                )
+            except Exception as e:
+                print(f"  [WARN] 过期日志/归档清理失败（不影响发稿）: {e}", file=sys.stderr)
         except Exception as e:
             print(f"  [WARN] 本地归档写入失败: {e}", file=sys.stderr)
 

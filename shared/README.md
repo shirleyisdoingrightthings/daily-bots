@@ -22,7 +22,7 @@ flowchart TB
 
     subgraph Specs["shared/scheduled-tasks/ &amp; tests/"]
         SK["3 SKILL.md Agent Orchestration Specs"]
-        TS["Offline Unit Test Suite (154 tests)"]
+        TS["Offline Unit Test Suite (159 tests)"]
     end
 
     CLI --> REG
@@ -41,15 +41,15 @@ flowchart TB
 
 | File / Directory | Purpose |
 | :--- | :--- |
-| **[`../run.py`](../run.py)** | Single cross-platform entrypoint (`fetch`, `raw-fetch`, `render`, `prefetch`, `send [--async-notion]`, `health`, `chain-health`, `reconcile`, `list`). Delegates bot lookup to `bot_registry.py` and secret loading to `env_loader.py`. Replaces 22 legacy `.sh` wrappers. |
+| **[`../run.py`](../run.py)** | Single cross-platform entrypoint (`fetch`, `raw-fetch`, `render`, `prefetch`, `send [--async-notion]`, `health`, `chain-health`, `reconcile`, `prune-logs`, `list`). Delegates bot lookup to `bot_registry.py` and secret loading to `env_loader.py`. Replaces 22 legacy `.sh` wrappers. |
 | **`bot_registry.py`** | Single source of truth for the 5 active bots' metadata, CLI aliases, schedule windows, Notion source mapping (`BOTS`, `BOT_SPECS`, `BOT_ALIASES`, `AI_CHAIN_ORDER`), and `run.jsonl` parsing (`load_jsonl_rows`). Shared by `run.py` and `notion_reconcile.py`. |
 | **`env_loader.py`** | Unified `.env` and macOS LaunchAgent plist (`plistlib`) environment loader (`parse_dotenv`, `load_plist_env`, `build_bot_env`, `read_env_value`) enforcing precedence: shell env → bot-local `.env` → optional macOS plist → `shared/.env` → repo-root `.env`. |
-| **`bot_utils.py` + `_bot_core/`** | Backward-compatible facade (`bot_utils.py`) delegating to focused modules under `_bot_core/`: `network.py` (proxy auto-healing, RSS & full-text extraction), `runtime.py` (atomic JSON writes via `fcntl`/`msvcrt`, retries, logging, secret redaction), `ledger.py` (7-day `sent_urls.json` & multi-day `daily_topic_ledger.json`), `feishu.py` (HTML sanitization, Card 2.0 ~20KB pagination, HMAC-SHA256 signing), `delivery.py` (freshness gate, Feishu + Notion orchestration), `exa.py` & `exa_agent.py` (paywall enrichment & 3-state catalyst verification). |
+| **`bot_utils.py` + `_bot_core/`** | Backward-compatible facade (`bot_utils.py`) delegating to focused modules under `_bot_core/`: `network.py` (proxy auto-healing, RSS & full-text extraction), `runtime.py` (atomic JSON writes via `fcntl`/`msvcrt`, retries, logging, secret redaction, 15-day rolling log/archive pruning), `ledger.py` (7-day `sent_urls.json` & multi-day `daily_topic_ledger.json`), `feishu.py` (HTML sanitization, Card 2.0 ~20KB pagination, HMAC-SHA256 signing), `delivery.py` (freshness gate, Feishu + Notion orchestration), `exa.py` & `exa_agent.py` (paywall enrichment & 3-state catalyst verification). |
 | **`notion_archive.py` + `_notion/`** | Backward-compatible facade + CLI (`notion_archive.py`) delegating to `_notion/`: `blocks.py` (HTML/MD → Notion blocks & collapsible GitHub H3 toggles), `rich_text.py` (inline formatting & CJK spacing), `tables.py` (2-column KPI tables with `fit-page-width` sizing), `summary.py` (clean titles & 30-second briefs), and `client.py` (idempotent `(Date, Source, Type)` upsert, HTTP 429 `Retry-After`, transparent `curl` fallback on LibreSSL EOF). |
 | **`quant_utils.py`** | Shared quantitative finance helpers used by `us stock bot` and `a-share-bot`: Wilder `RSI(14)`, 20-day Bollinger `%B(20,2)`, annualized `HV20`, Tencent daily K-line fetcher (`fetch_gtimg_kline_bars`), and 5-day `market_memory.json` load/save helpers. |
 | **`notion_reconcile.py`** | Scans local `*/logs/archive/` drafts against `run.jsonl` to find and backfill any reports whose Notion sync previously failed (`--dry-run` and `--force` supported). |
 | **[`scheduled-tasks/`](./scheduled-tasks/README.md)** | Version-controlled `SKILL.md` agent scheduling specs for all 3 chronological pipelines covering all 5 active bots. |
-| **`tests/`** | Fully offline `unittest` suite (**154 tests** across 11 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_stock_report_early_skip.py`). |
+| **`tests/`** | Fully offline `unittest` suite (**159 tests** across 12 test modules: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_log_retention.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_stock_report_early_skip.py`). |
 
 ---
 
@@ -60,7 +60,7 @@ flowchart TB
 - **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts via mtime/date/bot-identity checks and scrubs webhook tokens, proxy credentials, and API keys from error logs and `curl -K -` stdin config before writing.
 - **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional per-webhook `FEISHU_SECRET` / `FEISHU_SECRET_CN` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, rate-limit (`11232`/`9499`) retry backoff, and `pending_messages.json` failed-payload snapshots for recovery.
 - **Idempotent Notion Knowledge Base & Non-Blocking Sync**: Upserts in place by `(Date, Source, Type)` with POST retry ambiguity guards, parallelizes rate-limited old-block deletes (`_TokenBucket`), auto-fits 2-column market tables, embeds collapsible interactive charts for US & A-Share pages, folds recurring GitHub repos into H3 toggles, supports background `--async-notion` offloading, and includes `shared/notion_reconcile.py` for offline backfill.
-- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **154 offline unit tests** and Python `3.9 / 3.11 / 3.12` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
+- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **159 offline unit tests** and Python `3.9 / 3.11 / 3.12` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
 
 ---
 
