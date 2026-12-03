@@ -7,6 +7,7 @@ bot_registry.py — Daily Bots 统一注册表与 run.jsonl 解析器。
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 BOTS: dict[str, dict] = {
@@ -151,4 +152,41 @@ def load_jsonl_rows(jsonl_path: Path | str) -> list[dict]:
                 rows.append(obj)
         except Exception:
             continue
-    return rows
+    # The detached child may finish before the parent logs the Feishu delivery.
+    # Resolve by attempt, retaining the parent row's business date and session.
+    completed = {row["notion_attempt"]: row for row in rows
+                 if row.get("status") == "ARCHIVE" and isinstance(row.get("notion_attempt"), str)
+                 and isinstance(row.get("notion_ok"), bool)}
+    deliveries = []
+    now = time.time()
+    for row in rows:
+        if row.get("status") == "ARCHIVE":
+            continue
+        if row.get("notion_async"):
+            attempt = row.get("notion_attempt")
+            result = completed.get(attempt) if isinstance(attempt, str) else None
+            started = row.get("notion_started_at")
+            if result:
+                for key in ("notion_ok", "notion_err", "notion_url"):
+                    row[key] = result.get(key)
+            elif (not isinstance(attempt, str) or not isinstance(started, (int, float))
+                  or not 0 < started <= now or now - started >= 30 * 60):
+                # A worker killed before logging (or an optimistic legacy row)
+                # has no confirmed result. Reconcile can replay the local archive.
+                row.update(notion_ok=False, notion_err="后台归档缺少完成记录")
+        deliveries.append(row)
+    return deliveries
+
+
+def notion_status_for_dates(rows: list[dict], dates: set[str]) -> dict:
+    """Latest result for each report delivered or dated within the window."""
+    states = {}
+    for row in rows:
+        if row.get("status") != "OK" or "notion_ok" not in row:
+            continue
+        delivery_day = str(row.get("ts") or "")[:10]
+        report_day = str(row.get("notion_date") or delivery_day)[:10]
+        key = (report_day, str(row.get("session") or ""))
+        if report_day in dates or key in states or (delivery_day in dates and not row.get("reconciled")):
+            states[key] = row
+    return states

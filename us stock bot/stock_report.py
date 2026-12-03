@@ -48,7 +48,7 @@ from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss,
                        already_ran_today, fetch_article_text,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        load_daily_ledger, format_ledger_context,
-                       archive_and_sync_notion,
+                       archive_and_sync_notion, notion_log_tag,
                        atomic_json_write,
                        validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
@@ -2316,11 +2316,13 @@ def run_send() -> int:
         except Exception as e:
             write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
             return 1
-        meta["market_sent_session"] = sess_date
         try:
+            if FETCH_META.exists():
+                meta.setdefault("fetch_completed_at", FETCH_META.stat().st_mtime)
+            meta["market_sent_session"] = sess_date
             atomic_json_write(FETCH_META, meta, indent=None)
-        except Exception:
-            pass
+        except OSError as e:
+            print(f"[WARN] 未能保存行情发送进度: {e}", file=sys.stderr)
     else:
         print("  ℹ️ 消息①（行情）本场次已发送，断点续发仅推送消息②（要闻）...", file=sys.stderr)
     save_pending([clean_news])
@@ -2374,7 +2376,7 @@ def run_send() -> int:
         archive_dir=DRAFT_MARKET.parent / "archive",
         archive_filename=f"{sess_date}.txt",
     )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
+    notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time.time() - t0, 1)
     write_log(

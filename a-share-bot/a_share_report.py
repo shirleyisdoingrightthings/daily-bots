@@ -33,7 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "shared"))
 from bot_utils import (
     DEFAULT_BROWSER_UA,
-    archive_and_sync_notion,
+    archive_and_sync_notion, notion_log_tag,
     atomic_json_write,
     emit_fetch_output,
     exa_agent_verify_catalysts,
@@ -2222,7 +2222,7 @@ def run_send(session_override: str | None = None) -> int:
         archive_filename=f"{doc_date}_{sess_mode}.txt",
         report_type=rtype,
     )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
+    notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time.time() - t0, 1)
     write_log(

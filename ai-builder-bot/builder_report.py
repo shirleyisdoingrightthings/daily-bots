@@ -1162,6 +1162,7 @@ def run_archive_only(draft_path: Path) -> int:
         date_str=doc_date,
         archive_dir=LOG_FILE.parent / "archive",
         archive_filename=f"{doc_date}.txt",
+        async_notion=False,
     )
     arch_json = json.dumps(arch, ensure_ascii=False, default=str) if isinstance(arch, dict) else str(arch)
     print(f"ARCHIVE_RESULT: {arch_json}")

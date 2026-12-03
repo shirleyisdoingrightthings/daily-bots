@@ -193,6 +193,12 @@ def already_ran_today(log_file, ok_marker: str = "[OK]") -> bool:
     return False
 
 
+def append_jsonl_record(path: Path, record: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(_safe_metric(record), ensure_ascii=False) + "\n")
+
+
 def make_logger(log_file, jsonl_file):
     """返回绑定到指定路径的 write_log(status, message, metrics=None)。
 
@@ -213,10 +219,8 @@ def make_logger(log_file, jsonl_file):
             f.write(line)
         print(line, end="")
         if metrics:
-            jsonl_file.parent.mkdir(parents=True, exist_ok=True)
-            record = {"ts": ts, "status": status, "msg": safe_msg, **_safe_metric(metrics)}
-            with open(jsonl_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            record = {"ts": ts, "status": status, "msg": safe_msg, **metrics}
+            append_jsonl_record(jsonl_file, record)
 
     return write_log
 

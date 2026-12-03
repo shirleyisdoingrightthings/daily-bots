@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -16,7 +17,7 @@ from typing import Callable
 from _bot_core import bu_attr
 from _bot_core.feishu import FEISHU_WEBHOOK_ENV, sanitize_html, send_feishu
 from _bot_core.ledger import X_POST_RE, extract_hrefs, record_daily_ledger, record_sent_urls
-from _bot_core.runtime import already_ran_today, prune_bot_logs, redact_secrets
+from _bot_core.runtime import already_ran_today, atomic_write_text, prune_bot_logs, redact_secrets
 
 
 def extract_report_date(report_text: str, default: str | None = None) -> str | None:
@@ -67,7 +68,7 @@ def archive_and_sync_notion(
             adir.mkdir(parents=True, exist_ok=True)
             fname = archive_filename or f"{date_str}.txt"
             candidate = adir / fname
-            candidate.write_text(report_text, encoding="utf-8")
+            atomic_write_text(candidate, report_text)
             archive_path = candidate
             try:
                 bu_attr("prune_bot_logs", prune_bot_logs)(
@@ -89,38 +90,43 @@ def archive_and_sync_notion(
             has_creds = False
         if has_creds:
             py_exe = (os_mod.getenv("BOT_PYTHON") or "").strip() or sys.executable or "/usr/bin/python3"
+            attempt = uuid.uuid4().hex
             cmd = [
                 py_exe,
                 str(shared_dir / "notion_archive.py"),
                 "--draft",
-                str(archive_path),
+                str(archive_path.resolve()),
                 "--source",
                 source,
                 "--date",
                 date_str,
                 "--type",
                 report_type,
+                "--attempt",
+                attempt,
             ]
             if title_override:
                 cmd.extend(["--title", title_override])
             try:
-                sub_mod.Popen(
-                    cmd,
-                    start_new_session=True,
-                    stdout=sub_mod.DEVNULL,
-                    stderr=sub_mod.DEVNULL,
+                detach = (
+                    {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+                    if sys.platform == "win32" else {"start_new_session": True}
                 )
+                sub_mod.Popen(cmd, stdin=sub_mod.DEVNULL, stdout=sub_mod.DEVNULL,
+                              stderr=sub_mod.DEVNULL, **detach)
                 print(f"  ⏳ 已后台异步触发 Notion 归档 ({archive_path.name})", file=sys.stderr)
                 return {
                     "archive_path": str(archive_path),
-                    "notion_ok": True,
+                    "notion_ok": None,
+                    "notion_attempt": attempt,
+                    "notion_started_at": time.time(),
                     "notion_async": True,
                     "notion_url": "",
                     "notion_date": date_str,
                     "notion_err": "",
                 }
             except Exception as e:
-                print(f"  [WARN] 后台启动 Notion 归档失败，回退同步: {e}", file=sys.stderr)
+                print(f"  [WARN] 后台启动 Notion 归档失败，回退同步: {redact_secrets(str(e))}", file=sys.stderr)
 
     try:
         from notion_archive import archive_to_notion
@@ -131,13 +137,14 @@ def archive_and_sync_notion(
             report_type=report_type,
             title_override=title_override,
         )
+        res = redact_secrets(res)
         if ok:
             print(f"  ✓ 已同步归档至 Notion: {res}", file=sys.stderr)
         else:
             print(f"  [WARN] Notion 归档未完成: {res}", file=sys.stderr)
     except Exception as e:
-        ok, res = False, str(e)
-        print(f"  [WARN] Notion 归档调用失败: {e}", file=sys.stderr)
+        ok, res = False, redact_secrets(str(e))
+        print(f"  [WARN] Notion 归档调用失败: {res}", file=sys.stderr)
 
     meta = {
         "notion_ok": bool(ok),
@@ -147,6 +154,12 @@ def archive_and_sync_notion(
     if not ok:
         meta["notion_err"] = str(res)[:200]
     return meta
+
+
+def notion_log_tag(meta: dict) -> str:
+    if meta.get("notion_attempt"):
+        return " | Notion ⏳"
+    return " | Notion ✓" if meta.get("notion_ok") else " | Notion ⚠️"
 
 
 def validate_draft_freshness_and_identity(
@@ -166,6 +179,11 @@ def validate_draft_freshness_and_identity(
     if not hook.startswith("http"):
         return False, f"未配置飞书 webhook（环境变量 {FEISHU_WEBHOOK_ENV}），拒绝发送"
 
+    if expected_title_markers:
+        first_chunk = "\n".join((report_text or "").splitlines()[:5])
+        if not any(m in first_chunk for m in expected_title_markers):
+            return False, f"草稿首部缺少目标栏目身份标识（期望包含 {' / '.join(expected_title_markers)}），拒绝发送"
+
     force = os_mod.getenv("FORCE_RUN", "").strip() == "1"
     today_iso = dt_cls.now().strftime("%Y-%m-%d")
     meta_date = ""
@@ -180,33 +198,37 @@ def validate_draft_freshness_and_identity(
         except Exception:
             meta_obj = {}
         if not force:
+            if meta_obj.get("fetch_date") and meta_obj["fetch_date"] != today_iso:
+                return False, f"抓取日期为 {meta_obj['fetch_date']}（非今日 {today_iso}），疑似旧稿，拒绝发送"
             try:
                 draft_mtime = Path(draft_path).stat().st_mtime
-                meta_mtime = meta_p.stat().st_mtime
-                if draft_mtime + 2.0 < meta_mtime:
+                fetch_time = meta_obj.get("fetch_completed_at", meta_p.stat().st_mtime)
+                # A pre-upgrade checkpoint overwrote fetch_meta without preserving
+                # fetch time. Its mtime is the first Feishu send, after both gates.
+                legacy_resume = (
+                    expected_date and expected_date == meta_obj.get("market_sent_session")
+                    and expected_date == meta_obj.get("session") and "fetch_completed_at" not in meta_obj
+                )
+                if dt_cls.fromtimestamp(fetch_time).strftime("%Y-%m-%d") != today_iso:
+                    return False, "本次 fetch 不是今日执行，疑似旧稿，拒绝发送"
+                if not legacy_resume and draft_mtime + 2.0 < fetch_time:
                     return False, (
                         "草稿文件未更新（mtime 早于本次 fetch_meta.json），疑似残留旧稿，拒绝重发"
                     )
-            except OSError:
-                pass
+            except (OSError, TypeError, ValueError, OverflowError):
+                return False, "无法核实抓取或草稿时间，拒绝发送"
 
     if not force:
         doc_date = bu_attr("extract_report_date", extract_report_date)(report_text)
         target_date = (expected_date or meta_date or today_iso).strip()
         if doc_date and target_date and doc_date != target_date:
             return False, f"草稿标题日期（{doc_date}）与本次抓取日期（{target_date}）不符，疑似旧稿，拒绝发送"
-        if not (expected_date or meta_date):
-            try:
-                draft_day = dt_cls.fromtimestamp(Path(draft_path).stat().st_mtime).strftime("%Y-%m-%d")
-                if draft_day != today_iso:
-                    return False, f"草稿修改日期为 {draft_day}（非今日 {today_iso}），疑似旧稿，拒绝发送"
-            except OSError:
-                pass
-
-    if expected_title_markers:
-        first_chunk = "\n".join((report_text or "").splitlines()[:5])
-        if not any(m in first_chunk for m in expected_title_markers):
-            return False, f"草稿首部缺少目标栏目身份标识（期望包含 {' / '.join(expected_title_markers)}），拒绝发送"
+        try:
+            draft_day = dt_cls.fromtimestamp(Path(draft_path).stat().st_mtime).strftime("%Y-%m-%d")
+            if draft_day != today_iso:
+                return False, f"草稿修改日期为 {draft_day}（非今日 {today_iso}），疑似旧稿，拒绝发送"
+        except OSError:
+            return False, "无法核实草稿修改日期，拒绝发送"
 
     if require_hrefs and not bu_attr("extract_hrefs", extract_hrefs)(report_text):
         return False, "稿件里没有任何 <a href> 链接，拒绝发送"
@@ -352,7 +374,7 @@ def deliver_report(
         archive_filename=f"{doc_date}.txt",
         report_type=resolved_type,
     )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
+    notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time_mod.time() - t0, 1)
     raw_meta_metrics = meta.get("metrics", {}) or {}

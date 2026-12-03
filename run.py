@@ -54,6 +54,7 @@ from bot_registry import (  # noqa: E402
     AI_CHAIN_ORDER,
     BOTS,
     load_jsonl_rows,
+    notion_status_for_dates,
     resolve_bot,
 )
 from env_loader import (  # noqa: E402
@@ -249,23 +250,17 @@ def _jsonl_matches_session(row: dict, session_filter: str) -> bool:
 def _read_last_jsonl_today(jsonl_path: Path, today: str, session_filter: str = "") -> dict:
     last: dict = {}
     for obj in load_jsonl_rows(jsonl_path):
-        if str(obj.get("ts") or "").startswith(today) and _jsonl_matches_session(obj, session_filter):
+        if not obj.get("reconciled") and str(obj.get("ts") or "").startswith(today) and _jsonl_matches_session(obj, session_filter):
             last = obj
     return last
 
 
 def _check_notion_failed_today(jsonl_path: Path, today: str, session_filter: str = "") -> str:
-    failed_by_sess: dict[str, str] = {}
-    for d in load_jsonl_rows(jsonl_path):
-        if not str(d.get("ts") or "").startswith(today) or not _jsonl_matches_session(d, session_filter):
-            continue
-        if d.get("status") == "OK" and "notion_ok" in d:
-            sess = str(d.get("session") or (d.get("metrics") or {}).get("session") or "")
-            if d.get("notion_ok") is False:
-                failed_by_sess[sess] = str(d.get("notion_err") or "unknown")[:120]
-            elif d.get("notion_ok") is True:
-                failed_by_sess.pop(sess, None)
-    return list(failed_by_sess.values())[-1] if failed_by_sess else ""
+    states = notion_status_for_dates(load_jsonl_rows(jsonl_path), {today})
+    for row in reversed(list(states.values())):
+        if row.get("notion_ok") is False and _jsonl_matches_session(row, session_filter):
+            return str(row.get("notion_err") or "unknown")[:120]
+    return ""
 
 
 def _drafts_fresh(bot_dir: Path, draft_rel_paths: list[str], today: str, session_filter: str = "") -> bool:

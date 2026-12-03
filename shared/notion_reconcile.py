@@ -4,7 +4,7 @@ notion_reconcile.py — Notion 归档补同步与干跑审计 CLI。
 
 依赖幂等 upsert（按 日期 + 信源 + 类型 查重并原地更新）以及各 bot 落盘在
 logs/archive/ 下的日期文稿：
-- 默认仅回放 run.jsonl 中记录了 notion_ok=false 的失败场次（等价 --only-failed）
+- 默认仅回放 run.jsonl 中记录了失败或超时未确认的归档场次（等价 --only-failed）
 - 补推成功后自动向对应 bot 的 run.jsonl 追加 notion_ok=true 记录，避免重复回放与误告警
 - 传入 --force 可强制幂等重推目标日期窗内的所有本地归档文稿
 - 传入 --dry-run 只打印计划执行的映射参数，绝不请求 Notion API
@@ -13,7 +13,6 @@ logs/archive/ 下的日期文稿：
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import sys
 from datetime import datetime, timedelta
@@ -28,26 +27,18 @@ from bot_registry import (  # noqa: E402
     BOT_ALIASES,
     BOT_SPECS,
     load_jsonl_rows,
+    notion_status_for_dates,
     resolve_bot_filter,
 )
+from _bot_core.runtime import append_jsonl_record, redact_secrets  # noqa: E402
 from bot_utils import extract_report_date  # noqa: E402
 from notion_archive import archive_to_notion  # noqa: E402
 
 
 def collect_failed_keys(rows: list[dict], target_dates: set[str]) -> set[tuple[str, str]]:
     """返回目标日期窗内最终状态仍为 notion_ok=False 的 (date_key, session) 集合。"""
-    status_by_key: dict[tuple[str, str], bool] = {}
-    for row in rows:
-        if row.get("status") != "OK" or "notion_ok" not in row:
-            continue
-        ts_date = str(row.get("ts") or "")[:10]
-        ndate = str(row.get("notion_date") or "")[:10]
-        sess = str(row.get("session") or "")
-        key = (ndate or ts_date, sess)
-        if ndate not in target_dates and ts_date not in target_dates and key not in status_by_key:
-            continue
-        status_by_key[key] = bool(row.get("notion_ok"))
-    return {k for k, ok in status_by_key.items() if not ok}
+    return {key for key, row in notion_status_for_dates(rows, target_dates).items()
+            if row["notion_ok"] is False}
 
 
 def _resolve_github_hn_report_type(date_str: str, text: str, rows: list[dict]) -> str:
@@ -143,6 +134,14 @@ def collect_reconcile_tasks(
         if not archive_dir.is_dir():
             continue
         rows = load_jsonl_rows(logs_dir / "run.jsonl")
+        if bot_name == "us stock bot":
+            for row in rows:
+                if not row.get("notion_date") and row.get("ts"):
+                    try:
+                        date = datetime.strptime(str(row["ts"])[:10], "%Y-%m-%d")
+                        row["notion_date"] = (date - timedelta(days=1)).date().isoformat()
+                    except ValueError:
+                        pass
         failed_keys = collect_failed_keys(rows, target_dates) if only_failed else set()
 
         for path in sorted(archive_dir.glob("*.txt")):
@@ -153,8 +152,7 @@ def collect_reconcile_tasks(
             s = task["session"]
             next_d = _next_day_iso(d) if bot_name == "us stock bot" else ""
             if only_failed:
-                is_failed = (d, s) in failed_keys or (bool(next_d) and (next_d, "") in failed_keys)
-                if not is_failed:
+                if (d, s) not in failed_keys:
                     continue
             else:
                 # 美股 T-1 收盘于次日（T 日）早间推送，--force 扫描当日窗口时一并覆盖
@@ -212,7 +210,6 @@ def run_reconcile(
             # 回写 notion_ok=True 到对应 bot 的 run.jsonl，确保重复 reconcile 不重推且 health 巡检告警清除
             jsonl_path = bots_root / t["bot"] / "logs" / "run.jsonl"
             try:
-                jsonl_path.parent.mkdir(parents=True, exist_ok=True)
                 rec = {
                     "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
                     "status": "OK",
@@ -223,13 +220,12 @@ def run_reconcile(
                     "notion_date": t["date_str"],
                     "notion_url": res,
                 }
-                with open(jsonl_path, "a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                append_jsonl_record(jsonl_path, rec)
             except OSError as exc:
                 print(f"[WARN] 回写 {jsonl_path} 失败: {exc}", file=sys.stderr)
         else:
             failures += 1
-            print(f"[FAIL] {t['source']} {t['date_str']} ({t['report_type']}) -> {res}", file=sys.stderr)
+            print(f"[FAIL] {t['source']} {t['date_str']} ({t['report_type']}) -> {redact_secrets(res)}", file=sys.stderr)
 
     print(f"汇总：共 {len(tasks)} 条任务，{'dry-run 预览完成' if dry_run else f'成功 {len(tasks) - failures} / 失败 {failures}'}。")
     return 1 if failures > 0 else 0
