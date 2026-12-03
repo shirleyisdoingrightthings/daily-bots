@@ -460,6 +460,12 @@ def fetch_btc_realtime() -> dict[str, Any] | None:
     return None
 
 
+def _eastmoney_count(value: Any) -> int | None:
+    """东财计数字段可能为 "-"；保留真实零值，缺失时不参与统计。"""
+    digits = str(value).strip()
+    return int(digits) if digits.isascii() and digits.isdecimal() else None
+
+
 def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
     """通过东方财富免费接口拉取沪深北交易所零重叠真实涨跌平家数、自然涨停/跌停数、炸板数与最高连板高度（失败平滑回退空字典）。"""
     res: dict[str, Any] = {}
@@ -474,13 +480,17 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
             r = _direct_session().get(u_br, headers=hdrs, timeout=8)
             r.raise_for_status()
             diff = ((r.json() or {}).get("data") or {}).get("diff") or []
-            up_sum = sum(int(x.get("f104") or 0) for x in diff if isinstance(x, dict))
-            dn_sum = sum(int(x.get("f105") or 0) for x in diff if isinstance(x, dict))
-            fl_sum = sum(int(x.get("f106") or 0) for x in diff if isinstance(x, dict))
+            counts = [
+                tuple(_eastmoney_count(row.get(field)) for field in ("f104", "f105", "f106"))
+                for row in diff if isinstance(row, dict)
+            ]
+            valid = [(up, down, flat) for up, down, flat in counts if up is not None and down is not None]
+            up_sum = sum(up for up, _, _ in valid)
+            dn_sum = sum(down for _, down, _ in valid)
             if up_sum + dn_sum >= 2000:
-                res["up"] = up_sum
-                res["down"] = dn_sum
-                res["flat"] = fl_sum
+                res.update(up=up_sum, down=dn_sum, breadth_exchanges=len(valid))
+                if all(flat is not None for _, _, flat in valid):
+                    res["flat"] = sum(flat for _, _, flat in valid)
                 break
         except Exception as exc:
             if attempt == 1:
@@ -503,12 +513,13 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
             r = _direct_session().get(u, headers=hdrs, timeout=8)
             r.raise_for_status()
             d = (r.json() or {}).get("data") or {}
-            tc = d.get("tc")
+            tc = _eastmoney_count(d.get("tc"))
             if tc is not None:
-                res[key] = int(tc)
+                res[key] = tc
             if key == "zt":
                 pool = d.get("pool") or []
-                max_lbc = max((int(x.get("lbc") or 0) for x in pool if isinstance(x, dict)), default=0)
+                levels = (_eastmoney_count(x.get("lbc")) for x in pool if isinstance(x, dict))
+                max_lbc = max((level for level in levels if level is not None), default=0)
                 if max_lbc > 0:
                     res["max_lbc"] = max_lbc
         except Exception:
@@ -597,8 +608,10 @@ def fetch_eastmoney_sectors_top3(
                     name = str(row.get("f14") or "").strip()
                     if not name or name in _PSEUDO_INDUSTRY_BLACKLIST:
                         continue
-                    up_n = int(row.get("f104") or 0)
-                    dn_n = int(row.get("f105") or 0)
+                    up_n = _eastmoney_count(row.get("f104"))
+                    dn_n = _eastmoney_count(row.get("f105"))
+                    if up_n is None or dn_n is None:
+                        continue
                     cnt = up_n + dn_n
                     amt_yi = _safe_float(row.get("f6")) / 1e8
                     pct = _safe_float(row.get("f3"))
@@ -1270,7 +1283,7 @@ def _load_latest_us_report(
                     continue
 
     # 校验 report_news 与 report_market 日期一致性
-    m_dt = re.search(r"美股收盘\s*&\s*加密行情\s*·\s*(\d{4}-\d{2}-\d{2})", us_market)
+    m_dt = re.search(r"美股收盘\s*&\s*加密行情\s*·\s*(\d{4}-\d{2}-\d{2})", html.unescape(us_market))
     n_dt = re.search(r"美股要闻\s*·\s*(\d{4}-\d{2}-\d{2})", us_news)
     us_sess_date = m_dt.group(1) if m_dt else ""
     if us_sess_date and n_dt and n_dt.group(1) != us_sess_date:
@@ -1830,20 +1843,24 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
         if session_mode == "premarket"
         else "【二、🇨🇳 A股今日核心指数、微观结构宽度与 255 日量化技术诊断（MA20/50/200 · HV20 · Z_vol · CLV · RVOL · RSI14 · 布林%B）】"
     )
-    breadth_real_str = ""
+    br_parts = []
     if em_breadth.get("up") is not None:
-        br_parts = [f"全市场真实宽度 {em_breadth['up']} 涨 / {em_breadth['down']} 跌"]
-        if em_breadth.get("zt") is not None:
-            lbc_s = f"（最高 {em_breadth['max_lbc']} 连板）" if em_breadth.get("max_lbc") else ""
-            br_parts.append(f"自然涨停 {em_breadth['zt']} 家{lbc_s}")
-        if em_breadth.get("dt") is not None:
-            br_parts.append(f"跌停 {em_breadth['dt']} 家")
-        if em_breadth.get("zb") is not None:
-            zt_n = em_breadth.get("zt", 0)
-            zb_n = em_breadth["zb"]
-            seal_rate = (zt_n / (zt_n + zb_n) * 100.0) if (zt_n + zb_n) > 0 else 0.0
-            br_parts.append(f"炸板 {zb_n} 家（封板率 {seal_rate:.0f}%）")
-        breadth_real_str = " | ".join(br_parts)
+        exchanges = em_breadth.get("breadth_exchanges", 3)
+        label = "全市场真实宽度" if exchanges == 3 else f"部分市场宽度（{exchanges}/3 家交易所）"
+        br_parts.append(f"{label} {em_breadth['up']} 涨 / {em_breadth['down']} 跌")
+    if em_breadth.get("zt") is not None:
+        lbc_s = f"（最高 {em_breadth['max_lbc']} 连板）" if em_breadth.get("max_lbc") else ""
+        br_parts.append(f"自然涨停 {em_breadth['zt']} 家{lbc_s}")
+    if em_breadth.get("dt") is not None:
+        br_parts.append(f"跌停 {em_breadth['dt']} 家")
+    if em_breadth.get("zb") is not None:
+        zt_n = em_breadth.get("zt")
+        zb_n = em_breadth["zb"]
+        rate = ""
+        if zt_n is not None and zt_n + zb_n > 0:
+            rate = f"（封板率 {zt_n / (zt_n + zb_n):.0%}）"
+        br_parts.append(f"炸板 {zb_n} 家{rate}")
+    breadth_real_str = " | ".join(br_parts)
 
     bond_str = " | ".join(
         f"{lbl} {quotes[c]['last']:.3f} ({quotes[c]['pct_str']})"
@@ -2173,7 +2190,11 @@ def run_send(session_override: str | None = None) -> int:
 
     print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
     secret_cn = os.getenv("FEISHU_SECRET_CN", "")
-    sent_cn = send_feishu(clean_cn, webhook, secret=secret_cn)
+    try:
+        sent_cn = send_feishu(clean_cn, webhook, secret=secret_cn)
+    except Exception as exc:
+        write_log("FAIL", f"飞书推送失败 ({sess_mode}): {redact_secrets(str(exc))}", metrics={"session": sess_mode})
+        return 1
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
     CACHE_FILE.unlink(missing_ok=True)
 

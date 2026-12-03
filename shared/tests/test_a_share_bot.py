@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
@@ -64,6 +64,31 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
                  patch.dict(os.environ, {"FEISHU_WEBHOOK_CN": "https://example.test/hook", "FORCE_RUN": "1"}):
                 rc_wrong = asr.run_send("close")
                 self.assertEqual(rc_wrong, 1)
+
+    def test_send_failure_keeps_pending_and_logs_inferred_premarket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            logs.mkdir()
+            meta = logs / "fetch_meta.json"
+            meta.write_text(json.dumps({"metrics": {"session": "premarket"}}), encoding="utf-8")
+            today = datetime.now().strftime("%Y-%m-%d")
+            (logs / "report_cn_premarket.txt").write_text(f"🌅 A股开盘前瞻 · {today}", encoding="utf-8")
+            pending = logs / "pending.json"
+            with patch.object(asr, "BASE", Path(tmp)), patch.object(asr, "FETCH_META", meta), \
+                 patch.object(asr, "DRAFT_CN", logs / "report_cn.txt"), \
+                 patch.object(asr, "_session_ran_today", return_value=False), \
+                 patch.object(asr, "CACHE_FILE", pending), \
+                 patch.object(asr, "save_pending", bu.make_pending_saver(pending)), \
+                 patch.dict(os.environ, {"FEISHU_WEBHOOK_CN": "https://example.test/hook"}), \
+                 patch.object(asr, "send_feishu", side_effect=TimeoutError("timeout")), \
+                 patch.object(asr, "archive_and_sync_notion") as archive, patch.object(asr, "write_log") as log:
+                self.assertEqual(asr.run_send(), 1)
+            self.assertTrue(pending.exists())
+            archive.assert_not_called()
+            log.assert_called_once()
+            self.assertEqual(log.call_args.args[0], "FAIL")
+            self.assertIn("(premarket)", log.call_args.args[1])
+            self.assertEqual(log.call_args.kwargs["metrics"]["session"], "premarket")
 
     def test_session_draft_path_prefers_newer_plain_draft(self):
         import time as _time
@@ -183,6 +208,51 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
             )
             self.assertNotEqual(res_prior["bar"]["date"], "2026-11-27")
             self.assertNotIn("折算全天", res_prior["text"])
+
+    def test_archive_escaped_title_still_rejects_stale_us_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "logs" / "archive"
+            archive.mkdir(parents=True)
+            path = archive / "2026-11-25.txt"
+            path.write_text("<b>美股收盘 &amp; 加密行情 · 2026-11-25</b>\n旧正文", encoding="utf-8")
+            now = datetime(2026, 11, 27, 8, 30)
+            os.utime(path, (now.timestamp(), now.timestamp()))
+            with patch.object(asr, "US_BOT_DIR", Path(tmp)):
+                _, market, news, warn = asr._load_latest_us_report(now, us_inx_date="20261126")
+            self.assertEqual((market, news), ("", ""))
+            self.assertIn("2026-11-25", warn)
+            self.assertIn("未更新", warn)
+
+    def test_eastmoney_missing_counts_do_not_discard_independent_fields(self):
+        def response(url, **kwargs):
+            if "ulist.np" in url:
+                data = {"diff": [
+                    {"f104": "2200", "f105": "800", "f106": "-"},
+                    {"f104": "-", "f105": 10, "f106": 3},
+                ]}
+            elif "getTopicZTPool" in url:
+                data = {"tc": "-", "pool": [{"lbc": "-"}, {"lbc": 4}]}
+            elif "getTopicDTPool" in url:
+                data = {"tc": 0}
+            else:
+                data = {"tc": 12}
+            return Mock(json=lambda: {"data": data})
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=response):
+            result = asr.fetch_eastmoney_breadth_and_limits("20261126")
+        self.assertEqual(result, {"up": 2200, "down": 800, "breadth_exchanges": 1,
+                                  "max_lbc": 4, "dt": 0, "zb": 12})
+
+    def test_eastmoney_sector_missing_counts_skip_only_that_row(self):
+        rows = [
+            {"f14": "缺失行业", "f104": "-", "f105": 10, "f6": 6e9, "f3": 1},
+            {"f14": "银行", "f104": "10", "f105": 0, "f6": 7e9, "f3": 2},
+        ]
+        with patch.object(asr.DIRECT_SESSION, "get",
+                          return_value=Mock(json=lambda: {"data": {"diff": rows}})):
+            result = asr.fetch_eastmoney_sectors_top3()
+        self.assertEqual([item["name"] for item in result["gainers"]], ["银行"])
+        self.assertEqual(result["losers"], [])
 
     def test_us_holiday_vs_us_bot_failure_crosscheck(self):
         with tempfile.TemporaryDirectory() as tmp:

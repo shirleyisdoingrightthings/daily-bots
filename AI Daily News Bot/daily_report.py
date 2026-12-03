@@ -23,6 +23,7 @@ import argparse
 import traceback
 import requests
 from datetime import datetime, timedelta, timezone
+from itertools import islice, zip_longest
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -342,10 +343,9 @@ def build_ai_context(all_entries: list) -> tuple:
     sent_before    = load_sent_urls(SENT_URLS)
     lines: list = []
 
-    kept_per_source: dict = {}
+    by_source: dict = {}
     drops = {"dup": 0, "already_sent": 0, "stale": 0, "promo": 0}
 
-    picked: list = []   # (title, url, url_lower, snippet)
     for entry in all_entries:
         title = getattr(entry, "title", None)
         if not title:
@@ -372,10 +372,12 @@ def build_ai_context(all_entries: list) -> tuple:
             drops["promo"] += 1
             continue
         src = getattr(entry, "__src", "?")
-        kept_per_source[src] = kept_per_source.get(src, 0) + 1
-        picked.append((title, original_url, original_url.lower(), snippet))
-        if len(picked) >= 28:
-            break
+        by_source.setdefault(src, []).append((title, original_url, original_url.lower(), snippet))
+
+    # 先对所有源完成筛选和零产统计，再轮流取材；同一 URL 仍优先采用 TLDR 摘要。
+    kept_per_source = {src: len(items) for src, items in by_source.items()}
+    rounds = zip_longest(*by_source.values())
+    picked = list(islice((item for batch in rounds for item in batch if item is not None), 28))
 
     # best-effort 并发抓正文全文；抓到用正文，失败/被墙/过短则回退 RSS 摘要。
     # 全程零 API、纯 HTTP，抓不到不影响出稿。
@@ -489,7 +491,7 @@ def fetch_news() -> tuple:
     for d, s in sorted(source_stats.items(), key=lambda kv: -kv[1]["kept"]):
         n = streak_now.get(d, 0)
         flag = f"  ⚠️ 零产（连续 {n} 天）" if s["kept"] == 0 else ""
-        print(f"   {d:26s} 抓{s['fetched']:>2} → 留{s['kept']:>2}{flag}", file=sys.stderr)
+        print(f"   {d:26s} 抓{s['fetched']:>2} → 合格{s['kept']:>2}{flag}", file=sys.stderr)
 
     return ai_context, len(all_entries), entry_count, zero_sources, source_stats, stale_sources
 

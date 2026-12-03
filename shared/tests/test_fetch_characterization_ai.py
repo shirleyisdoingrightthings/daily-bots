@@ -154,6 +154,25 @@ class TestAIDailyFetchCharacterization(unittest.TestCase):
         self.assertNotIn("Already Sent News", context)
         self.assertNotIn("Stale News", context)
 
+    def test_full_newsletter_still_includes_and_counts_later_sources(self):
+        stamp = datetime.now(timezone.utc).timetuple()
+        entries = [
+            feedparser.util.FeedParserDict({
+                "__src": src, "title": f"{src} story {i}",
+                "link": f"https://{src}/story/{i}", "published_parsed": stamp,
+            })
+            for src, count in (("tldr.tech", 35), ("therobotreport.com", 3), ("arstechnica.com", 2))
+            for i in range(count)
+        ]
+        with patch.object(dr, "load_sent_urls", return_value={}), \
+             patch.object(dr, "fetch_article_text", return_value="") as article:
+            context, kept, drops = dr.build_ai_context(entries)
+        self.assertEqual(kept, {"tldr.tech": 35, "therobotreport.com": 3, "arstechnica.com": 2})
+        self.assertEqual(sum(drops.values()), 0)
+        self.assertEqual(article.call_count, 28)
+        self.assertIn("arstechnica.com story 1", context)
+        self.assertIn("therobotreport.com story 2", context)
+
     def test_run_fetch_happy_path_writes_fetch_meta_and_last_context(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
