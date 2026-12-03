@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>🇨🇳 A股实时交互行情看板</title>
   <link rel="stylesheet" href="./dashboard.css" />
-  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js" integrity="sha384-6pZys+XyCH0tACkmBDDBmI3cqbXjHWKKPtaZLx45PUShrKwmpQljmRsBkU58Ln1F" crossorigin="anonymous"></script>
   <script src="./dashboard-core.js"></script>
 </head>
 <body>
@@ -39,22 +39,7 @@
           if (s.startsWith("8") || s.startsWith("4") || s.startsWith("9")) return [`bj${s}`, `sz${s}`];
           return [`sz${s}`];
         }
-        return [s];
-      }
-
-      function parseCustomList(raw) {
-        if (!raw) return [];
-        return raw.split(",").map(s => s.trim()).filter(Boolean).map(item => {
-          let label = "", sym = item;
-          if (item.includes("|")) {
-            [label, sym] = item.split("|");
-            label = label.trim();
-            sym = sym.trim();
-          } else {
-            label = sym.toUpperCase();
-          }
-          return { label, sym, kind: "cn", candidates: normalizeCnCode(sym) };
-        });
+        return [];
       }
 
       const CORE_TABS = [
@@ -138,9 +123,9 @@
       ];
 
       const tabs = [...CORE_TABS];
-      const customItems = parseCustomList(qs.get("custom") || qs.get("wl"));
+      const customItems = window.DailyBotsDashboard.parseWatchlist(qs.get("custom") || qs.get("wl"), "cn", normalizeCnCode);
       if (customItems.length) {
-        tabs.push({ id: "custom", label: qs.get("custom_name") || "⭐ 自选股", items: customItems });
+        tabs.push({ id: "custom", label: (qs.get("custom_name") || "").trim().slice(0, 48) || "⭐ 自选股", items: customItems });
       }
 
       window.DailyBotsDashboard.create({ colorScheme: "cn", tabs });

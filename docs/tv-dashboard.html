@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>US Market &amp; Crypto Interactive Dashboard</title>
   <link rel="stylesheet" href="./dashboard.css" />
-  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js" integrity="sha384-6pZys+XyCH0tACkmBDDBmI3cqbXjHWKKPtaZLx45PUShrKwmpQljmRsBkU58Ln1F" crossorigin="anonymous"></script>
   <script src="./dashboard-core.js"></script>
 </head>
 <body>
@@ -32,7 +32,7 @@
       const qs = new URLSearchParams(window.location.search);
 
       function tvToTencentCandidates(rawSym) {
-        const clean = rawSym.split("|")[0].trim();
+        const clean = rawSym.toUpperCase();
         const special = {
           "FOREXCOM:SPXUSD": ["us.INX"],
           "SP:SPX": ["us.INX"],
@@ -48,28 +48,18 @@
           "TVC:DXY": ["usUUP.N"],
           "TVC:UKOIL": ["usBNO.N"]
         };
-        if (special[clean]) return special[clean];
+        if (Object.prototype.hasOwnProperty.call(special, clean)) return special[clean];
+        if (!/^(?:(?:NASDAQ|NYSE|AMEX|NYSEARCA|BATS):)?[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,3})?$/.test(clean)) return [];
         let exch = "", code = clean;
         if (clean.includes(":")) [exch, code] = clean.split(":");
         code = code.toUpperCase();
         if (exch === "NASDAQ") return [`us${code}.OQ`, `us${code}.N`];
-        if (exch === "NYSE" || exch === "AMEX") return [`us${code}.N`, `us${code}.OQ`];
+        if (exch === "NYSE" || exch === "AMEX" || exch === "NYSEARCA" || exch === "BATS") return [`us${code}.N`, `us${code}.OQ`];
         return [`us${code}.OQ`, `us${code}.N`];
       }
 
       function parseList(raw) {
-        if (!raw) return [];
-        return raw.split(",").map(s => s.trim()).filter(Boolean).map(item => {
-          let label = "", sym = item;
-          if (item.includes("|")) {
-            [label, sym] = item.split("|");
-            label = label.trim();
-            sym = sym.trim();
-          } else {
-            label = sym.includes(":") ? sym.split(":")[1] : sym;
-          }
-          return { label, sym, kind: "us", candidates: tvToTencentCandidates(sym) };
-        });
+        return window.DailyBotsDashboard.parseWatchlist(raw, "us", tvToTencentCandidates);
       }
 
       const CORE_TABS = [
@@ -111,11 +101,11 @@
       ];
 
       const LAYER_DEFS = [
-        { param: "l1", id: "l1", label: qs.get("l1_name") || "⚡ 能源层" },
-        { param: "l2", id: "l2", label: qs.get("l2_name") || "🔌 芯片层" },
-        { param: "l3", id: "l3", label: qs.get("l3_name") || "🏗️ 基础设施" },
-        { param: "l4", id: "l4", label: qs.get("l4_name") || "🧠 模型层" },
-        { param: "l5", id: "l5", label: qs.get("l5_name") || "🚀 应用层" }
+        { param: "l1", id: "l1", label: (qs.get("l1_name") || "").trim().slice(0, 48) || "⚡ 能源层" },
+        { param: "l2", id: "l2", label: (qs.get("l2_name") || "").trim().slice(0, 48) || "🔌 芯片层" },
+        { param: "l3", id: "l3", label: (qs.get("l3_name") || "").trim().slice(0, 48) || "🏗️ 基础设施" },
+        { param: "l4", id: "l4", label: (qs.get("l4_name") || "").trim().slice(0, 48) || "🧠 模型层" },
+        { param: "l5", id: "l5", label: (qs.get("l5_name") || "").trim().slice(0, 48) || "🚀 应用层" }
       ];
 
       const tabs = [...CORE_TABS];
@@ -130,7 +120,7 @@
       if (!hasCustomLayers) {
         const flatAi = parseList(qs.get("ai"));
         if (flatAi.length) {
-          tabs.push({ id: "ai", label: qs.get("ai_name") || "🍰 AI 自选股", items: flatAi });
+          tabs.push({ id: "ai", label: (qs.get("ai_name") || "").trim().slice(0, 48) || "🍰 AI 自选股", items: flatAi });
         } else {
           tabs.push({
             id: "demo",
