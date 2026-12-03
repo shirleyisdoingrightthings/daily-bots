@@ -18,7 +18,7 @@
 
 - **Strict HTML whitelist**: Drafts must use ONLY `<b>...</b>` and `<a href="URL">...</a>`. Avoid Markdown `**bold**`, `[text](url)`, `<br>`, `<i>`, or `<code>` so `shared/_bot_core/feishu.py` (`sanitize_html`) and `shared/_notion/blocks.py` render cleanly without stripping or leaking raw asterisks.
 - **No divergent compact exceptions**: Never introduce single-line abbreviated formatting exceptions (e.g., "use 1 line when a sector has no catalyst"). Uniform 3-line structure across all sections ensures Notion auto-conversion (`heading_3` + bullets) and Feishu cards stay 100% consistent.
-- **Dual-end visual check on format edits**: Any edit to `prompt*.md` or `_notion/blocks.py` / `feishu.py` layout logic requires checking BOTH Feishu Card 2.0 and Notion output parity.
+- **Dual-end visual check on format edits**: Any edit to `prompt*.md` or `_notion/blocks.py` / `feishu.py` layout logic requires checking BOTH Feishu Card 2.0 and Notion output parity, including clickable titles with adjacent bold text and the first body section after the summary.
 - **Facade compatibility across invocation modes**: Helpers behind `shared/bot_utils.py` (`bu_attr`) and `shared/notion_archive.py` (`na_attr`) MUST work identically whether imported normally, executed as `__main__` (e.g. `--async-notion`), or imported directly from submodules.
 
 ## 4. Concurrency, Atomicity & Tool Hygiene

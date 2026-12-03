@@ -65,17 +65,43 @@ def _md_wrap(inner: str, left: str, right: str) -> str:
     return f"{lead}{left}{core}{right}{trail}"
 
 
+# Match a whole link before the tags inside its label. Outer bold tags can
+# enclose several links, ordinary text, or both.
+_INLINE_TAG_RE = re.compile(_A_RE.pattern + r"|</?(?:b|strong)\s*>", re.I | re.S)
+
+
 def _md_bold_runs(fragment: str) -> str:
-    """把不含链接的片段转成 markdown：<b>x</b> → **x**，其余原样。"""
-    out, pos = [], 0
-    for m in _B_RE.finditer(fragment):
-        if m.start() > pos:
-            out.append(_md_plain(fragment[pos:m.start()]))
-        out.append(_md_wrap(_md_plain(m.group(2)), "**", "**"))
+    """Render bold text and links, coalescing adjacent bold runs without a gap."""
+    chunks: list[tuple[str, bool]] = []
+    bold_depth = 0
+
+    def append(value: str, bold: bool) -> None:
+        if not value:
+            return
+        if chunks and bold and chunks[-1][1] and not (chunks[-1][0][-1].isspace() or value[0].isspace()):
+            chunks[-1] = (chunks[-1][0] + value, True)
+        else:
+            chunks.append((value, bold))
+
+    pos = 0
+    for m in _INLINE_TAG_RE.finditer(fragment):
+        append(_md_plain(fragment[pos:m.start()]), bold_depth > 0)
+        if m.group(1) is not None:
+            href = html.unescape(m.group(1)).strip()
+            inner = m.group(2)
+            label = _md_plain(inner).strip()
+            if label and href.lower().startswith(("http://", "https://")):
+                safe_href = href.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+                safe_label = label.replace("[", "\\[").replace("]", "\\]")
+                label = f"[{safe_label}]({safe_href})"
+            append(label, bold_depth > 0 or bool(_B_RE.search(inner)))
+        elif m.group().startswith("</"):
+            bold_depth = max(0, bold_depth - 1)
+        else:
+            bold_depth += 1
         pos = m.end()
-    if pos < len(fragment):
-        out.append(_md_plain(fragment[pos:]))
-    return "".join(out)
+    append(_md_plain(fragment[pos:]), bold_depth > 0)
+    return "".join(_md_wrap(value, "**", "**") if bold else value for value, bold in chunks)
 
 
 _LARK_SECTION_HEADERS = (
@@ -126,42 +152,7 @@ def html_to_lark_md(text: str) -> list:
     """把 <b>/<a href> 方言的稿件转成飞书卡片 markdown 的行列表（一行一个元素）。"""
     lines = []
     for line in (text or "").split("\n"):
-        line = re.sub(
-            r"<b>(\d+\.)\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>\s*</b>",
-            r"<b>\1</b> \2<b>\3</b></a>",
-            line,
-            flags=re.I,
-        )
-        line = re.sub(
-            r"<b>\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>\s*</b>",
-            r"\1<b>\2</b></a>",
-            line,
-            flags=re.I,
-        )
-        line = re.sub(
-            r"<b>(\d+\.)\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>",
-            r"<b>\1</b> \2<b>\3</b></a><b>",
-            line,
-            flags=re.I,
-        )
-        buf, pos = [], 0
-        for m in _A_RE.finditer(line):
-            if m.start() > pos:
-                buf.append(_md_bold_runs(line[pos:m.start()]))
-            href = html.unescape(m.group(1)).strip()
-            inner = m.group(2)
-            label = _md_plain(inner).strip()
-            if label and href.lower().startswith(("http://", "https://")):
-                safe_href = href.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
-                safe_label = label.replace("[", "\\[").replace("]", "\\]")
-                link = f"[{safe_label}]({safe_href})"
-                buf.append(f"**{link}**" if _B_RE.search(inner) else link)
-            elif label:
-                buf.append(_md_bold_runs(inner))
-            pos = m.end()
-        if pos < len(line):
-            buf.append(_md_bold_runs(line[pos:]))
-        res_line = "".join(buf)
+        res_line = _md_bold_runs(line)
         res_line = re.sub(r"^(\d+\.)\s+", r"**\1** ", res_line)
         res_line = re.sub(r"^[·•●▪]\s*", "- ", res_line)
 
