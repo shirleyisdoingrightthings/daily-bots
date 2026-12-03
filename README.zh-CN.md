@@ -6,7 +6,7 @@
 
 🌐 [English](./README.md) | **简体中文**
 
-`daily-bots` 是一个由 **5 个独立 Bot** 组成的模块化自动情报 Monorepo，按 **3 条定时流水线** 串行协作，自动完成 **AI 产业新闻、X（Twitter）热点与一线 Builder、GitHub & Hacker News、美股与加密收盘、中国 A 股盘前与收盘** 的抓取、去重、核验与中文写稿，并投递至 **飞书卡片 2.0** 与 **Notion 数据库**。仓库坚持**零大模型绑定**：所有 Python 脚本（`*_report.py`）仅负责确定性的数据抓取、跨 Bot 去重、HTML 清洗、投递与归档，**不硬编码任何大模型 SDK 调用**，全部写作规范以纯 Markdown（`prompt*.md` 与 `SKILL.md`）维护，可自由对接 Gemini、Claude、GPT、Codex 或任意 AI Agent。
+`daily-bots` 是一个由 **5 个独立 Bot** 组成的模块化自动情报 Monorepo，按 **3 条定时流水线** 串行协作，自动完成 **AI 新闻、X（Twitter）热点话题与一线 Builder、GitHub & Hacker News、美股与加密货币行情、A 股盘前与收盘行情** 的抓取、去重、核验与中文写稿，并投递至 **飞书卡片 2.0** 与 **Notion 数据库**。仓库坚持零大模型绑定：所有 Python 脚本（`*_report.py`）仅负责确定性的数据抓取、跨 Bot 去重、HTML 清洗、投递与归档，不硬编码任何大模型 SDK 调用，全部写作规范以纯 Markdown（`prompt*.md` 与 `SKILL.md`）维护，可自由对接任意 AI Agent。
 
 ---
 
@@ -20,7 +20,7 @@
   <img alt="Daily Bots 横向系统架构图" src="./docs/assets/architecture-zh-light.svg" width="100%">
 </picture>
 
-- **单模块模式（`fetch → draft → send`）**：`fetch` 并发拉取一手信源至 `logs/last_context.txt`；AI Agent 读取对应 `prompt*.md` 与上下文生成 `logs/report_draft.txt`；`send` 执行新鲜度与栏目校验、推送 **飞书卡片 2.0**、幂等归档 **Notion** 并更新共享账本。
+- **单模块模式（`fetch → draft → send`）**：`fetch` 并发拉取一手信源至 `logs/last_context.txt`；AI Agent 读取对应 `prompt*.md` 与上下文生成 `logs/report_draft.txt`；`send` 执行新鲜度与栏目校验、推送飞书卡片 2.0、幂等归档 Notion 并更新共享账本。
 - **串行链路加速（`prefetch → render`）**：`python3 run.py prefetch <ai-daily|morning-catchup>` 让下游网络抓取与第 1 棒写稿并发重叠，`--async-notion` 将 Notion 写入转入后台，`python3 run.py render <bot>` 在 `<50ms` 内本地组装最新上下文。
 
 ---
@@ -29,7 +29,7 @@
 
 ### 方案一：交给 AI Agent 引导部署（推荐）
 
-将本仓库链接直接发给 **Antigravity、Claude Code、Codex、Cursor 或 Gemini CLI**，让它为你配置 `daily-bots`。Agent 会自动读取 [`.env.example`](./.env.example)、[`AGENTS.md`](./AGENTS.md) 与 [`docs/SETUP.md`](./docs/SETUP.md)，主动引导你填写飞书 Webhook、可选 6 字段 Notion 建库规范、[twitterapi.io](https://twitterapi.io/) 付费 API Key 与公开 X List（仅 `ai-builder` 需要）以及定时调度。
+将本仓库链接直接发给 **Antigravity、Claude Code、Codex、Cursor**，让它为你配置 `daily-bots`。Agent 会自动读取 [`.env.example`](./.env.example)、[`AGENTS.md`](./AGENTS.md) 与 [`docs/SETUP.md`](./docs/SETUP.md)，主动引导你填写飞书 Webhook、可选 6 字段 Notion 建库规范、[twitterapi.io](https://twitterapi.io/) 付费 API Key 与公开 X List（仅 `ai-builder` 需要）以及定时调度。
 
 ### 方案二：手动命令行运行（Windows / macOS / Linux）
 
@@ -37,7 +37,7 @@
 git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
 cd daily-bots
 pip install -r requirements.txt
-cp .env.example .env            # 填入 FEISHU_WEBHOOK（启用 a-share-bot 须另填 FEISHU_WEBHOOK_CN）
+cp .env.example .env            # 填入 FEISHU_WEBHOOK
 
 python3 run.py list             # 查看全部 5 个 Bot 别名与定时计划
 python3 run.py ai-news fetch    # 第 1 步：确定性抓取 -> AI Daily News Bot/logs/last_context.txt
@@ -46,6 +46,23 @@ python3 run.py ai-news send     # 第 3 步：校验格式、推送飞书并归�
 ```
 
 > 完整环境变量、Notion 6 字段建表规范、极简 Python 写稿适配器与运维测试命令：**[配置与运维参考指南](./docs/SETUP.md)** · **[调度器 `SKILL.md` 编排规范](./shared/scheduled-tasks/README.md)**
+
+---
+
+## 仓库目录结构
+
+```text
+daily-bots/
+├── run.py                  # 统一跨平台 CLI 入口（fetch/prefetch/render/send/health/reconcile）
+├── .env.example            # 环境变量模板（飞书、X List、Notion、Exa、代理）
+├── AI Daily News Bot/      # 09:00 第 1 棒：全球 AI 产业日报
+├── ai-builder-bot/         # 09:00 第 2 棒：X 热点 & AI Builder（纯自建 X List）
+├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
+├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
+├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、154 项单测）
+└── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
+```
 
 ---
 
@@ -63,7 +80,7 @@ python3 run.py ai-news send     # 第 3 步：校验格式、推送飞书并归�
 <details>
 <summary><strong>📸 输出效果预览（点击展开 · 全部 5 个 Bot · Notion 归档 & 飞书卡片 2.0）</strong></summary>
 
-> 以下为首屏高清预览（手机端可点击图片全屏缩放查看）；每组左侧为 Notion 知识库归档，右侧为飞书卡片 2.0 推送。完整长图可点击下方链接查看。
+> 每组左侧为 Notion 知识库归档，右侧为飞书卡片 2.0 推送。完整长图可点击下方链接查看。
 
 #### 一、早间 AI Daily 三合一（`09:00`）
 
@@ -115,23 +132,6 @@ python3 run.py ai-news send     # 第 3 步：校验格式、推送飞书并归�
 - **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（154 项离线单测、`compileall`、`prefetch`/`render`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
-
----
-
-## 仓库目录结构
-
-```text
-daily-bots/
-├── run.py                  # 统一跨平台 CLI 入口（fetch/prefetch/render/send/health/reconcile）
-├── .env.example            # 环境变量模板（飞书、X List、Notion、Exa、代理）
-├── AI Daily News Bot/      # 09:00 第 1 棒：全球 AI 产业日报
-├── ai-builder-bot/         # 09:00 第 2 棒：X 热点 & AI Builder（纯自建 X List）
-├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
-├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
-├── a-share-bot/            # 09:05 第 2 棒 & 16:15：中国 A 股开盘前瞻与收盘复盘
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、154 项单测）
-└── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
-```
 
 ---
 
