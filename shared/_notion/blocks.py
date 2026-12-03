@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import html
 import re
+from pathlib import Path
 
+from env_loader import read_env_value
 from _notion import na_attr
 from _notion.rich_text import (
     _bullet_block,
@@ -304,6 +306,15 @@ def _handle_ai_news_line(
     return False, in_details, pending_star_line
 
 
+def _default_embed_url(var_name: str) -> str:
+    shared_dir = Path(__file__).resolve().parent.parent
+    u = read_env_value(
+        var_name,
+        dotenv_paths=(shared_dir / ".env", shared_dir.parent / ".env"),
+    )
+    return u if u.lower().startswith(("http://", "https://")) else ""
+
+
 def convert_to_blocks(
     content: str,
     source: str = "",
@@ -320,8 +331,8 @@ def convert_to_blocks(
     is_a_share = ("A股" in source)
     is_x_or_builder = ("X 热点" in source or "AI Builder" in source)
 
-    us_fn = na_attr("get_us_embed_url", None)
-    cn_fn = na_attr("get_cn_embed_url", None)
+    us_fn = na_attr("get_us_embed_url", lambda: _default_embed_url("US_STOCK_NOTION_EMBED_URL"))
+    cn_fn = na_attr("get_cn_embed_url", lambda: _default_embed_url("A_SHARE_NOTION_EMBED_URL"))
     resolved_us_embed = ((us_fn() if us_fn else "") if us_embed_url is None else (us_embed_url or "")) if is_us else ""
     resolved_cn_embed = ((cn_fn() if cn_fn else "") if cn_embed_url is None else (cn_embed_url or "")) if is_a_share else ""
 

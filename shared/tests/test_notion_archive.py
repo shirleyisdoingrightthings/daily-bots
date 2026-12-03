@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import threading
 import unittest
@@ -1264,6 +1266,51 @@ class TestNotionClient(unittest.TestCase):
         client.close()
         for s in created_sessions:
             s.close.assert_called_once()
+
+    def test_cli_main_mode_resolves_embed_urls_from_env(self):
+        us_url = "https://example.com/tv-dashboard.html?theme=light"
+        cn_url = "https://example.com/cn-dashboard.html?theme=light"
+        env = dict(os.environ)
+        env["US_STOCK_NOTION_EMBED_URL"] = us_url
+        env["A_SHARE_NOTION_EMBED_URL"] = cn_url
+
+        # Case A: notion_archive.py loaded onto __main__ (exact `--async-notion` child-process condition)
+        script_main = (
+            "import pathlib, sys; "
+            f"sdir = pathlib.Path({str(SHARED_DIR)!r}); "
+            "sys.path.insert(0, str(sdir)); "
+            "p = sdir / 'notion_archive.py'; "
+            "ns = {'__name__': '__async_test__', '__file__': str(p)}; "
+            "exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), ns); "
+            "main_mod = sys.modules['__main__']; "
+            "main_mod.__dict__.update({k: v for k, v in ns.items() if k != '__name__'}); "
+            "assert 'notion_archive' not in sys.modules; "
+            "us_b = ns['convert_to_blocks']('<b>📊 美股收盘 &amp; 加密行情 · 2026-12-02</b>', source='🗽 美股与加密'); "
+            "cn_b = ns['convert_to_blocks']('<b>🇨🇳 A股收盘复盘 · 2026-12-02</b>', source='🇨🇳 A股'); "
+            "print(us_b[1]['type'], us_b[1]['toggle']['rich_text'][0]['text']['content'], "
+            "us_b[1]['toggle']['children'][0]['embed']['url']); "
+            "print(cn_b[1]['type'], cn_b[1]['toggle']['children'][0]['embed']['url'])"
+        )
+        res_main = subprocess.run([sys.executable, "-c", script_main], env=env, capture_output=True, text=True, check=True)
+        lines_main = res_main.stdout.strip().splitlines()
+        self.assertEqual(lines_main[0], f"toggle 📈 实时交互行情看板（点击展开） {us_url}")
+        self.assertEqual(lines_main[1], f"toggle {cn_url}")
+
+        # Case B: direct `_notion.blocks.convert_to_blocks` import without `notion_archive` in sys.modules
+        script_direct = (
+            "import pathlib, sys; "
+            f"sys.path.insert(0, {str(SHARED_DIR)!r}); "
+            "from _notion.blocks import convert_to_blocks; "
+            "assert 'notion_archive' not in sys.modules; "
+            "us_b = convert_to_blocks('<b>📊 美股收盘 &amp; 加密行情 · 2026-12-02</b>', source='🗽 美股与加密'); "
+            "cn_b = convert_to_blocks('<b>🇨🇳 A股开盘前瞻 · 2026-12-02</b>', source='🇨🇳 A股'); "
+            "print(us_b[1]['type'], us_b[1]['toggle']['children'][0]['embed']['url']); "
+            "print(cn_b[1]['type'], cn_b[1]['toggle']['children'][0]['embed']['url'])"
+        )
+        res_direct = subprocess.run([sys.executable, "-c", script_direct], env=env, capture_output=True, text=True, check=True)
+        lines_direct = res_direct.stdout.strip().splitlines()
+        self.assertEqual(lines_direct[0], f"toggle {us_url}")
+        self.assertEqual(lines_direct[1], f"toggle {cn_url}")
 
 
 if __name__ == "__main__":
