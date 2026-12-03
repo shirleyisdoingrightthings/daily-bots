@@ -15,6 +15,28 @@ import stock_report
 
 
 class TestExaHelpers(unittest.TestCase):
+    def setUp(self):
+        # Fake HTTP sessions must never probe a proxy inherited from the test host.
+        proxy_lookup = patch("_bot_core.exa._resolve_proxy_cached", return_value=(None, False))
+        proxy_lookup.start()
+        self.addCleanup(proxy_lookup.stop)
+
+    def test_exa_search_limits_results_and_normalizes_excerpts(self):
+        session = MagicMock(proxies={})
+        response = session.request.return_value
+        response.status_code = 200
+        response.json.return_value = {"results": [
+            None, {}, {"title": " Report ", "url": "https://example.org/a",
+                       "text": "short \n  excerpt", "publishedDate": "2026-11-19"},
+        ]}
+        with patch.dict(os.environ, {"EXA_API_KEY": "test-key"}):
+            rows = bot_utils.exa_search_fallback("  rates  ", num_results=9, max_chars=8, session=session)
+        payload = session.request.call_args.kwargs["json"]
+        self.assertEqual(payload["numResults"], 5)
+        self.assertEqual(payload["query"], "rates")
+        self.assertEqual(rows, [{"title": "Report", "url": "https://example.org/a",
+                                 "text": "short ex", "published_date": "2026-11-19"}])
+
     def test_effort_clamps_unsafe_modes(self):
         self.assertEqual(bot_utils._normalize_exa_effort("low"), "low")
         self.assertEqual(bot_utils._normalize_exa_effort("medium"), "medium")

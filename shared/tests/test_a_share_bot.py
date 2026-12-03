@@ -4,9 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
@@ -428,19 +429,13 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         # EastMoney 2-market RMB turnover aggregation
         fake_sh = {"data": {"klines": ["2026-11-26,3490,3476,3497,3455,100,613330000000", "2026-11-27,3482,3606,3610,3467,200,929780000000"]}}
         fake_sz = {"data": {"klines": ["2026-11-26,10184,10084,10235,9979,100,704040000000", "2026-11-27,10121,10814,10814,10075,200,1070020000000"]}}
-        calls = [fake_sh, fake_sz]
+        def get_market(url, **kwargs):
+            secid = parse_qs(urlsplit(url).query)["secid"][0]
+            resp = MagicMock()
+            resp.json.return_value = {"1.000001": fake_sh, "0.399001": fake_sz}[secid]
+            return resp
 
-        class _R:
-            def __init__(self, payload):
-                self._p = payload
-
-            def raise_for_status(self):
-                return None
-
-            def json(self):
-                return self._p
-
-        with patch.object(asr.DIRECT_SESSION, "get", side_effect=[_R(calls[0]), _R(calls[1])]):
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=get_market):
             hist = asr.fetch_eastmoney_turnover_history()
         self.assertAlmostEqual(hist["2026-11-26"], 13173.7, places=1)
         self.assertAlmostEqual(hist["2026-11-27"], 19998.0, places=1)

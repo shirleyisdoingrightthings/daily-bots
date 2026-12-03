@@ -70,8 +70,7 @@ class TestAIDailyFetchCharacterization(unittest.TestCase):
             "link": "https://tldr.tech/ai/2026-12-01",
             "published_parsed": recent_struct,
         })
-        parsed_ai = feedparser.util.FeedParserDict({"entries": [ai_issue]})
-        parsed_tech = feedparser.util.FeedParserDict({"entries": []})
+        feeds = {"https://tldr.tech/api/rss/ai": [ai_issue], "https://tldr.tech/api/rss/tech": []}
 
         tldr_html = (
             '<article><a href="https://promo.example.com/ad?utm_source=tldr">'
@@ -80,11 +79,7 @@ class TestAIDailyFetchCharacterization(unittest.TestCase):
             "<h3>Model Release (4 minute read)</h3></a><div>Summary text.</div></article>"
         )
 
-        mock_resp = MagicMock(status_code=200, content=b"<rss/>")
-        mock_resp.raise_for_status.return_value = None
-
-        with patch.object(bot_utils, "get_thread_session", return_value=MagicMock(**{"get.return_value": mock_resp})), \
-             patch.object(feedparser, "parse", side_effect=[parsed_ai, parsed_tech]), \
+        with patch.object(dr, "fetch_rss", side_effect=lambda url, **kw: feeds[url]), \
              patch.object(dr, "_fetch_tldr_page", return_value=tldr_html):
             items = dr.fetch_tldr()
 

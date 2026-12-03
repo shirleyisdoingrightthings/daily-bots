@@ -13,6 +13,7 @@ from contextlib import ExitStack, redirect_stdout
 from datetime import datetime as real_datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 SHARED_DIR = Path(__file__).resolve().parent.parent
 BOTS_DIR = SHARED_DIR.parent
@@ -219,6 +220,26 @@ class _FakeCloseDatetime(real_datetime):
 
 
 class TestUSStockFetchCharacterization(unittest.TestCase):
+    def test_cnbc_merges_list_and_singleton_batches_by_symbol(self):
+        symbols = [f"TEST{i}" for i in range(51)]
+        quotes = [{"symbol": sym, "last": str(i + 1)} for i, sym in enumerate(symbols)]
+
+        def get_quotes(url, **kwargs):
+            requested = parse_qs(urlsplit(url).query)["symbols"][0].split("|")
+            if requested == symbols[:50]:
+                payload = quotes[:50] + [{"error": "no such symbol"}]
+            elif requested == symbols[50:]:
+                payload = quotes[-1]
+            else:
+                raise AssertionError(f"Unexpected batch: {requested}")
+            response = MagicMock()
+            response.json.return_value = {"FormattedQuoteResult": {"FormattedQuote": payload}}
+            return response
+
+        with patch.object(sr.SESSION, "get", side_effect=get_quotes) as fetch:
+            self.assertEqual(sr.fetch_quotes(symbols), {q["symbol"]: q for q in quotes})
+            self.assertEqual(fetch.call_count, 2)
+
     def test_build_context_renders_quotes_crypto_events_and_watchlist(self):
         data = _make_us_gather_data("2026-11-19")
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,6 +296,23 @@ class TestUSStockFetchCharacterization(unittest.TestCase):
 
 
 class TestAShareFetchCharacterization(unittest.TestCase):
+    def test_gtimg_decodes_quote_positions_and_ignores_truncated_rows(self):
+        fields = [""] * 44
+        for index, value in {
+            1: "上证指数", 3: "3210", 4: "3200", 5: "3190", 30: "20261203150000",
+            32: "0.31", 33: "3220", 34: "3185", 37: "250000", 38: "1.65", 43: "1.09",
+        }.items():
+            fields[index] = value
+        quote_text = 'v_sh000001="' + "~".join(fields) + '";'
+        response = MagicMock(text='v_bad="short";\n' + quote_text)
+        with patch.object(asr.DIRECT_SESSION, "get", return_value=response):
+            quotes = asr.fetch_gtimg_quotes(["bad", "sh000001"])
+        self.assertEqual(quotes, {"sh000001": {
+            "code": "sh000001", "name": "上证指数", "last": 3210, "prev_close": 3200,
+            "open": 3190, "high": 3220, "low": 3185, "pct": 0.31, "pct_str": "+0.31%",
+            "turnover_rate": 1.65, "amplitude": 1.09, "amount_yi": 25, "time": "20261203150000",
+        }})
+
     def test_run_fetch_premarket_and_close_happy_paths(self):
         fake_macro = {
             "hf_CHA50CFD": {"name": "富时A50", "last": 13500.0, "pct": 0.45},

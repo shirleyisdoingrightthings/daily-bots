@@ -585,6 +585,23 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             self.assertIn("=== RAW_FETCH_OK ===", buf_cn.getvalue())
             self.assertTrue((cn_logs / "raw_cache_premarket.json").is_file())
 
+    def test_cli_delegates_to_configured_interpreter_and_preserves_child_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot_dir = root / "a-share-bot"
+            bot_dir.mkdir()
+            script = bot_dir / "a_share_report.py"
+            script.touch()
+            with patch.object(runner, "build_bot_env", return_value={"BOT_PYTHON": "custom-python"}), \
+                 patch.object(runner.subprocess, "run", return_value=MagicMock(returncode=7)) as child:
+                result = runner.run_bot_mode("a-share-bot", "fetch", ["premarket"], repo_root=root)
+            self.assertEqual(result, 7)
+            self.assertEqual(child.call_args.args[0], [
+                "custom-python", str(script), "--mode", "fetch", "--session", "premarket",
+            ])
+            self.assertEqual(child.call_args.kwargs["cwd"], str(bot_dir))
+            self.assertEqual(child.call_args.kwargs["env"]["PYTHONUTF8"], "1")
+
     def test_prepare_bot_invocation_async_notion_flag_sets_env_and_strips_arg(self):
         import run as runner
 

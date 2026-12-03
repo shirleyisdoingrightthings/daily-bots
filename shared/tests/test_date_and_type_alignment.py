@@ -313,7 +313,10 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             dm = tdir / "report_market.txt"
             dn = tdir / "report_news.txt"
             meta = tdir / "fetch_meta.json"
-            meta.write_text(json.dumps({"session_date": "2026-11-13", "fetch_date": "2026-11-13"}), encoding="utf-8")
+            meta.write_text(json.dumps({
+                "session": "2026-11-13",
+                "snapshot": {"session": "2026-11-13", "indices": "标普 500"},
+            }), encoding="utf-8")
             # Wrong title marker should be rejected by freshness/identity gate
             dm.write_text("<b>错误标题 · 2026-11-13</b>\n正文", encoding="utf-8")
             dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1">n</a>', encoding="utf-8")
@@ -350,6 +353,11 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
             archived_text = mock_arch.call_args[0][0]
             self.assertIn("&lt; 6000", archived_text)
+            self.assertEqual((tdir / ".last_session").read_text(encoding="utf-8"), "2026-11-13")
+            memory = json.loads((tdir / "market_memory.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(memory), 1)
+            self.assertEqual(memory[0]["session"], "2026-11-13")
+            self.assertEqual(memory[0]["indices"], "标普 500")
 
     def test_us_stock_send_rejects_stale_session_date_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
