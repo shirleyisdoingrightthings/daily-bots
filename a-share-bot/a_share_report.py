@@ -38,6 +38,7 @@ from market_context_cn import (
     _extract_signal_and_focus,
     _format_sector_block,
 )
+from _bot_core.delivery import send_with_pending
 from bot_utils import (
     DEFAULT_BROWSER_UA,
     archive_and_sync_notion, notion_log_tag,
@@ -2136,17 +2137,18 @@ def run_send(session_override: str | None = None) -> int:
         return 1
 
     clean_cn = sanitize_html(text_cn)
-    save_pending([clean_cn])
-
     print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
     secret_cn = os.getenv("FEISHU_SECRET_CN", "")
-    try:
-        sent_cn = send_feishu(clean_cn, webhook, secret=secret_cn)
-    except Exception as exc:
-        write_log("FAIL", f"飞书推送失败 ({sess_mode}): {redact_secrets(str(exc))}", metrics={"session": sess_mode})
+    sent_cn = send_with_pending(
+        clean_cn,
+        save_pending=save_pending,
+        send=lambda report: send_feishu(report, webhook, secret=secret_cn),
+        cache_file=CACHE_FILE,
+        on_error=lambda err: write_log("FAIL", f"{err} ({sess_mode})", metrics={"session": sess_mode}),
+    )
+    if sent_cn is None:
         return 1
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
-    CACHE_FILE.unlink(missing_ok=True)
 
     try:
         if sess_mode == "close" and snap and snap.get("cn") and not (meta.get("metrics") or {}).get("intraday_snapshot"):

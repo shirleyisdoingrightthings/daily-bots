@@ -263,6 +263,16 @@ def select_a_share_draft(logs: Path, legacy: Path, session: str) -> Path:
         if validate_a_share_draft_session(path.read_text(encoding="utf-8"), session)[0]:
             return path
     return candidates[0]
+def send_with_pending(report, *, save_pending, send, cache_file, on_error):
+    """Persist the retry draft until Feishu confirms delivery."""
+    save_pending([report])
+    try:
+        sent = send(report)
+    except Exception as exc:
+        on_error(bu_attr("redact_secrets", redact_secrets)(f"飞书推送失败：{exc}"))
+        return None
+    Path(cache_file).unlink(missing_ok=True)
+    return sent
 
 
 def deliver_report(
@@ -341,20 +351,20 @@ def deliver_report(
         )
         return 1
 
-    save_pending([report])
     print("📨 推送到飞书...", file=sys.stderr)
     _send_feishu = bu_attr("send_feishu", send_feishu)
     _send = send_feishu_fn or (lambda txt: _send_feishu(txt, webhook))
-    _redact = bu_attr("redact_secrets", redact_secrets)
-    try:
-        sent = _send(report)
-    except Exception as exc:
-        err = _redact(f"飞书推送失败：{exc}")
+
+    def log_send_error(err: str) -> None:
         write_log("FAIL", err)
         print(f"  ✗ {err}", file=sys.stderr)
+
+    sent = send_with_pending(
+        report, save_pending=save_pending, send=_send, cache_file=cache_file, on_error=log_send_error,
+    )
+    if sent is None:
         return 1
     print(f"  ✓ 推送成功（{sent} 条）", file=sys.stderr)
-    Path(cache_file).unlink(missing_ok=True)
 
     try:
         meta = json.loads(Path(fetch_meta).read_text(encoding="utf-8"))
