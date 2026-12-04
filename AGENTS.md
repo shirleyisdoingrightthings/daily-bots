@@ -12,7 +12,7 @@
 
 - **Solve grounding in data & schema, not prompt wishes**: Compute market indicators deterministically (`shared/quant_utils.py`), extract real primary discussions/comments (`sources.py`, `builder_report.py`), and enforce 3-state verification (`confirmed` / `absent` / `cannot_verify`) in `shared/_bot_core/exa_agent.py`.
 - **Leave missing data blank**: Never invent catalysts, prices, dates, or comment opinions when an upstream source omits or fails to verify them.
-- **Respect session & freshness gates**: Never bypass US/CN market session gates or draft freshness/title identity checks in production flows.
+- **Respect session & freshness gates**: Never bypass US/CN market session gates or draft freshness/title identity checks in production flows. A-share close delivery checks the snapshot date against the current local date.
 
 ## 3. Cross-End Rendering Contract (Feishu Card 2.0 + Notion)
 

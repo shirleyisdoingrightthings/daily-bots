@@ -2126,7 +2126,11 @@ def run_send(session_override: str | None = None) -> int:
 
     snap = meta.get("snapshot") or {}
     rtype = {"premarket": "开盘前瞻", "close": "收盘复盘"}.get(sess_mode, "收盘复盘")
-    doc_date = datetime.now().strftime("%Y-%m-%d") if sess_mode == "premarket" else (snap.get("date") or datetime.now().strftime("%Y-%m-%d"))
+    today = datetime.now().strftime("%Y-%m-%d")
+    doc_date = today if sess_mode == "premarket" else (snap.get("date") or today)
+    if os.getenv("FORCE_RUN") != "1" and doc_date != today:
+        write_log("FAIL", f"A股快照日期({doc_date})与今日({today})不一致（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
+        return 1
     draft_date = extract_report_date(text_cn)
     if os.getenv("FORCE_RUN") != "1" and draft_date and draft_date != doc_date:
         write_log(

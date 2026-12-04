@@ -114,9 +114,11 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
             logs.mkdir()
             draft = logs / "report_cn_close.txt"
             meta = logs / "fetch_meta_close.json"
-            draft.write_text("<b>🇨🇳 A股收盘复盘 · 2026-11-26</b>\n旧稿正文", encoding="utf-8")
+            today = datetime.now().date()
+            old = (today - timedelta(days=1)).isoformat()
+            draft.write_text(f"<b>🇨🇳 A股收盘复盘 · {old}</b>\n旧稿正文", encoding="utf-8")
             meta.write_text(
-                json.dumps({"metrics": {"session": "close"}, "snapshot": {"date": "2026-11-27"}}),
+                json.dumps({"metrics": {"session": "close"}, "snapshot": {"date": today.isoformat()}}),
                 encoding="utf-8",
             )
             logged = []
@@ -130,9 +132,13 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
                  patch.object(asr, "send_feishu") as mock_send, \
                  patch.dict(os.environ, {"FEISHU_WEBHOOK_CN": "https://example.test/hook", "FORCE_RUN": ""}):
                 rc = asr.run_send("close")
+                self.assertIn("稿件日期", logged[-1][1])
+                meta.write_text(json.dumps({"metrics": {"session": "close"}, "snapshot": {"date": old}}), encoding="utf-8")
+                self.assertEqual(asr.run_send("close"), 1)
+                self.assertIn("快照日期", logged[-1][1])
             self.assertEqual(rc, 1)
             mock_send.assert_not_called()
-            self.assertTrue(any(s == "FAIL" and "2026-11-26" in m and "2026-11-27" in m for s, m, _ in logged))
+            self.assertTrue(any(s == "FAIL" and old in m and today.isoformat() in m for s, m, _ in logged))
 
 
 class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
