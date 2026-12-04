@@ -83,6 +83,10 @@ resp = OpenAI().chat.completions.create(
 
 ---
 
+## Recover interrupted Feishu delivery
+
+Keep the original draft and destination when resuming delivery. The bot skips confirmed cards and stops on a card whose delivery is unknown. Check that specific card in the Feishu group, then set `FEISHU_UNCERTAIN_ACTION` for one invocation only. For example, `FEISHU_UNCERTAIN_ACTION=report:2:confirmed python3 run.py ai-news send` confirms the second card and continues. Use `report:2:retry` if the card was absent. The message identifies the slot and card number. US reports use `market` or `news`, and A-share reports use `premarket` or `close`. Use the current day's original draft.
+
 ## Testing and Operations
 
 Use Python 3.12 or newer for new deployments. Set `BOT_PYTHON` in your local `.env` to the absolute path of that interpreter and install `requirements.txt` with the same interpreter. Update scheduled jobs to start `run.py` with it as well. Python 3.9 remains covered during migration. Once deployments use a supported interpreter, remove the 3.9 CI job and update the minimum Python version, Ruff target, and README badges together.

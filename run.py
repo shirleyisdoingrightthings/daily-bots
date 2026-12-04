@@ -259,7 +259,9 @@ def _jsonl_matches_session(row: dict, session_filter: str) -> bool:
 def _read_last_jsonl_today(jsonl_path: Path, today: str, session_filter: str = "") -> dict:
     last: dict = {}
     for obj in load_jsonl_rows(jsonl_path):
-        if not obj.get("reconciled") and str(obj.get("ts") or "").startswith(today) and _jsonl_matches_session(obj, session_filter):
+        if (not obj.get("reconciled") and not obj.get("archive_only")
+                and str(obj.get("ts") or "").startswith(today)
+                and _jsonl_matches_session(obj, session_filter)):
             last = obj
     return last
 
@@ -362,16 +364,22 @@ def run_health_check(
 
     if canon_key == "a-share" and not session_filter:
         session_filter = "premarket" if hour < 16 else "close"
-    catchup_from = int(env.get("CATCHUP_FROM", str(16 if session_filter == "close" else spec["catchup_from"])))
+    catchup_from = int(env.get("CATCHUP_FROM", str(17 if session_filter == "close" else spec["catchup_from"])))
     catchup_until = int(env.get("CATCHUP_UNTIL", "20"))
     lookback = int(env.get("MISSED_LOOKBACK", "7")) if missed_lookback is None else missed_lookback
     wait_sec = int(env.get("MISSING_WAIT_SEC", "60")) if missing_wait_sec is None else missing_wait_sec
+    due = hour >= catchup_from
+    if canon_key == "a-share" and session_filter == "premarket" and "CATCHUP_FROM" not in env:
+        due = (hour, now.minute) >= (9, 25)
 
-    if not log_file.is_file():
-        print(f"[health_check] FAIL: {spec['display']} — run.log 不存在，脚本可能从未运行")
-        return 1
+    from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
 
-    all_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    session_day = (now - timedelta(days=1)).date()
+    market_closed = (
+        canon_key == "us-stock" and (session_day.weekday() >= 5 or session_day.isoformat() in NYSE_HOLIDAYS)
+        or canon_key == "a-share" and (now.weekday() >= 5 or today in CN_HOLIDAYS)
+    )
+    all_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines() if log_file.is_file() else []
 
     # 1. 缺跑扫描（跨平台 timedelta，不再依赖 macOS BSD `date -v-1d`）
     if lookback > 0:
@@ -395,10 +403,10 @@ def run_health_check(
         return "MISSING"
 
     status = _get_status(all_lines)
-    if status == "MISSING" and wait_sec > 0:
+    if status == "MISSING" and wait_sec > 0 and due and not market_closed:
         print(f"[health_check] 今天暂无运行记录，等待 {wait_sec}s 后重判...")
         time.sleep(wait_sec)
-        all_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        all_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines() if log_file.is_file() else []
         status = _get_status(all_lines)
 
     if status == "FAIL":
@@ -420,7 +428,7 @@ def run_health_check(
         print(f"[health_check] FAIL — {err_line}")
 
         # Level 1 非 AI 重发兜底：仅当日新鲜草稿 + 瞬时网络/限流故障才重跑 send
-        if _TRANSIENT_RE.search(err_msg) and _drafts_fresh(bot_dir, spec["drafts"], today, session_filter):
+        if catchup_from <= hour < catchup_until and _TRANSIENT_RE.search(err_msg) and _drafts_fresh(bot_dir, spec["drafts"], today, session_filter):
             _mark_changelog(changelog_file, short_err, "/")
             print("[health_check] 判定为瞬时故障且本地草稿新鲜 → 等待 30s 后执行 Level 1 重发...")
             time.sleep(int(env.get("REPAIR_RETRY_DELAY", "30")))
@@ -436,11 +444,11 @@ def run_health_check(
         return 1
 
     if status == "MISSING":
-        if hour < catchup_from or hour >= catchup_until:
-            print(f"[health_check] 今天（{today}）无运行记录，当前 {hour} 点不在检查窗口 {catchup_from}-{catchup_until} 点内，跳过告警")
+        if market_closed or not due:
+            print(f"[health_check] SKIP: {today} 当前无到期场次")
             return 0
-        print(f"[health_check] WARN: 今天（{today}）无运行记录，等待定时调度补跑")
-        return 0
+        print(f"[health_check] FAIL: 今天（{today}）应发稿件缺少运行记录")
+        return 1
 
     if status == "NO_NEWS":
         print(f"[health_check] NO_NEWS: 今天（{today}）{spec['no_news_msg']}，属正常终态")

@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import Callable
 
 from _bot_core import bu_attr
+from _bot_core.delivery_state import serialize_delivery
 from _bot_core.feishu import FEISHU_WEBHOOK_ENV, sanitize_html, send_feishu
 from _bot_core.ledger import X_POST_RE, extract_hrefs, record_daily_ledger, record_sent_urls
-from _bot_core.runtime import already_ran_today, atomic_write_text, prune_bot_logs, redact_secrets
+from _bot_core.runtime import append_jsonl_record, already_ran_today, atomic_write_text, prune_bot_logs, redact_secrets
 
 
 def extract_report_date(report_text: str, default: str | None = None) -> str | None:
@@ -81,6 +82,18 @@ def archive_and_sync_notion(
         except Exception as e:
             print(f"  [WARN] 本地归档写入失败: {e}", file=sys.stderr)
 
+    attempt = uuid.uuid4().hex
+    if archive_path is not None:
+        jsonl_path = archive_path.parent.parent / "run.jsonl"
+        session = {"开盘前瞻": "premarket", "收盘复盘": "close"}.get(report_type, "")
+        append_jsonl_record(jsonl_path, {
+            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "status": "ARCHIVE_PENDING", "notion_attempt": attempt,
+            "notion_async": True, "notion_started_at": time.time(),
+            "notion_ok": None, "notion_date": date_str, "session": session,
+            "since": {"周盘点": "weekly", "日报": "daily"}.get(report_type, ""),
+        })
+
     use_async = (os_mod.getenv("BOT_ASYNC_NOTION") == "1") if async_notion is None else bool(async_notion)
     if use_async and archive_path is not None:
         try:
@@ -90,20 +103,9 @@ def archive_and_sync_notion(
             has_creds = False
         if has_creds:
             py_exe = (os_mod.getenv("BOT_PYTHON") or "").strip() or sys.executable or "/usr/bin/python3"
-            attempt = uuid.uuid4().hex
             cmd = [
-                py_exe,
-                str(shared_dir / "notion_archive.py"),
-                "--draft",
-                str(archive_path.resolve()),
-                "--source",
-                source,
-                "--date",
-                date_str,
-                "--type",
-                report_type,
-                "--attempt",
-                attempt,
+                py_exe, str(shared_dir / "notion_archive.py"), "--draft", str(archive_path.resolve()),
+                "--source", source, "--date", date_str, "--type", report_type, "--attempt", attempt,
             ]
             if title_override:
                 cmd.extend(["--title", title_override])
@@ -153,6 +155,11 @@ def archive_and_sync_notion(
     }
     if not ok:
         meta["notion_err"] = str(res)[:200]
+    if archive_path is not None:
+        append_jsonl_record(jsonl_path, {
+            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "status": "ARCHIVE", "notion_attempt": attempt, **meta,
+        })
     return meta
 
 
@@ -275,6 +282,7 @@ def send_with_pending(report, *, save_pending, send, cache_file, on_error):
     return sent
 
 
+@serialize_delivery(lambda *args, log_file, **kwargs: log_file)
 def deliver_report(
     draft_path,
     *,

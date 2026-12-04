@@ -90,7 +90,7 @@ BOTS: dict[str, dict] = {
         "script": "a_share_report.py",
         "drafts": ["logs/report_cn.txt"],
         "catchup_from": 9,
-        "no_news_pattern": r"周末非交易日|今日休市|未到.*开盘前瞻窗口|已过.*开盘前瞻窗口|未到.*收盘|法定节假日",
+        "no_news_pattern": r"周末非交易日|今日休市|法定节假日",
         "no_news_msg": "今日非交易日或非本场次窗口，正常跳过",
         "stale_key": "",
         "zero_key": "",
@@ -157,11 +157,20 @@ def load_jsonl_rows(jsonl_path: Path | str) -> list[dict]:
     completed = {row["notion_attempt"]: row for row in rows
                  if row.get("status") == "ARCHIVE" and isinstance(row.get("notion_attempt"), str)
                  and isinstance(row.get("notion_ok"), bool)}
+    parent_attempts = {
+        row["notion_attempt"] for row in rows
+        if row.get("status") == "OK" and isinstance(row.get("notion_attempt"), str)
+    }
     deliveries = []
     now = time.time()
     for row in rows:
         if row.get("status") == "ARCHIVE":
             continue
+        if row.get("status") == "ARCHIVE_PENDING":
+            if row.get("notion_attempt") in parent_attempts:
+                continue
+            row["status"] = "OK"
+            row["archive_only"] = True
         if row.get("notion_async"):
             attempt = row.get("notion_attempt")
             result = completed.get(attempt) if isinstance(attempt, str) else None

@@ -49,6 +49,8 @@ from market_events import (
     _canonical_macro_name,
     _format_financial_events_block,
 )
+from _bot_core.delivery_state import delivery_part, serialize_delivery
+from market_holidays import NYSE_HOLIDAYS as _NYSE_HOLIDAYS
 from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        already_ran_today, fetch_article_text,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
@@ -1244,28 +1246,6 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
 
 
 # ===== Financial Events（当日已公布实际值 + NYSE 休市/半日市 + 未来 5 交易日财报与宏观）=====
-_NYSE_HOLIDAYS = {
-    "2026-01-01": "元旦",
-    "2026-01-19": "马丁路德金纪念日",
-    "2026-02-16": "总统日",
-    "2026-04-03": "耶稣受难日",
-    "2026-05-25": "阵亡将士纪念日",
-    "2026-06-19": "六月节",
-    "2026-07-03": "独立日补休",
-    "2026-09-07": "劳动节",
-    "2026-11-26": "感恩节",
-    "2026-12-25": "圣诞节",
-    "2027-01-01": "元旦",
-    "2027-01-18": "马丁路德金纪念日",
-    "2027-02-15": "总统日",
-    "2027-03-26": "耶稣受难日",
-    "2027-05-31": "阵亡将士纪念日",
-    "2027-06-18": "六月节补休",
-    "2027-07-05": "独立日补休",
-    "2027-09-06": "劳动节",
-    "2027-11-25": "感恩节",
-    "2027-12-24": "圣诞节补休",
-}
 _NYSE_HALF_DAYS = {
     "2026-11-27": "黑色星期五（美东 13:00 提前收盘）",
     "2026-12-24": "平安夜（美东 13:00 提前收盘）",
@@ -2177,6 +2157,7 @@ def run_fetch() -> int:
 
 
 # ===== 模式 2：send =====
+@serialize_delivery(lambda *args, **kwargs: LOG_FILE)
 def run_send() -> int:
     t0 = time.time()
 
@@ -2226,7 +2207,8 @@ def run_send() -> int:
     if not market_already_sent:
         save_pending([clean_market, clean_news])
         try:
-            send_report(market)
+            with delivery_part("market"):
+                send_report(market)
         except Exception as e:
             write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
             return 1
@@ -2241,7 +2223,8 @@ def run_send() -> int:
         print("  ℹ️ 消息①（行情）本场次已发送，断点续发仅推送消息②（要闻）...", file=sys.stderr)
     save_pending([clean_news])
     try:
-        send_report(news)
+        with delivery_part("news"):
+            send_report(news)
     except Exception as e:
         write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
         return 1

@@ -85,6 +85,12 @@ class TestArchiveAndSyncNotion(unittest.TestCase):
                     report_type="日报",
                 )
 
+            pending_rows = [
+                json.loads(line)
+                for line in (adir.parent / "run.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(pending_rows[-1]["status"], "ARCHIVE_PENDING")
+            self.assertEqual(pending_rows[-1]["notion_attempt"], res["notion_attempt"])
             expected_path = adir / "2026-12-02.txt"
             self.assertTrue(expected_path.exists())
             self.assertEqual(expected_path.read_text(encoding="utf-8"), "异步归档正文")
@@ -376,8 +382,8 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = runner.run_health_check("a-share", session_filter="close", now_dt=now_dt, missed_lookback=0, missing_wait_sec=0, repo_root=fake_root)
-            self.assertEqual(rc, 0)
-            self.assertIn(f"[health_check] WARN: 今天（{today}）无运行记录", buf.getvalue())
+            self.assertEqual(rc, 1)
+            self.assertIn(f"[health_check] FAIL: 今天（{today}）应发稿件缺少运行记录", buf.getvalue())
 
             (logs_dir / "run.log").write_text(
                 f"{today} 16:15  [WARN]  今日休市（close），未出稿\n",
