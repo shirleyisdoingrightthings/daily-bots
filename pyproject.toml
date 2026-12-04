@@ -10,7 +10,6 @@ exclude = ["logs", ".git", "__pycache__", "plans"]
 
 [tool.ruff.lint]
 select = ["E9", "F", "W6"]
-ignore = ["F401"]
 
 [tool.ruff.lint.per-file-ignores]
 "shared/bot_utils.py" = ["F401"]

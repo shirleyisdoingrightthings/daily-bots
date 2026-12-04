@@ -32,8 +32,6 @@ from bot_utils import (
     atomic_json_write,
     deliver_report,
     emit_fetch_output,
-    extract_hrefs,
-    extract_report_date,
     format_ledger_context,
     load_daily_ledger,
     make_logger,
@@ -42,9 +40,7 @@ from bot_utils import (
     proxy_ok,
     record_daily_ledger,
     redact_secrets,
-    sanitize_html,
     send_feishu,
-    validate_draft_freshness_and_identity,
 )
 
 import sources

@@ -20,7 +20,6 @@ import html
 import json
 import argparse
 import traceback
-import requests
 from datetime import datetime, timedelta, timezone
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -30,17 +29,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 # 从脚本自身位置推导共享层（bot 目录的同级 shared/），
 # 这样整个 bots 文件夹搬到任何位置都不用改路径
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import (DEFAULT_BROWSER_UA, retry_sleep, sanitize_html, fetch_rss, parse_entry_date,
+from bot_utils import (DEFAULT_BROWSER_UA, retry_sleep, fetch_rss, parse_entry_date,
                        already_ran_today, fetch_article_text,
-                       url_key, load_sent_urls, record_sent_urls, extract_hrefs,
-                       extract_report_date, archive_and_sync_notion,
-                       atomic_json_write, deliver_report,
+                       url_key, load_sent_urls, record_sent_urls, atomic_json_write, deliver_report,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, record_daily_ledger,
                        get_thread_session, parallel_map,
                        format_recent_self_headlines,
-                       validate_draft_freshness_and_identity,
                        redact_secrets)
 
 LOG_FILE    = Path(__file__).parent / "logs" / "run.log"

@@ -58,8 +58,6 @@ from bot_registry import (  # noqa: E402
 )
 from env_loader import (  # noqa: E402
     build_bot_env,
-    load_plist_env,
-    parse_dotenv,
 )
 
 _TRANSIENT_RE = re.compile(

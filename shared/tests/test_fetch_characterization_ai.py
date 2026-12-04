@@ -8,7 +8,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timedelta, timezone
