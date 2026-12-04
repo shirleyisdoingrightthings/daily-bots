@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -104,43 +105,39 @@ def atomic_json_write(path, data, *, indent=2) -> Path:
     return bu_attr("atomic_write_text", atomic_write_text)(path, payload)
 
 
-def atomic_json_update(path, mutator, *, indent=None):
-    """使用独立 .lock 文件锁 + 临时文件 os.replace 原子更新 JSON 状态文件。
-
-    mutator(data) 接收已读取的 JSON 对象（不存在/损坏时为 {}），返回待写回的新对象。
-    """
+@contextmanager
+def _file_lock(path: Path):
+    """Lock a stable companion file, shared by writers even when path is replaced."""
     fcntl_mod = bu_attr("fcntl", fcntl)
     msvcrt_mod = bu_attr("msvcrt", msvcrt)
-    json_write_fn = bu_attr("atomic_json_write", atomic_json_write)
-
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = p.parent / f".{p.name}.lock"
-    with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f".{path.name}.lock").open("a+b") as lock_fh:
         if fcntl_mod is not None:
             fcntl_mod.flock(lock_fh.fileno(), fcntl_mod.LOCK_EX)
         elif msvcrt_mod is not None:
-            try:
-                msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_LOCK, 1)
-            except OSError:
-                pass
+            lock_fh.seek(0)
+            msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_LOCK, 1)
         try:
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-            new_data = mutator(data)
-            json_write_fn(p, new_data, indent=indent)
-            return new_data
+            yield
         finally:
             if fcntl_mod is not None:
                 fcntl_mod.flock(lock_fh.fileno(), fcntl_mod.LOCK_UN)
             elif msvcrt_mod is not None:
-                try:
-                    lock_fh.seek(0)
-                    msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_UNLCK, 1)
-                except OSError:
-                    pass
+                lock_fh.seek(0)
+                msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_UNLCK, 1)
+
+
+def atomic_json_update(path, mutator, *, indent=None):
+    """Read, mutate and atomically replace a state file under one cross-process lock."""
+    p = Path(path)
+    with _file_lock(p):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            data = {}
+        new_data = mutator(data)
+        bu_attr("atomic_json_write", atomic_json_write)(p, new_data, indent=indent)
+        return new_data
 
 
 def with_retry(max_retries: int = 3, base_delay: float = 5,
@@ -194,8 +191,7 @@ def already_ran_today(log_file, ok_marker: str = "[OK]") -> bool:
 
 
 def append_jsonl_record(path: Path, record: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
+    with _file_lock(path), path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(_safe_metric(record), ensure_ascii=False) + "\n")
 
 
@@ -214,8 +210,7 @@ def make_logger(log_file, jsonl_file):
         safe_msg = redact_fn(message)
         ts = dt_cls.now().strftime("%Y-%m-%d %H:%M")
         line = f"{ts}  [{status}]  {safe_msg}\n"
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "a", encoding="utf-8") as f:
+        with _file_lock(log_file), log_file.open("a", encoding="utf-8") as f:
             f.write(line)
         print(line, end="")
         if metrics:
@@ -377,49 +372,51 @@ def prune_bot_logs(
     run_log_removed = 0
     run_log = ldir / "run.log"
     if run_log.is_file():
-        lines = run_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-        kept_lines: list[str] = []
-        keep_current = True
-        for line in lines:
-            m = _ISO_DATE_PREFIX_RE.match(line)
-            if m:
-                keep_current = m.group(1) >= cutoff_str
-            if keep_current:
-                kept_lines.append(line)
-            else:
-                run_log_removed += 1
-        if run_log_removed > 0 and not dry_run:
-            body = "".join(kept_lines)
-            if body and not body.endswith("\n"):
-                body += "\n"
-            write_text_fn(run_log, body)
+        with nullcontext() if dry_run else _file_lock(run_log):
+            lines = run_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            kept_lines: list[str] = []
+            keep_current = True
+            for line in lines:
+                m = _ISO_DATE_PREFIX_RE.match(line)
+                if m:
+                    keep_current = m.group(1) >= cutoff_str
+                if keep_current:
+                    kept_lines.append(line)
+                else:
+                    run_log_removed += 1
+            if run_log_removed > 0 and not dry_run:
+                body = "".join(kept_lines)
+                if body and not body.endswith("\n"):
+                    body += "\n"
+                write_text_fn(run_log, body)
 
     run_jsonl_removed = 0
     run_jsonl = ldir / "run.jsonl"
     if run_jsonl.is_file():
-        kept_jsonl: list[str] = []
-        for raw_line in run_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            row_date = ""
-            try:
-                obj = json.loads(stripped)
-            except Exception:
-                obj = None
-            if isinstance(obj, dict):
-                for key in ("ts", "notion_date"):
-                    cand = str(obj.get(key) or "").strip()
-                    m = _ISO_DATE_PREFIX_RE.match(cand)
-                    if m:
-                        row_date = m.group(1)
-                        break
-            if row_date and row_date < cutoff_str:
-                run_jsonl_removed += 1
-            else:
-                kept_jsonl.append(stripped)
-        if run_jsonl_removed > 0 and not dry_run:
-            write_text_fn(run_jsonl, ("\n".join(kept_jsonl) + "\n") if kept_jsonl else "")
+        with nullcontext() if dry_run else _file_lock(run_jsonl):
+            kept_jsonl: list[str] = []
+            for raw_line in run_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                row_date = ""
+                try:
+                    obj = json.loads(stripped)
+                except Exception:
+                    obj = None
+                if isinstance(obj, dict):
+                    for key in ("ts", "notion_date"):
+                        cand = str(obj.get(key) or "").strip()
+                        m = _ISO_DATE_PREFIX_RE.match(cand)
+                        if m:
+                            row_date = m.group(1)
+                            break
+                if row_date and row_date < cutoff_str:
+                    run_jsonl_removed += 1
+                else:
+                    kept_jsonl.append(stripped)
+            if run_jsonl_removed > 0 and not dry_run:
+                write_text_fn(run_jsonl, ("\n".join(kept_jsonl) + "\n") if kept_jsonl else "")
 
     archive_removed = 0
     archive_dir = ldir / "archive"

@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 
 from _bot_core import bu_attr
+from _bot_core.network import remaining_timeout
 
 EXA_API_BASE = "https://api.exa.ai"
 EXA_ALLOWED_EFFORTS = ("minimal", "low", "medium", "high")
@@ -181,7 +182,7 @@ def _exa_request(
                 url,
                 headers=headers,
                 json=json_body,
-                timeout=timeout,
+                timeout=remaining_timeout(timeout),
                 allow_redirects=allow_redirects,
             )
         except (req_mod.exceptions.SSLError, req_mod.exceptions.ConnectionError, req_mod.exceptions.Timeout) as exc:
@@ -198,7 +199,7 @@ def _exa_request(
                     f"{wait_s:.1f}s 后切至 {via} 重试...",
                     file=sys.stderr,
                 )
-                time_mod.sleep(wait_s)
+                time_mod.sleep(remaining_timeout(wait_s))
                 continue
             print(f"[WARN] {op_name} 请求失败（已重试 {retries} 次）: {exc}", file=sys.stderr)
             return None
@@ -234,7 +235,7 @@ def _exa_request(
                     f"[WARN] {op_name} 服务端限流/临时错误 (HTTP {code})，{wait_s:.1f}s 后重试...",
                     file=sys.stderr,
                 )
-                time_mod.sleep(wait_s)
+                time_mod.sleep(remaining_timeout(wait_s))
                 continue
             print(
                 f"[WARN] {op_name} 服务端错误 (HTTP {code}，已重试 {retries} 次): {resp.text[:180]}",

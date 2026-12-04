@@ -461,7 +461,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                 script_name = Path(cmd[1]).name
                 events.append(("spawn", script_name))
 
-            def communicate(self):
+            def communicate(self, timeout=None):
                 script_name = Path(self.cmd[1]).name
                 events.append(("communicate", script_name))
                 if script_name == "daily_report.py":
@@ -496,7 +496,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                 spawned_cmds.append(cmd)
                 self.returncode = 1
 
-            def communicate(self):
+            def communicate(self, timeout=None):
                 return ("", "boom")
 
         with patch.object(runner.subprocess, "Popen", side_effect=FailPopen):

@@ -17,7 +17,6 @@ import os
 import re
 import sys
 import html
-import time
 import json
 import argparse
 import traceback
@@ -31,7 +30,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 # 从脚本自身位置推导共享层（bot 目录的同级 shared/），
 # 这样整个 bots 文件夹搬到任何位置都不用改路径
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, fetch_rss, parse_entry_date,
+from bot_utils import (DEFAULT_BROWSER_UA, retry_sleep, sanitize_html, fetch_rss, parse_entry_date,
                        already_ran_today, fetch_article_text,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        extract_report_date, archive_and_sync_notion,
@@ -189,7 +188,7 @@ def _fetch_tldr_page(page_url: str, retries: int = 2) -> str:
         except Exception as exc:
             last_exc = exc
             if attempt < retries:
-                time.sleep(2 * (attempt + 1))
+                retry_sleep(2 * (attempt + 1))
     raise last_exc
 
 

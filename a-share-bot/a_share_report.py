@@ -25,6 +25,7 @@ import traceback
 import warnings
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,7 @@ from bot_utils import (
     make_logger,
     make_pending_saver,
     parallel_map,
+    retry_sleep,
     redact_secrets,
     sanitize_html,
     send_feishu,
@@ -331,7 +333,7 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
                 if attempt == 2:
                     print(f"[WARN] qt.gtimg.cn 批量请求重试 3 次均失败: {exc}", file=sys.stderr)
                 else:
-                    time.sleep(0.8 * (attempt + 1))
+                    retry_sleep(0.8 * (attempt + 1))
         if resp is None:
             return {}
         batch_out: dict[str, dict[str, Any]] = {}
@@ -477,42 +479,42 @@ def _eastmoney_count(value: Any) -> int | None:
 
 def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
     """通过东方财富免费接口拉取沪深北交易所零重叠真实涨跌平家数、自然涨停/跌停数、炸板数与最高连板高度（失败平滑回退空字典）。"""
-    res: dict[str, Any] = {}
     hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
     # 1) 交易所级精确涨跌平家数（上证 1.000001 + 深证 0.399001 + 北证 0.899050，零重复计数）
-    for attempt in range(2):
-        try:
-            u_br = (
-                "https://push2.eastmoney.com/api/qt/ulist.np/get"
-                "?fltt=2&secids=1.000001,0.399001,0.899050&fields=f12,f14,f104,f105,f106"
-            )
-            r = _direct_session().get(u_br, headers=hdrs, timeout=8)
-            r.raise_for_status()
-            diff = ((r.json() or {}).get("data") or {}).get("diff") or []
-            counts = [
-                tuple(_eastmoney_count(row.get(field)) for field in ("f104", "f105", "f106"))
-                for row in diff if isinstance(row, dict)
-            ]
-            valid = [(up, down, flat) for up, down, flat in counts if up is not None and down is not None]
-            up_sum = sum(up for up, _, _ in valid)
-            dn_sum = sum(down for _, down, _ in valid)
-            if up_sum + dn_sum >= 2000:
-                res.update(up=up_sum, down=dn_sum, breadth_exchanges=len(valid))
-                if all(flat is not None for _, _, flat in valid):
-                    res["flat"] = sum(flat for _, _, flat in valid)
-                break
-        except Exception as exc:
-            if attempt == 1:
-                print(f"[WARN] 东财全市场宽度抓取失败: {exc}", file=sys.stderr)
-            else:
-                time.sleep(0.5)
+    def breadth():
+        res = {}
+        for attempt in range(2):
+            try:
+                u_br = (
+                    "https://push2.eastmoney.com/api/qt/ulist.np/get"
+                    "?fltt=2&secids=1.000001,0.399001,0.899050&fields=f12,f14,f104,f105,f106"
+                )
+                r = _direct_session().get(u_br, headers=hdrs, timeout=8)
+                r.raise_for_status()
+                diff = ((r.json() or {}).get("data") or {}).get("diff") or []
+                counts = [
+                    tuple(_eastmoney_count(row.get(field)) for field in ("f104", "f105", "f106"))
+                    for row in diff if isinstance(row, dict)
+                ]
+                valid = [(up, down, flat) for up, down, flat in counts if up is not None and down is not None]
+                up_sum = sum(up for up, _, _ in valid)
+                dn_sum = sum(down for _, down, _ in valid)
+                if up_sum + dn_sum >= 2000:
+                    res.update(up=up_sum, down=dn_sum, breadth_exchanges=len(valid))
+                    if all(flat is not None for _, _, flat in valid):
+                        res["flat"] = sum(flat for _, _, flat in valid)
+                    break
+            except Exception as exc:
+                if attempt == 1:
+                    print(f"[WARN] 东财全市场宽度抓取失败: {exc}", file=sys.stderr)
+                else:
+                    retry_sleep(0.5)
+
+        return res
 
     # 2) 自然涨停池（含最高连板 lbc）、跌停池、炸板池
-    for key, ep in (
-        ("zt", "getTopicZTPool"),
-        ("dt", "getTopicDTPool"),
-        ("zb", "getTopicZBPool"),
-    ):
+    def limits(key, ep):
+        res = {}
         try:
             u = (
                 f"https://push2ex.eastmoney.com/{ep}"
@@ -532,15 +534,25 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
                 if max_lbc > 0:
                     res["max_lbc"] = max_lbc
         except Exception:
-            continue
+            pass
+        return res
+
+    jobs = [
+        breadth,
+        partial(limits, "zt", "getTopicZTPool"),
+        partial(limits, "dt", "getTopicDTPool"),
+        partial(limits, "zb", "getTopicZBPool"),
+    ]
+    res = {}
+    for result in parallel_map(lambda job: job(), jobs, max_workers=4, total_timeout=20, default={}):
+        res.update(result)
     return res
 
 
 def fetch_eastmoney_turnover_history() -> dict[str, float]:
     """通过东财 push2his 拉取最近 25 个交易日沪深两市（上证+深证）精确人民币成交额（亿元），用于计算真实前日环比与 20 日成交额均比。"""
     hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
-    by_market: dict[str, dict[str, float]] = {}
-    for secid in ("1.000001", "0.399001"):
+    def market_history(secid):
         u = (
             f"https://push2his.eastmoney.com/api/qt/stock/kline/get"
             f"?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56,f57"
@@ -558,15 +570,17 @@ def fetch_eastmoney_turnover_history() -> dict[str, float]:
                         amt_yi = _safe_float(parts[6]) / 1e8
                         if amt_yi > 0:
                             mp[parts[0].strip()] = amt_yi
-                by_market[secid] = mp
-                break
+                return mp
             except Exception as exc:
                 if attempt == 1:
                     print(f"[WARN] 东财两市历史成交额({secid})抓取失败: {exc}", file=sys.stderr)
                 else:
-                    time.sleep(0.4)
-    sh_mp = by_market.get("1.000001") or {}
-    sz_mp = by_market.get("0.399001") or {}
+                    retry_sleep(0.4)
+        return {}
+
+    sh_mp, sz_mp = parallel_map(
+        market_history, ["1.000001", "0.399001"], max_workers=2, total_timeout=20, default={}
+    )
     common_dates = sorted(set(sh_mp.keys()) & set(sz_mp.keys()))
     return {d: round(sh_mp[d] + sz_mp[d], 1) for d in common_dates}
 
@@ -650,11 +664,13 @@ def fetch_eastmoney_sectors_top3(
                 if attempt == 1:
                     print(f"[WARN] 东财行业榜(po={po})抓取失败: {exc}", file=sys.stderr)
                 else:
-                    time.sleep(0.5)
+                    retry_sleep(0.5)
         return []
 
-    gainers = _query_side(po=1, want_negative=False)
-    losers = _query_side(po=0, want_negative=True)
+    gainers, losers = parallel_map(
+        lambda po: _query_side(po, want_negative=(po == 0)), [1, 0],
+        max_workers=2, total_timeout=20, default=[],
+    )
     if not gainers and not losers:
         return None
     return {"gainers": gainers, "losers": losers}
@@ -1594,6 +1610,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
     exa_catalyst_block = ""
     exa_macro_lines: list[str] = []
     if exa_enrich_enabled():
+        jobs = [partial(enrich_cn_macro_events, telegraph, today_str)]
         if session_mode == "close":
             uncovered = _select_uncovered_a_share_movers(
                 cn_pool_sectors, telegraph, max_total=5, all_quotes=quotes
@@ -1604,17 +1621,15 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
                     + "、".join(f"{u['name']}({u['pct_change']})" for u in uncovered),
                     file=sys.stderr,
                 )
-                confirmed = exa_agent_verify_catalysts(
-                    uncovered,
-                    market_label="中国A股",
-                    session_date=today_str,
-                    max_entities=5,
-                )
-                exa_catalyst_block = format_exa_catalyst_block(
-                    confirmed,
-                    title="【六、🔍 Exa Agent A股异动个股定向催化核查（仅保留权威公告与一线合规媒体交叉验证）】",
-                )
-        exa_macro_lines = enrich_cn_macro_events(telegraph, today_str)
+                jobs.append(partial(exa_agent_verify_catalysts, uncovered, market_label="中国A股",
+                                    session_date=today_str, max_entities=5))
+        results = parallel_map(lambda job: job(), jobs, max_workers=2, total_timeout=195, default=[],
+                               on_error=lambda _, exc: print(f"[WARN] Exa 补盲失败: {exc}", file=sys.stderr))
+        exa_macro_lines = results[0]
+        if len(results) == 2:
+            exa_catalyst_block = format_exa_catalyst_block(
+                results[1], title="【六、🔍 Exa Agent A股异动个股定向催化核查（仅保留权威公告与一线合规媒体交叉验证）】",
+            )
 
     payload: dict[str, Any] = {
         "date_str": today_str,

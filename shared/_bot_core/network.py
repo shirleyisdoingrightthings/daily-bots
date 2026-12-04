@@ -18,13 +18,49 @@ from urllib.parse import urljoin, urlunsplit
 
 import feedparser
 import requests
-from requests.adapters import HTTPAdapter
+from requests.adapters import HTTPAdapter, TimeoutSauce
 
 from _bot_core import bu_attr
 from _bot_core.runtime import DEFAULT_BROWSER_UA
 from _bot_core.web_urls import http_url_parts
 
 _THREAD_LOCAL = threading.local()
+
+
+def remaining_timeout(timeout=None):
+    """Clamp an operation to its enclosing worker's remaining wall-clock budget."""
+    deadline = getattr(_THREAD_LOCAL, "deadline", None)
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("Worker deadline expired")
+    return left if timeout is None else min(timeout, left)
+
+
+def retry_sleep(seconds):
+    if remaining_timeout(seconds) < seconds:
+        raise TimeoutError("Retry would exceed the worker deadline")
+    bu_attr("time", time).sleep(seconds)
+
+
+class _DeadlineAdapter(HTTPAdapter):
+    def send(self, request, **kwargs):
+        left = remaining_timeout()
+        if left is not None:
+            timeout = kwargs.get("timeout")
+            if isinstance(timeout, tuple):
+                connect, read = timeout
+            elif isinstance(timeout, TimeoutSauce):
+                timeout = timeout.clone()
+                timeout.start_connect()
+                connect, read = timeout.connect_timeout, timeout.read_timeout
+            else:
+                connect = read = timeout
+            kwargs["timeout"] = TimeoutSauce(
+                total=left, connect=min(left, connect or left), read=min(left, read or left)
+            )
+        return super().send(request, **kwargs)
 
 
 def get_thread_session(
@@ -45,7 +81,7 @@ def get_thread_session(
     sess = store.get(key)
     if sess is None:
         sess = req_mod.Session()
-        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+        adapter = _DeadlineAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
         sess.mount("http://", adapter)
         sess.mount("https://", adapter)
         if direct:
@@ -77,11 +113,23 @@ def parallel_map(
     if not items_list:
         return []
     workers = max(1, min(int(max_workers), len(items_list)))
+    budget = remaining_timeout(total_timeout)
+    deadline = None if budget is None else time.monotonic() + budget
+
+    def run_item(item):
+        _THREAD_LOCAL.deadline = deadline
+        try:
+            remaining_timeout()
+            return fn(item)
+        finally:
+            del _THREAD_LOCAL.deadline
+
     pool = ThreadPoolExecutor(max_workers=workers)
     results = [default] * len(items_list)
     try:
-        fut_to_idx = {pool.submit(fn, item): (idx, item) for idx, item in enumerate(items_list)}
-        done, not_done = concurrent.futures.wait(fut_to_idx.keys(), timeout=total_timeout)
+        fut_to_idx = {pool.submit(run_item, item): (idx, item) for idx, item in enumerate(items_list)}
+        wait_time = None if deadline is None else max(0, deadline - time.monotonic())
+        done, not_done = concurrent.futures.wait(fut_to_idx.keys(), timeout=wait_time)
         for fut in not_done:
             fut.cancel()
         ordered_futs = sorted(fut_to_idx.items(), key=lambda kv: kv[1][0])
@@ -109,7 +157,6 @@ def fetch_rss(feed_url: str, limit: int = 10, timeout: int = 30,
               retries: int = 2) -> list:
     last_exc = None
     sess_fn = bu_attr("get_thread_session", get_thread_session)
-    time_mod = bu_attr("time", time)
     fp_mod = bu_attr("feedparser", feedparser)
     for attempt in range(retries + 1):
         try:
@@ -122,7 +169,7 @@ def fetch_rss(feed_url: str, limit: int = 10, timeout: int = 30,
         except Exception as exc:
             last_exc = exc
             if attempt < retries:
-                time_mod.sleep(3 * (attempt + 1))
+                retry_sleep(3 * (attempt + 1))
     print(f"[bot_utils] fetch_rss 失败：{feed_url} → {last_exc}", file=sys.stderr)
     return []
 
@@ -265,8 +312,8 @@ def fetch_article_text(url: str, timeout: int = 10,
                        max_chars: int = 1800, min_chars: int = 300) -> str:
     """Best-effort public article fetch. Return empty text to fall back to the RSS summary."""
     clock = bu_attr("time", time).monotonic
-    deadline = clock() + timeout
     try:
+        deadline = clock() + remaining_timeout(timeout)
         for _ in range(6):  # Initial request and at most five independently validated redirects.
             with _open_article(url, deadline, clock) as resp:
                 if resp.is_redirect:

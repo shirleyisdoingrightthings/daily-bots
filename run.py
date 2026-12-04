@@ -165,11 +165,15 @@ def run_prefetch(
         print(f"ERROR: 未知链路 '{chain_name}'。可选值: {valid}", file=sys.stderr)
         return 2
 
+    if extra_args:
+        print("ERROR: prefetch 不接受单个 Bot 的参数，请用 run.py <bot> <mode> 传入", file=sys.stderr)
+        return 2
     t_all = time.monotonic()
+    deadline = t_all + 180
     spawned: list[tuple[str, str, float, subprocess.Popen | None]] = []
     for bot_key, mode_args in chain:
         mode = mode_args[0]
-        bot_extra = [*mode_args[1:], *(extra_args or [])]
+        bot_extra = mode_args[1:]
         prepared = _prepare_bot_invocation(bot_key, mode, bot_extra, repo_root=repo_root)
         if prepared is None:
             spawned.append((bot_key, mode, time.monotonic(), None))
@@ -193,7 +197,14 @@ def run_prefetch(
         if proc is None:
             print(f"[prefetch] {bot_key} ({mode}): rc=1 (0.0s) | 脚本缺失")
             continue
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            if proc.poll() is None:
+                proc.kill()
+            out, err = proc.communicate()
+            err = f"{err or ''}\nprefetch timeout (180s)"
+
         elapsed = time.monotonic() - t0
         rc = int(proc.returncode or 0)
         if rc == 0:
@@ -554,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "prefetch":
         if len(args) < 2:
-            print(f"Usage: python3 run.py prefetch <{'|'.join(CHAINS.keys())}> [extra args...]", file=sys.stderr)
+            print(f"Usage: python3 run.py prefetch <{'|'.join(CHAINS.keys())}>", file=sys.stderr)
             return 2
         return run_prefetch(args[1], extra_args=args[2:])
 
@@ -571,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
             "Usage:\n"
             "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [extra args...]\n"
             "  python3 run.py <bot> send [--async-notion] [extra args...]\n"
-            f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}> [extra args...]\n"
+            f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}>\n"
             "  python3 run.py render <bot> [extra args...]\n"
             "  python3 run.py health <bot> [--session premarket|close]\n"
             "  python3 run.py chain-health\n"

@@ -19,7 +19,7 @@ import os
 import sys
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -38,6 +38,7 @@ from bot_utils import (
     load_daily_ledger,
     make_logger,
     make_pending_saver,
+    parallel_map,
     proxy_ok,
     record_daily_ledger,
     redact_secrets,
@@ -166,8 +167,6 @@ def _collect_raw_payload(
         file=sys.stderr,
     )
 
-    gh_err = ""
-    hn_err = ""
     gh_data: dict = {
         "since": since,
         "url": f"https://github.com/trending?since={since}",
@@ -178,26 +177,23 @@ def _collect_raw_payload(
     }
     hn_data: dict = {"items": [], "raw_count": 0}
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_gh = pool.submit(sources.fetch_github_trending, since=since, limit=gh_limit, seen_history=seen)
-        f_hn = pool.submit(
-            sources.fetch_hn_top8,
-            window_h=36,
-            limit=hn_limit,
-            seen_history=seen,
-            today_ledger_urls=ledger_urls,
-            today_ledger_x_ids=ledger_x_ids,
-        )
-        try:
-            gh_data = f_gh.result(timeout=45)
-        except Exception as exc:
-            gh_err = str(exc)
-            print(f"  ⚠️ GitHub Trending 抓取异常：{exc}", file=sys.stderr)
-        try:
-            hn_data = f_hn.result(timeout=45)
-        except Exception as exc:
-            hn_err = str(exc)
-            print(f"  ⚠️ Hacker News 抓取异常：{exc}", file=sys.stderr)
+    jobs = [
+        partial(sources.fetch_github_trending, since=since, limit=gh_limit, seen_history=seen),
+        partial(sources.fetch_hn_top8, window_h=36, limit=hn_limit, seen_history=seen,
+                today_ledger_urls=ledger_urls, today_ledger_x_ids=ledger_x_ids),
+    ]
+    errors = {}
+
+    def failed(job, exc):
+        errors[job] = str(exc)
+        label = "GitHub Trending" if job is jobs[0] else "Hacker News"
+        print(f"  ⚠️ {label} 抓取异常：{exc}", file=sys.stderr)
+
+    gh, hn = parallel_map(lambda job: job(), jobs, max_workers=2, total_timeout=45, on_error=failed)
+    gh_data = gh if gh is not None else gh_data
+    hn_data = hn if hn is not None else hn_data
+    gh_err = errors.get(jobs[0], "")
+    hn_err = errors.get(jobs[1], "")
 
     return {
         "date_str": now.strftime("%Y-%m-%d"),
