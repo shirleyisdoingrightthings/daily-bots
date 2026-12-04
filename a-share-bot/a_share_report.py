@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import html
 import json
 import math
@@ -21,6 +22,7 @@ import re
 import sys
 import time
 import traceback
+import warnings
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -266,11 +268,18 @@ def _fmt_cn_weekday(dt: datetime) -> str:
     return _CN_WEEKDAYS[dt.weekday()]
 
 
+def _is_cn_holiday(day: datetime) -> bool:
+    last_year = int(max(_CN_HOLIDAYS)[:4])
+    if day.year > last_year:
+        warnings.warn(f"A 股休市表仅覆盖至 {last_year} 年，{day.year} 年交易日仅按工作日估算")
+    return day.strftime("%Y-%m-%d") in _CN_HOLIDAYS
+
+
 def _next_cn_trading_day(ref_dt: datetime) -> datetime:
     """结合周末与 _CN_HOLIDAYS 向后推算下一个真实 A 股交易日（周五自动映射至下周一/节后首日）。"""
     cur = ref_dt + timedelta(days=1)
     for _ in range(15):
-        if cur.weekday() < 5 and cur.strftime("%Y-%m-%d") not in _CN_HOLIDAYS:
+        if cur.weekday() < 5 and not _is_cn_holiday(cur):
             return cur
         cur += timedelta(days=1)
     return ref_dt + timedelta(days=1)
@@ -280,7 +289,7 @@ def _prev_cn_trading_day(ref_dt: datetime) -> datetime:
     """结合周末与 _CN_HOLIDAYS 向前推算上一个真实 A 股交易日。"""
     cur = ref_dt - timedelta(days=1)
     for _ in range(15):
-        if cur.weekday() < 5 and cur.strftime("%Y-%m-%d") not in _CN_HOLIDAYS:
+        if cur.weekday() < 5 and not _is_cn_holiday(cur):
             return cur
         cur -= timedelta(days=1)
     return ref_dt - timedelta(days=1)
@@ -1088,6 +1097,10 @@ def fetch_sina_telegraph(
     return [line for _, _, _, line in picked]
 
 
+def _is_month_end(day: datetime) -> bool:
+    return day.day == calendar.monthrange(day.year, day.month)[1]
+
+
 def _build_cn_macro_calendar_hints(now: datetime) -> list[str]:
     """根据国家统计局/央行法定月度发布窗口，提示未来 5 个自然日内即将公布的中国核心宏观数据。"""
     schedule = [
@@ -1099,8 +1112,6 @@ def _build_cn_macro_calendar_hints(now: datetime) -> list[str]:
         (15, "央行 MLF 续作操作 & 国家统计局宏观三驾马车（工业/消费/固投）"),
         (20, "央行 1 年期 / 5 年期 LPR 报价（09:00）"),
         (27, "国家统计局规模以上工业企业利润"),
-        (30, "国家统计局官方制造业 / 非制造业 PMI（月末 09:30）"),
-        (31, "国家统计局官方制造业 / 非制造业 PMI（月末 09:30）"),
     ]
     hints: list[str] = []
     seen_ev: set[str] = set()
@@ -1108,6 +1119,9 @@ def _build_cn_macro_calendar_hints(now: datetime) -> list[str]:
         d = now + timedelta(days=offset)
         day_num = d.day
         mmdd = d.strftime("%m-%d")
+        if _is_month_end(d):
+            tag = "今日" if offset == 0 else mmdd
+            hints.append(f"{tag} 国家统计局官方制造业 / 非制造业 PMI（月末 09:30）")
         for target_day, desc in schedule:
             if day_num == target_day and desc not in seen_ev:
                 seen_ev.add(desc)
@@ -1189,8 +1203,9 @@ def enrich_cn_macro_events(telegraph: list[str], today_str: str) -> list[str]:
     queries: list[tuple[str, str]] = []
     if dt.day in (20, 21, 22) and "LPR" not in blob:
         queries.append(("LPR报价", f"中国 央行 LPR 报价 1年期 5年期 贷款市场报价利率 {today_str[:7]}"))
-    if dt.day in (30, 31, 1) and "PMI" not in blob:
-        queries.append(("官方PMI", f"国家统计局 中国制造业采购经理指数 PMI {today_str[:7]}"))
+    if (_is_month_end(dt) or dt.day == 1) and "PMI" not in blob:
+        release = dt - timedelta(days=1) if dt.day == 1 else dt
+        queries.append(("官方PMI", f"国家统计局 中国制造业采购经理指数 PMI {release:%Y-%m}"))
     if not queries:
         return []
 
@@ -1450,10 +1465,10 @@ def _check_fetch_guards(session_mode: str, now: datetime) -> int | None:
         print("=== SKIP_ALREADY_RAN ===")
         return 0
 
-    today_str = now.strftime("%Y-%m-%d")
-    if (now.weekday() >= 5 or today_str in _CN_HOLIDAYS) and os.getenv("FORCE_RUN") != "1":
+    holiday = _is_cn_holiday(now)
+    if (now.weekday() >= 5 or holiday) and os.getenv("FORCE_RUN") != "1":
         print("=== SKIP_NON_TRADING_DAY ===")
-        reason = "法定节假日" if today_str in _CN_HOLIDAYS else "周末非交易日"
+        reason = "法定节假日" if holiday else "周末非交易日"
         write_log("WARN", f"{reason}（{session_mode}），未出稿", metrics={"session": session_mode})
         return 0
     return None

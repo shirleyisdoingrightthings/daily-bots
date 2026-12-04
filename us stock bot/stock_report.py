@@ -226,9 +226,15 @@ def _num(s):
     if s is None:
         return None
     try:
-        return float(str(s).replace(",", "").replace("%", "").replace("+", "").strip())
+        value = float(str(s).replace(",", "").replace("%", "").strip())
+        return value if math.isfinite(value) else None
     except ValueError:
         return None
+
+
+def _pct(quote: dict) -> float | None:
+    change = quote.get("change_pct")
+    return 0.0 if str(change).strip().upper() == "UNCH" else _num(change)
 
 
 @with_retry(max_retries=2, base_delay=5, exceptions=(Exception,))
@@ -342,20 +348,18 @@ def fmt_quote(q: dict) -> str:
 
 
 def session_date(quotes: dict) -> str:
-    """取最近收盘交易日（YYYY-MM-DD）。优先用标普，缺失时退回任意有时间的标的。
-
-    退回分支是给 Twelve Data 兜底路径用的：那条路拿不到指数，只有板块 ETF，
-    但 ETF 和指数在同一个交易时段收盘，日期一致。session 是本 bot 的幂等键
-    （同一场次只播一次），推不出来的话整个流程就断了。
-    """
-    q = quotes.get(".SPX", {})
-    t = q.get("last_time", "") or ""
-    if t:
-        return t.split("T")[0]
-    for qq in quotes.values():
-        t = (qq or {}).get("last_time", "") or ""
-        if t:
-            return t.split("T")[0]
+    """取美国现金市场的交易日；指数时间缺失时用同场收盘的 ETF。"""
+    cash_symbols = [symbol for symbol, _ in INDICES + SECTORS + RISK_GAUGES] + ["RSP"]
+    for symbol in cash_symbols:
+        stamp = (quotes.get(symbol) or {}).get("last_time")
+        if not isinstance(stamp, str):
+            continue
+        try:
+            day = datetime.strptime(re.split(r"[T ]", stamp.strip(), maxsplit=1)[0], "%Y-%m-%d")
+        except ValueError:
+            continue
+        if day.weekday() < 5:
+            return day.date().isoformat()
     return ""
 
 
@@ -956,8 +960,8 @@ def _select_uncovered_us_movers(
     sec_rows = []
     for sym, name in SECTORS:
         qq = quotes.get(sym)
-        if qq and _num(qq.get("change_pct")) is not None:
-            sec_rows.append((name, sym, _num(qq.get("change_pct"))))
+        if qq and _pct(qq) is not None:
+            sec_rows.append((name, sym, _pct(qq)))
     sec_rows.sort(key=lambda r: -r[2])
     focus_secs = [(n, s, True) for n, s, _ in sec_rows[:3]] + [(n, s, False) for n, s, _ in sec_rows[-3:]]
 
@@ -971,7 +975,7 @@ def _select_uncovered_us_movers(
 
     def _consider(sym: str, sector_label: str, priority: bool = False):
         qq = quotes.get(sym)
-        pct = _num(qq.get("change_pct")) if qq else None
+        pct = _pct(qq) if qq else None
         if pct is None or _is_covered(sym):
             return
         if sym not in candidates:
@@ -990,7 +994,7 @@ def _select_uncovered_us_movers(
         members = []
         for m_sym, _ in SECTOR_STOCKS.get(sec_sym, []):
             mq = quotes.get(m_sym)
-            p = _num(mq.get("change_pct")) if mq else None
+            p = _pct(mq) if mq else None
             if p is not None:
                 if (not is_gainer and p < 0) or (is_gainer and p > 0):
                     members.append((m_sym, p))
@@ -1001,7 +1005,7 @@ def _select_uncovered_us_movers(
     mv = []
     for sym in WATCHLIST:
         qq = quotes.get(sym)
-        p = _num(qq.get("change_pct")) if qq else None
+        p = _pct(qq) if qq else None
         if p is not None:
             mv.append((sym, p))
     mv.sort(key=lambda x: -x[1])
@@ -1016,7 +1020,7 @@ def _select_uncovered_us_movers(
             for t in g.get("tickers") or []:
                 sym = t["symbol"]
                 qq = quotes.get(sym)
-                p = _num(qq.get("change_pct")) if qq else None
+                p = _pct(qq) if qq else None
                 if p is not None and abs(p) >= 2.5:
                     _consider(sym, g_lbl, priority=True)
 
@@ -1361,6 +1365,10 @@ def fetch_financial_events(
         if cur.weekday() < 5 and d_s not in _NYSE_HOLIDAYS:
             target_dates.append(d_s)
 
+    last_year = int(max(_NYSE_HOLIDAYS)[:4])
+    if max(cur, base_dt + timedelta(days=4)).year > last_year:
+        holiday_alerts.append(f"⚠️ NYSE 休市表仅覆盖至 {last_year} 年，超出范围的交易日仅按工作日估算")
+
     headers = {
         "User-Agent": _UA,
         "Accept": "application/json, text/plain, */*",
@@ -1577,8 +1585,8 @@ def _format_custom_watchlist_block(custom_wl: dict | None, quotes: dict) -> str:
             sym = t["symbol"]
             nm = t.get("name", sym)
             qq = quotes.get(sym)
-            if qq and _num(qq.get("change_pct")) is not None:
-                p_val = _num(qq.get("change_pct"))
+            if qq and _pct(qq) is not None:
+                p_val = _pct(qq)
                 g_pcts.append(p_val)
                 all_items.append((sym, nm, qq.get("last", "?"), qq.get("change_pct", "?"), p_val))
                 ticker_strs.append(f"{sym} {qq.get('last', '?')} ({qq.get('change_pct', '?')})")
@@ -1713,7 +1721,7 @@ def _exa_macro_surprise_check(
     hi, lo = _num(spx.get("high")), _num(spx.get("low"))
     prev_c = _num(spx.get("previous_day_closing")) or lo
     amp = ((hi - lo) / prev_c * 100.0) if (hi and lo and prev_c and prev_c > 0) else 0.0
-    vix_pct = abs(_num(vix.get("change_pct")) or 0.0)
+    vix_pct = abs(_pct(vix) or 0.0)
     if amp < 1.5 and vix_pct < 5.0:
         return []
     actual_blob = " ".join(a.get("event", "") for a in (fin_events.get("today_actuals") or []))
@@ -1996,7 +2004,7 @@ def build_context(data: dict) -> str:
     for sym, name in SECTORS:
         qq = q.get(sym)
         if qq:
-            sec_rows.append((name, sym, qq.get("change_pct", "?"), _num(qq.get("change_pct"))))
+            sec_rows.append((name, sym, qq.get("change_pct", "?"), _pct(qq)))
     sec_rows.sort(key=lambda r: (r[3] is None, -(r[3] or 0)))
     sec = "\n".join(f"{n}({s}): {p}" for n, s, p, _ in sec_rows)
 
@@ -2005,7 +2013,7 @@ def build_context(data: dict) -> str:
         items = []
         for m_sym, m_cn in members:
             mq = q.get(m_sym)
-            p_val = _num(mq.get("change_pct")) if mq else None
+            p_val = _pct(mq) if mq else None
             if mq and p_val is not None:
                 items.append((m_sym, m_cn, mq.get("last", "?"),
                               mq.get("change_pct", "?"), p_val))
@@ -2055,19 +2063,19 @@ def build_context(data: dict) -> str:
     mv = []
     for sym in WATCHLIST:
         qq = q.get(sym)
-        if qq:
-            mv.append((sym, qq.get("shortName", sym), qq.get("last", "?"),
-                       qq.get("change_pct", "?"), _num(qq.get("change_pct"))))
-    mv.sort(key=lambda r: (r[4] is None, -(r[4] or 0)))
-    gainers = "\n".join(f"{s}: {p} ({c})" for s, _, p, c, _ in mv[:8])
-    losers  = "\n".join(f"{s}: {p} ({c})" for s, _, p, c, _ in mv[-8:][::-1])
+        change = _pct(qq or {})
+        if change is not None:
+            mv.append((sym, qq.get("last", "?"), qq["change_pct"], change))
+    mv.sort(key=lambda r: r[3], reverse=True)
+    gainers = "\n".join(f"{s}: {p} ({c})" for s, p, c, pct in mv[:8] if pct > 0)
+    losers = "\n".join(f"{s}: {p} ({c})" for s, p, c, pct in reversed(mv[-8:]) if pct < 0)
 
     spx = q.get(".SPX", {})
     rut = q.get(".RUT", {})
     rsp = q.get("RSP", {})
-    spx_pct = _num(spx.get("change_pct"))
-    rut_pct = _num(rut.get("change_pct"))
-    rsp_pct = _num(rsp.get("change_pct"))
+    spx_pct = _pct(spx)
+    rut_pct = _pct(rut)
+    rsp_pct = _pct(rsp)
     spread_str = (
         f" (RSP-SPX剪刀差 {rsp_pct - spx_pct:+.2f}%)"
         if (spx_pct is not None and rsp_pct is not None) else ""
@@ -2076,8 +2084,8 @@ def build_context(data: dict) -> str:
         f" | 小大盘风格差(RUT-SPX) {rut_pct - spx_pct:+.2f}%"
         if (spx_pct is not None and rut_pct is not None) else ""
     )
-    hyg_pct = _num((q.get("HYG") or {}).get("change_pct"))
-    iei_pct = _num((q.get("IEI") or {}).get("change_pct"))
+    hyg_pct = _pct(q.get("HYG") or {})
+    iei_pct = _pct(q.get("IEI") or {})
     credit_dn_str = ""
     if hyg_pct is not None and iei_pct is not None:
         ex_c = hyg_pct - iei_pct
@@ -2094,7 +2102,7 @@ def build_context(data: dict) -> str:
     # 均衡全行业市场宽度（11大板块 + 30只跨全行业核心权重 + RSP-SPX + RUT-SPX + 久期中性信用）
     sec_up = sum(1 for _, _, _, v in sec_rows if v is not None and v > 0)
     sec_down = sum(1 for _, _, _, v in sec_rows if v is not None and v < 0)
-    b30_vals = [_num((q.get(sym) or {}).get("change_pct")) for sym in CORE_BREADTH_30]
+    b30_vals = [_pct(q.get(sym) or {}) for sym in CORE_BREADTH_30]
     b30_up = sum(1 for v in b30_vals if v is not None and v > 0)
     b30_down = sum(1 for v in b30_vals if v is not None and v < 0)
     breadth_block = (
@@ -2202,6 +2210,8 @@ def run_fetch() -> int:
     except Exception:
         last = ""
 
+    if os.getenv("FORCE_RUN") == "1":
+        last = ""
     data = gather(skip_if_session=last)
     if data is None:
         print("=== SKIP_NO_QUOTES ===")
@@ -2219,8 +2229,8 @@ def run_fetch() -> int:
     sec_rows = []
     for sym, name in SECTORS:
         qq = q.get(sym)
-        if qq and _num(qq.get("change_pct")) is not None:
-            sec_rows.append((name, sym, qq.get("change_pct", "?"), _num(qq.get("change_pct"))))
+        if qq and _pct(qq) is not None:
+            sec_rows.append((name, sym, qq.get("change_pct", "?"), _pct(qq)))
     sec_rows.sort(key=lambda r: -r[3])
     spx_q, ixic_q, dji_q = q.get(".SPX", {}), q.get(".IXIC", {}), q.get(".DJI", {})
     snapshot = {
