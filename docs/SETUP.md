@@ -48,13 +48,13 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
 | `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
 | `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
-| `BOT_ASYNC_NOTION` | Optional (all bots) | Set `1` (or pass `--async-notion` to `run.py <bot> send`) to run Notion sync in background after Feishu delivery |
+| `BOT_ASYNC_NOTION` | Optional (all bots) | Set `1` (or pass `--async-notion` to `run.py <bot> send`) to run Notion sync in background after Feishu delivery. Each worker records its result in `logs/run.jsonl`. Use `run.py reconcile --only-failed` for failures or attempts still unconfirmed after 30 minutes |
 | `US_STOCK_NOTION_EMBED_URL` | Optional (US Stock) | Hosted `docs/tv-dashboard.html` URL auto-embedded in a collapsed Toggle under US H1 |
 | `A_SHARE_NOTION_EMBED_URL` | Optional (A-Share) | Hosted `docs/cn-dashboard.html` URL auto-embedded in a collapsed Toggle under A-Share H1 |
 | `WATCHLIST_FILE` | Optional (US Stock) | Custom path to private stratified `watchlist.json` |
 | `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | Optional (Stock bots) | Set `ENABLE_EXA_ENRICH=1` to verify uncovered stock catalysts via Exa |
 | `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` (default) / `high` |
-| `COINGECKO_API_KEY` / `CMC_API_KEY` | Optional (US Stock) | Optional keys for higher crypto quote / Fear & Greed rate limits |
+| `COINGECKO_API_KEY` | Optional (US Stock) | Optional CoinGecko Demo key for crypto quote requests |
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
 | `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log` and `run.jsonl` (default: `15`) |
 | `BOT_ARCHIVE_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `logs/archive/*.txt` (default: `7`) |
@@ -85,10 +85,10 @@ resp = OpenAI().chat.completions.create(
 
 ## Testing and Operations
 
-All unit tests run 100% offline with zero external network calls:
+Use Python 3.12 or newer for new deployments. Set `BOT_PYTHON` in your local `.env` to the absolute path of that interpreter and install `requirements.txt` with the same interpreter. Update scheduled jobs to start `run.py` with it as well. Python 3.9 remains covered during migration. Once deployments use a supported interpreter, remove the 3.9 CI job and update the minimum Python version, Ruff target, and README badges together.
 
 ```bash
-# Run full offline unit test suite (160 tests)
+# Run full offline unit test suite
 python3 -m unittest discover -s shared/tests -v
 
 # Syntax-check all Python modules cleanly (Python 3.9+)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import html
 import re
 from urllib.parse import urlparse
@@ -14,8 +15,8 @@ INLINE_RE = re.compile(
     r"|(?P<html_link><a\s+[^>]*?href=[\"'](?P<href>[^\"']+)[\"'][^>]*>(?P<anchor>.*?)</a>)"
     r"|(?P<link>\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\))"
     r"|(?P<bold>\*\*.+?\*\*)"
-    r"|(?P<html_bold><(?:b|strong)>.*?</(?:b|strong)>)"
-    r"|(?P<html_italic><(?:i|em)>.*?</(?:i|em)>)",
+    r"|(?P<html_bold></?(?:b|strong)>)"
+    r"|(?P<html_italic></?(?:i|em)>)",
     re.IGNORECASE,
 )
 
@@ -109,26 +110,17 @@ def rich_text(
     default_color: str | None = None,
 ) -> list:
     """把行内 Markdown 与受控 HTML 转换为 Notion rich_text"""
-    text = re.sub(
-        r"<b>(\d+\.)\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>\s*</b>",
-        r"<b>\1</b> \2<b>\3</b></a>",
-        text,
-        flags=re.I,
-    )
-    text = re.sub(
-        r"<b>\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>\s*</b>",
-        r"\1<b>\2</b></a>",
-        text,
-        flags=re.I,
-    )
     parts = []
     pos = 0
+    bold_depth = italic_depth = 0
     for m in INLINE_RE.finditer(text):
+        bold = default_bold or bold_depth > 0
+        italic = default_italic or italic_depth > 0
         if m.start() > pos:
             parts += _text_items(
                 _clean_text(text[pos : m.start()]),
-                bold=default_bold,
-                italic=default_italic,
+                bold=bold,
+                italic=italic,
                 color=default_color,
             )
         kind = m.lastgroup
@@ -136,8 +128,8 @@ def rich_text(
         if kind == "code":
             parts += _text_items(
                 html.unescape(raw[1:-1]),
-                bold=default_bold,
-                italic=default_italic,
+                bold=bold,
+                italic=italic,
                 code=True,
                 color=default_color,
             )
@@ -146,44 +138,35 @@ def rich_text(
             if match:
                 label, url = match.groups()
                 valid_url = _valid_http_url(url)
-                parts += _text_items(html.unescape(label), bold=True, italic=default_italic, color=default_color, link=valid_url)
+                parts += _text_items(html.unescape(label), bold=True, italic=italic, color=default_color, link=valid_url)
         elif kind == "bold":
             inner = raw[2:-2]
             if re.search(r"<a\s|<(?:i|em)\b|`[^`\n]+`|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
-                parts += rich_text(inner, default_bold=True, default_italic=default_italic, default_color=default_color)
+                parts += rich_text(inner, default_bold=True, default_italic=italic, default_color=default_color)
             else:
-                parts += _text_items(_clean_text(inner), bold=True, italic=default_italic, color=default_color)
+                parts += _text_items(_clean_text(inner), bold=True, italic=italic, color=default_color)
         elif kind == "html_bold":
-            inner_m = re.match(r"^<(?:b|strong)>(.*)</(?:b|strong)>$", raw, re.I | re.S)
-            inner = inner_m.group(1) if inner_m else raw
-            if re.search(r"<a\s|<(?:i|em)\b|`[^`\n]+`|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
-                parts += rich_text(inner, default_bold=True, default_italic=default_italic, default_color=default_color)
-            else:
-                parts += _text_items(_clean_text(inner), bold=True, italic=default_italic, color=default_color)
+            bold_depth = max(0, bold_depth - 1) if raw.startswith("</") else bold_depth + 1
         elif kind == "html_italic":
-            inner_m = re.match(r"^<(?:i|em)>(.*)</(?:i|em)>$", raw, re.I | re.S)
-            inner = inner_m.group(1) if inner_m else raw
-            if re.search(r"<a\s|<(?:b|strong)\b|\*\*|\[[^\]\n]+\]\((?:\([^()\s]*\)|[^()\s])+\)", inner, re.I):
-                parts += rich_text(inner, default_bold=default_bold, default_italic=True, default_color=default_color)
-            else:
-                parts += _text_items(_clean_text(inner), bold=default_bold, italic=True, color=default_color)
+            italic_depth = max(0, italic_depth - 1) if raw.startswith("</") else italic_depth + 1
         elif kind == "link":
             match = re.match(r"\[([^\]\n]+)\]\(((?:\([^()\s]*\)|[^()\s])+)\)", raw)
             if match:
                 label, url = match.groups()
                 valid_url = _valid_http_url(url)
-                parts += _text_items(html.unescape(label), bold=default_bold, italic=default_italic, color=default_color, link=valid_url)
+                parts += _text_items(html.unescape(label), bold=bold, italic=italic, color=default_color, link=valid_url)
         elif kind == "html_link":
             href = html.unescape(m.group("href")).strip()
             anchor = m.group("anchor")
-            is_bold = default_bold or bool(re.search(r"<\s*(?:b|strong)\b", anchor, re.I))
-            is_italic = default_italic or bool(re.search(r"<\s*(?:i|em)\b", anchor, re.I))
+            is_bold = bold or bool(re.search(r"<\s*(?:b|strong)\b", anchor, re.I))
+            is_italic = italic or bool(re.search(r"<\s*(?:i|em)\b", anchor, re.I))
             clean_anchor = html.unescape(_KNOWN_HTML_TAG_RE.sub("", anchor)).strip()
             valid_href = _valid_http_url(href)
             parts += _text_items(clean_anchor or href, bold=is_bold, italic=is_italic, color=default_color, link=valid_href)
         pos = m.end()
     if pos < len(text):
-        parts += _text_items(_clean_text(text[pos:]), bold=default_bold, italic=default_italic, color=default_color)
+        parts += _text_items(_clean_text(text[pos:]), bold=default_bold or bold_depth > 0,
+                             italic=default_italic or italic_depth > 0, color=default_color)
     return parts or _text_items(_clean_text(text), bold=default_bold, italic=default_italic, color=default_color)
 
 
@@ -233,14 +216,37 @@ def _circled(idx: int) -> str:
     return _CIRCLED_NUMS[idx] if 0 <= idx < len(_CIRCLED_NUMS) else f"{idx + 1}."
 
 
+_MMDD_RE = re.compile(r"(?<![\d.\-])(\d{1,2})-(\d{1,2})(?![\d.％%\-])")
+
+
+def _event_dates(text: str):
+    for month_str, day_str in _MMDD_RE.findall(text or ""):
+        month, day = int(month_str), int(day_str)
+        if 1 <= month <= 12 and 1 <= day <= calendar.monthrange(2000, month)[1]:
+            yield month, day
+
+
+def _spans_new_year(text: str) -> bool:
+    # These calendars describe the next few sessions. Widely separated month
+    # numbers belong to opposite sides of January in the same forecast window.
+    months = [month for month, _ in _event_dates(text)]
+    return bool(months) and max(months) - min(months) > 6
+
+
+def _earliest_mmdd(s: str, *, spans_new_year: bool | None = None) -> tuple[int, int]:
+    if spans_new_year is None:
+        spans_new_year = _spans_new_year(s)
+    return min(((month + 12 if spans_new_year and month <= 6 else month, day)
+                for month, day in _event_dates(s)), default=(99, 99))
+
+
 def _sort_dated_events(items: list[str]) -> list[str]:
-    """按 MM-DD 日期先后顺序排序事件条目（同日盘前优先于盘后），无日期条目排后。"""
+    """按短期事件日历排序，跨年时年末优先，同日盘前优先，无日期排后。"""
+    spans_new_year = _spans_new_year(" | ".join(items))
+
     def _key(s: str) -> tuple:
-        m = re.search(r"(\d{1,2})-(\d{1,2})", s)
-        if not m:
-            return (99, 99, 9, s)
         t_rank = 0 if "盘前" in s else (2 if "盘后" in s else 1)
-        return (int(m.group(1)), int(m.group(2)), t_rank, s)
+        return (_earliest_mmdd(s, spans_new_year=spans_new_year), t_rank, s)
     return sorted(items, key=_key)
 
 
@@ -276,13 +282,6 @@ def _merge_same_day_events(items: list[str], *, inner_sep: str = "、", group_se
                     merged_bodies.append(b)
             rendered.append(f"{dt} {inner_sep.join(merged_bodies)}")
     return group_sep.join(rendered)
-
-
-def _earliest_mmdd(s: str) -> tuple[int, int]:
-    hits = re.findall(r"(\d{1,2})-(\d{1,2})", s or "")
-    if not hits:
-        return (99, 99)
-    return min((int(a), int(b)) for a, b in hits)
 
 
 def _p_block(text: str, *, bold: bool = False, italic: bool = False, color: str | None = None) -> dict:

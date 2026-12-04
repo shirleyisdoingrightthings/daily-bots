@@ -14,7 +14,7 @@ _SHARED_DIR = Path(__file__).resolve().parent
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 
-from bot_utils import DEFAULT_BROWSER_UA, atomic_json_write, get_thread_session  # noqa: E402
+from bot_utils import DEFAULT_BROWSER_UA, atomic_json_update, get_thread_session  # noqa: E402
 
 
 def calc_wilder_rsi(closes: list[float], period: int = 14) -> float | None:
@@ -133,12 +133,20 @@ def save_market_memory(
     sort_by_id: bool = False,
 ) -> list[dict[str, Any]]:
     """按 id_field 去重追加并保留最近 max_days 条，原子写回 JSON 文件。"""
-    p = Path(path)
-    rows = [r for r in load_market_memory(p, key=key) if r.get(id_field) != entry.get(id_field)]
-    rows.append(entry)
-    if sort_by_id:
-        rows.sort(key=lambda r: str(r.get(id_field, "")))
-    trimmed = rows[-max_days:]
-    payload: Any = {key: trimmed} if key is not None else trimmed
-    atomic_json_write(p, payload, indent=2)
-    return trimmed
+    def append_entry(data):
+        rows = data.get(key, []) if key is not None and isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            rows = []
+        rows = [r for r in rows if isinstance(r, dict) and r.get(id_field) != entry.get(id_field)]
+        rows.append(entry)
+        if sort_by_id:
+            rows.sort(key=lambda r: str(r.get(id_field, "")))
+        trimmed = rows[-max_days:]
+        if key is None:
+            return trimmed
+        payload = data if isinstance(data, dict) else {}
+        payload[key] = trimmed
+        return payload
+
+    result = atomic_json_update(path, append_entry, indent=2)
+    return result[key] if key is not None else result

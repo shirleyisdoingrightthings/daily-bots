@@ -12,6 +12,43 @@
     { id: "ALL", label: "ALL", tier: "month", bars: 260 }
   ];
 
+  // Bound user-supplied watchlists before creating cards or starting quote requests.
+  function parseWatchlist(raw, kind, candidatesFor) {
+    if (!raw || raw.length > 4096) return [];
+    const items = [];
+    const seen = new Set();
+    for (const entry of raw.split(",")) {
+      const parts = entry.trim().split("|");
+      if (parts.length > 2) continue;
+      const symbol = parts.pop().trim();
+      if (!symbol || symbol.length > 32) continue;
+      const candidates = candidatesFor(symbol);
+      if (!candidates.length || seen.has(candidates[0])) continue;
+      const label = parts[0] && parts[0].trim() || symbol.split(":").pop().toUpperCase();
+      if (label.length > 48 || /[\u0000-\u001f\u007f]/.test(label)) continue;
+      seen.add(candidates[0]);
+      items.push({ label, sym: symbol, kind, candidates });
+      if (items.length === 24) break;
+    }
+    return items;
+  }
+
+  async function fetchJson(url) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      return response.ok ? await response.json() : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function localTimeLabel(date) {
+    const pad = n => String(n).padStart(2, "0");
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
   function createDashboard(config) {
     const qs = new URLSearchParams(window.location.search);
     let currentTheme = (qs.get("theme") || "light").toLowerCase() === "dark" ? "dark" : "light";
@@ -103,7 +140,8 @@
           const y = +ds.slice(0, 4), m = +ds.slice(4, 6) - 1, d = +ds.slice(6, 8);
           const pts = db.data || [];
           const step = maxDays > 1 ? 5 : 1;
-          for (let i = 0; i < pts.length; i += step) {
+          for (let i = 0; i < pts.length; i++) {
+            if (i % step !== 0 && i !== pts.length - 1) continue;
             const segs = String(pts[i]).split(" ");
             if (segs.length < 2) continue;
             const hhmm = segs[0];
@@ -140,34 +178,31 @@
       };
       const cfg = barMap[tier] || barMap.day;
       try {
-        const r = await fetch(`https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(item.okx)}&bar=${cfg.bar}&limit=${cfg.limit}`);
-        if (r.ok) {
-          const j = await r.json();
-          const rows = (j && j.data) || [];
-          if (rows.length) {
-            const out = [];
-            const seen = new Set();
-            for (const row of rows.slice().reverse()) {
-              const ms = parseInt(row[0], 10);
-              const d = new Date(ms);
-              const timeKey = cfg.intraday ? Math.floor(ms / 1000) : d.toISOString().slice(0, 10);
-              if (seen.has(timeKey)) continue;
-              seen.add(timeKey);
-              out.push({
-                time: timeKey,
-                labelTime: cfg.intraday
-                  ? `${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`
-                  : timeKey,
-                open: parseFloat(row[1]),
-                high: parseFloat(row[2]),
-                low: parseFloat(row[3]),
-                close: parseFloat(row[4]),
-                volume: parseFloat(row[5] || "0"),
-                intraday: cfg.intraday
-              });
-            }
-            if (out.length) return out;
+        const j = await fetchJson(`https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(item.okx)}&bar=${cfg.bar}&limit=${cfg.limit}`);
+        const rows = j && j.data;
+        if (Array.isArray(rows) && rows.length) {
+          const out = [];
+          const seen = new Set();
+          for (const row of rows.slice().reverse()) {
+            const ms = parseInt(row[0], 10);
+            const d = new Date(ms);
+            const timeKey = cfg.intraday ? Math.floor(ms / 1000) : d.toISOString().slice(0, 10);
+            if (seen.has(timeKey)) continue;
+            seen.add(timeKey);
+            out.push({
+              time: timeKey,
+              labelTime: cfg.intraday
+                ? localTimeLabel(d)
+                : timeKey,
+              open: parseFloat(row[1]),
+              high: parseFloat(row[2]),
+              low: parseFloat(row[3]),
+              close: parseFloat(row[4]),
+              volume: parseFloat(row[5] || "0"),
+              intraday: cfg.intraday
+            });
           }
+          if (out.length) return out;
         }
       } catch (_) {}
 
@@ -175,21 +210,18 @@
       if (item.cg) {
         try {
           const days = tier === "1d" ? 1 : (tier === "5d" ? 7 : 180);
-          const r = await fetch(`https://api.coingecko.com/api/v3/coins/${encodeURIComponent(item.cg)}/ohlc?vs_currency=usd&days=${days}`);
-          if (r.ok) {
-            const rows = await r.json();
-            if (Array.isArray(rows) && rows.length) {
-              const isIntra = tier === "1d" || tier === "5d";
-              const map = new Map();
-              for (const row of rows) {
-                const d = new Date(row[0]);
-                const tk = isIntra ? Math.floor(row[0] / 1000) : d.toISOString().slice(0, 10);
-                map.set(tk, {
-                  time: tk, open: row[1], high: row[2], low: row[3], close: row[4], volume: 0, intraday: isIntra
-                });
-              }
-              return Array.from(map.values()).sort((a, b) => (a.time > b.time ? 1 : -1));
+          const rows = await fetchJson(`https://api.coingecko.com/api/v3/coins/${encodeURIComponent(item.cg)}/ohlc?vs_currency=usd&days=${days}`);
+          if (Array.isArray(rows) && rows.length) {
+            const isIntra = tier === "1d" || tier === "5d";
+            const map = new Map();
+            for (const row of rows) {
+              const d = new Date(row[0]);
+              const tk = isIntra ? Math.floor(row[0] / 1000) : d.toISOString().slice(0, 10);
+              map.set(tk, {
+                time: tk, labelTime: isIntra ? localTimeLabel(d) : tk, open: row[1], high: row[2], low: row[3], close: row[4], volume: 0, intraday: isIntra
+              });
             }
+            return Array.from(map.values()).sort((a, b) => (a.time > b.time ? 1 : -1));
           }
         } catch (_) {}
       }
@@ -260,6 +292,7 @@
     }
 
     let chart = null, mainSeries = null, ma20Series = null, volSeries = null;
+    let mainSeriesType = "";
     let currentBars = [];
     let currentItem = null;
 
@@ -288,9 +321,8 @@
 
     function initChart(isIntraday) {
       const el = document.getElementById("chart-el");
-      if (chart) { chart.remove(); chart = null; }
       const pal = getPalette();
-      chart = LightweightCharts.createChart(el, {
+      const options = {
         width: el.clientWidth,
         height: el.clientHeight,
         layout: {
@@ -302,7 +334,12 @@
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
         rightPriceScale: { borderColor: pal.border },
         timeScale: { borderColor: pal.border, timeVisible: !!isIntraday, secondsVisible: false, rightOffset: 4 }
-      });
+      };
+      if (chart) {
+        chart.applyOptions(options);
+        return;
+      }
+      chart = LightweightCharts.createChart(el, options);
 
       chart.subscribeCrosshairMove((param) => {
         if (!param || !param.time || !currentBars.length) {
@@ -370,19 +407,28 @@
       return bars;
     }
 
-    function renderSeries(bars, rangeCfg) {
+    function renderSeries(bars, rangeCfg, fitRange = true) {
       const isIntraday = bars.some(b => b.intraday);
       initChart(isIntraday);
       const pal = getPalette();
       const visibleBars = sliceByRange(bars, rangeCfg);
       const useCandle = chartMode === "candle" && !(isIntraday && currentItem.kind !== "okx");
 
+      const type = useCandle ? "candle" : "area";
+      if (mainSeries && type !== mainSeriesType) {
+        chart.removeSeries(mainSeries);
+        mainSeries = null;
+      }
+      mainSeriesType = type;
+
       if (useCandle) {
-        mainSeries = chart.addCandlestickSeries({
+        const options = {
           upColor: pal.up, downColor: pal.down,
           borderVisible: false,
           wickUpColor: pal.up, wickDownColor: pal.down
-        });
+        };
+        if (mainSeries) mainSeries.applyOptions(options);
+        else mainSeries = chart.addCandlestickSeries(options);
         mainSeries.setData(bars.map(b => ({
           time: b.time, open: b.open, high: b.high, low: b.low, close: b.close
         })));
@@ -392,27 +438,31 @@
           : (visibleBars[0] || bars[0]).close;
         const last = visibleBars[visibleBars.length - 1] || bars[bars.length - 1];
         const isUp = last.close >= refBase;
-        mainSeries = chart.addAreaSeries({
+        const options = {
           lineColor: isUp ? pal.up : pal.down,
           topColor: isUp ? pal.upRgba : pal.downRgba,
           bottomColor: "rgba(0,0,0,0)",
           lineWidth: 2
-        });
+        };
+        if (mainSeries) mainSeries.applyOptions(options);
+        else mainSeries = chart.addAreaSeries(options);
         mainSeries.setData(bars.map(b => ({ time: b.time, value: b.close })));
       }
 
       if (!isIntraday && bars.length >= 20) {
-        ma20Series = chart.addLineSeries({
+        if (!ma20Series) ma20Series = chart.addLineSeries({
           color: "#2962FF",
           lineWidth: 1.5,
           priceLineVisible: false,
           lastValueVisible: false
         });
         ma20Series.setData(computeMA(bars, 20));
+      } else if (ma20Series) {
+        ma20Series.setData([]);
       }
 
       if (!isIntraday && bars.some(b => b.volume > 0)) {
-        volSeries = chart.addHistogramSeries({
+        if (!volSeries) volSeries = chart.addHistogramSeries({
           priceFormat: { type: "volume" },
           priceScaleId: "",
           lastValueVisible: false,
@@ -424,8 +474,11 @@
           value: b.volume,
           color: b.close >= b.open ? pal.upRgba : pal.downRgba
         })));
+      } else if (volSeries) {
+        volSeries.setData([]);
       }
 
+      if (!fitRange) return;
       if (visibleBars.length && visibleBars.length < bars.length) {
         chart.timeScale().setVisibleRange({
           from: visibleBars[0].time,
@@ -438,7 +491,15 @@
 
     async function selectItem(item) {
       const mySeq = ++selectSeq;
+      currentBars = [];
       currentItem = item;
+      document.getElementById("hdr-name").textContent = item.label;
+      for (const id of ["hdr-price", "hdr-chg", "hdr-ohlc"]) {
+        document.getElementById(id).textContent = "";
+      }
+      for (const series of [mainSeries, ma20Series, volSeries]) {
+        if (series) series.setData([]);
+      }
       activeItemKey = item.kind + ":" + item.sym;
       highlightTickerCards();
       const rangeCfg = RANGES.find(r => r.id === activeRangeId) || RANGES[2];
@@ -525,7 +586,7 @@
       modeBtn.onclick = () => {
         chartMode = chartMode === "candle" ? "area" : "candle";
         renderRangeBar();
-        if (currentBars.length) renderSeries(currentBars, RANGES.find(r => r.id === activeRangeId));
+        if (currentBars.length) renderSeries(currentBars, RANGES.find(r => r.id === activeRangeId), false);
       };
       bar.appendChild(modeBtn);
     }
@@ -555,7 +616,7 @@
         currentTheme = currentTheme === "dark" ? "light" : "dark";
         document.documentElement.setAttribute("data-theme", currentTheme);
         renderTabs();
-        if (currentBars.length) renderSeries(currentBars, RANGES.find(r => r.id === activeRangeId));
+        if (currentBars.length) renderSeries(currentBars, RANGES.find(r => r.id === activeRangeId), false);
       };
       bar.appendChild(themeBtn);
     }
@@ -592,5 +653,5 @@
     if (initialTab) renderTickerStrip(initialTab);
   }
 
-  window.DailyBotsDashboard = { create: createDashboard };
+  window.DailyBotsDashboard = { create: createDashboard, parseWatchlist };
 })();

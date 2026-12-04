@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -98,6 +98,21 @@ def _make_sample_a_share_payload(today_str: str) -> dict:
 
 
 class TestPipelinePrefetchAndRender(unittest.TestCase):
+    def test_raw_cache_legacy_dates_and_identity(self):
+        now = datetime.now(timezone.utc)
+        date = now.date().isoformat()
+        builder = {"date_str": date, "rows": [], "stats": {"fetched_at": now.strftime("%a, %d %b %Y %H:%M:%S GMT")}}
+        self.assertEqual(br._is_raw_cache_valid(builder, date), (True, ""))
+        github = {"date_str": date, "since": "weekly", "gh_data": {}, "hn_data": {}, "fetched_at": now.isoformat()}
+        self.assertEqual(ghr._is_raw_cache_valid(github, date, "weekly"), (True, ""))
+        self.assertFalse(ghr._is_raw_cache_valid(github, date, "daily")[0])
+        market = {"date_str": date, "quotes": {}, "session_mode": "close",
+                  "fetched_at_ts": (now - timedelta(hours=2)).timestamp()}
+        self.assertFalse(asr._is_raw_cache_valid(market, date, "close", now)[0])
+        market["fetched_at_ts"] += 1
+        self.assertTrue(asr._is_raw_cache_valid(market, date, "close", now)[0])
+        self.assertFalse(asr._is_raw_cache_valid(market, date, "premarket", now)[0])
+
     def test_github_hn_render_applies_ledger_written_after_raw_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
@@ -296,6 +311,11 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                     "fetched_at": now_utc.isoformat(),
                 },
             }
+            repeated = dict(raw_payload["rows"][1], id=888, handle="repost",
+                            url="https://x.com/repost/status/888", likes=1000,
+                            replies=0, retweets=0, quotes=0, heat_score=1000,
+                            ext_urls=["https://example.org/launch"])
+            raw_payload["rows"].insert(1, repeated)
             raw_cache.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
 
             ledger_file.write_text(
@@ -305,7 +325,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                             "🤖 AI 产业日报": {
                                 "ts": f"{today_iso}T09:02:00",
                                 "headlines": ["Stage-1 Covered Tweet Story"],
-                                "urls": ["https://x.com/dup_builder/status/555"],
+                                "urls": ["https://x.com/dup_builder/status/555", "https://example.org/launch"],
                                 "x_status_ids": ["555"],
                             }
                         }
@@ -333,11 +353,15 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             ctx = last_context.read_text(encoding="utf-8")
             self.assertIn("=== TODAY_LEDGER_BEGIN ===", ctx)
             self.assertIn("Stage-1 Covered Tweet Story", ctx)
+            self.assertLess(ctx.index("--- 1. @alice"), ctx.index("--- 2. @repost"))
+            self.assertIn("[热度分] 250", ctx)
+            self.assertIn("正文按写稿规范默认省略", ctx)
+            self.assertNotIn("可照实写", ctx)
             self.assertIn("https://x.com/alice/status/777", ctx)
             self.assertNotIn("https://x.com/dup_builder/status/555\n[正文]", ctx)
             meta = json.loads(fetch_meta.read_text(encoding="utf-8"))
-            self.assertEqual(meta["metrics"]["tweets"], 1)
-            self.assertEqual(meta["metrics"]["builders"], 1)
+            self.assertEqual(meta["metrics"]["tweets"], 2)
+            self.assertEqual(meta["metrics"]["builders"], 2)
 
     def test_a_share_render_picks_up_us_report_written_after_raw_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -452,7 +476,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                 script_name = Path(cmd[1]).name
                 events.append(("spawn", script_name))
 
-            def communicate(self):
+            def communicate(self, timeout=None):
                 script_name = Path(self.cmd[1]).name
                 events.append(("communicate", script_name))
                 if script_name == "daily_report.py":
@@ -479,6 +503,21 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
         self.assertIn("[prefetch] github-hn (raw-fetch): rc=0", out_txt)
         self.assertIn("=== SOURCE_ALERT ===", out_txt)
 
+    def test_prefetch_kills_timed_out_child_and_rejects_bot_arguments(self):
+        stalled, success = MagicMock(), MagicMock()
+        stalled.communicate.side_effect = [runner.subprocess.TimeoutExpired("fetch", 300), ("", "")]
+        stalled.poll.return_value = None
+        stalled.returncode = -9
+        success.communicate.return_value = ("=== RAW_FETCH_OK ===", "")
+        success.returncode = 0
+        with patch.object(runner.subprocess, "Popen", side_effect=[stalled, success]) as spawn:
+            self.assertEqual(runner.run_prefetch("morning-catchup", extra_args=["--session", "close"]), 2)
+            spawn.assert_not_called()
+            self.assertEqual(runner.run_prefetch("morning-catchup"), 0)
+        stalled.kill.assert_called_once_with()
+        self.assertEqual(stalled.communicate.call_count, 2)
+        self.assertLessEqual(success.communicate.call_args.kwargs["timeout"], 300)
+
     def test_run_prefetch_morning_catchup_and_all_fail_and_send_log_echo(self):
         spawned_cmds: list[list[str]] = []
 
@@ -487,7 +526,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                 spawned_cmds.append(cmd)
                 self.returncode = 1
 
-            def communicate(self):
+            def communicate(self, timeout=None):
                 return ("", "boom")
 
         with patch.object(runner.subprocess, "Popen", side_effect=FailPopen):
@@ -584,6 +623,23 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             self.assertEqual(rc_cn, 0)
             self.assertIn("=== RAW_FETCH_OK ===", buf_cn.getvalue())
             self.assertTrue((cn_logs / "raw_cache_premarket.json").is_file())
+
+    def test_cli_delegates_to_configured_interpreter_and_preserves_child_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot_dir = root / "a-share-bot"
+            bot_dir.mkdir()
+            script = bot_dir / "a_share_report.py"
+            script.touch()
+            with patch.object(runner, "build_bot_env", return_value={"BOT_PYTHON": "custom-python"}), \
+                 patch.object(runner.subprocess, "run", return_value=MagicMock(returncode=7)) as child:
+                result = runner.run_bot_mode("a-share-bot", "fetch", ["premarket"], repo_root=root)
+            self.assertEqual(result, 7)
+            self.assertEqual(child.call_args.args[0], [
+                "custom-python", str(script), "--mode", "fetch", "--session", "premarket",
+            ])
+            self.assertEqual(child.call_args.kwargs["cwd"], str(bot_dir))
+            self.assertEqual(child.call_args.kwargs["env"]["PYTHONUTF8"], "1")
 
     def test_prepare_bot_invocation_async_notion_flag_sets_env_and_strips_arg(self):
         import run as runner

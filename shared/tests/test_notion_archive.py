@@ -837,9 +837,10 @@ class TestArchiveToNotionHttp(unittest.TestCase):
     def test_curl_fallback_parses_headers_for_bodyless_get_and_delete(self):
         curl_steps = []
 
-        def fake_curl(cmd, input=None, text=None, capture_output=None, timeout=None):
+        def fake_curl(cmd, input=None, encoding=None, capture_output=None, timeout=None):
             method = cmd[cmd.index("-X") + 1]
-            url = cmd[cmd.index("-X") + 2]
+            self.assertEqual(encoding, "utf-8")
+            url = cmd[cmd.index("--") + 1]
             hdr_file = Path(cmd[cmd.index("-D") + 1])
             has_body = "--data-binary" in cmd
             curl_steps.append((method, url, has_body))
@@ -1203,11 +1204,12 @@ class TestNotionStructurePolish(unittest.TestCase):
         # 5. archive_to_notion curl fallback does NOT inject hardcoded 127.0.0.1:1082 when no proxy env var is set
         curl_cmds = []
 
-        def fake_curl_no_proxy(cmd, input=None, text=None, capture_output=None, timeout=None):
+        def fake_curl_no_proxy(cmd, input=None, encoding=None, capture_output=None, timeout=None):
             curl_cmds.append(cmd)
             hdr_file = Path(cmd[cmd.index("-D") + 1])
             hdr_file.write_text("HTTP/2 200\r\n\r\n", encoding="utf-8")
-            url = cmd[cmd.index("-X") + 2]
+            self.assertEqual(encoding, "utf-8")
+            url = cmd[cmd.index("--") + 1]
             if url.endswith("/query"):
                 return MagicMock(returncode=0, stdout='{"results": []}\n200', stderr="")
             return MagicMock(returncode=0, stdout='{"id": "p1", "url": "https://notion.so/p1"}\n200', stderr="")

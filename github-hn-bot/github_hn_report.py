@@ -19,7 +19,7 @@ import os
 import sys
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,20 +30,18 @@ from bot_utils import (
     archive_and_sync_notion,
     atomic_json_update,
     atomic_json_write,
+    validate_raw_cache,
     deliver_report,
     emit_fetch_output,
-    extract_hrefs,
-    extract_report_date,
     format_ledger_context,
     load_daily_ledger,
     make_logger,
     make_pending_saver,
+    parallel_map,
     proxy_ok,
     record_daily_ledger,
     redact_secrets,
-    sanitize_html,
     send_feishu,
-    validate_draft_freshness_and_identity,
 )
 
 import sources
@@ -60,7 +58,6 @@ CACHE_FILE = BASE / "pending_messages.json"
 DRAFT_FILE = BASE / "logs" / "report_draft.txt"
 FETCH_META = BASE / "logs" / "fetch_meta.json"
 RAW_CACHE = BASE / "logs" / "raw_cache.json"
-RAW_CACHE_TTL_SEC = 2 * 3600
 LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 SEEN_HISTORY = BASE / "logs" / "seen_history.json"
 HISTORY_KEEP_DAYS = 30
@@ -166,8 +163,6 @@ def _collect_raw_payload(
         file=sys.stderr,
     )
 
-    gh_err = ""
-    hn_err = ""
     gh_data: dict = {
         "since": since,
         "url": f"https://github.com/trending?since={since}",
@@ -178,26 +173,23 @@ def _collect_raw_payload(
     }
     hn_data: dict = {"items": [], "raw_count": 0}
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_gh = pool.submit(sources.fetch_github_trending, since=since, limit=gh_limit, seen_history=seen)
-        f_hn = pool.submit(
-            sources.fetch_hn_top8,
-            window_h=36,
-            limit=hn_limit,
-            seen_history=seen,
-            today_ledger_urls=ledger_urls,
-            today_ledger_x_ids=ledger_x_ids,
-        )
-        try:
-            gh_data = f_gh.result(timeout=45)
-        except Exception as exc:
-            gh_err = str(exc)
-            print(f"  ⚠️ GitHub Trending 抓取异常：{exc}", file=sys.stderr)
-        try:
-            hn_data = f_hn.result(timeout=45)
-        except Exception as exc:
-            hn_err = str(exc)
-            print(f"  ⚠️ Hacker News 抓取异常：{exc}", file=sys.stderr)
+    jobs = [
+        partial(sources.fetch_github_trending, since=since, limit=gh_limit, seen_history=seen),
+        partial(sources.fetch_hn_top8, window_h=36, limit=hn_limit, seen_history=seen,
+                today_ledger_urls=ledger_urls, today_ledger_x_ids=ledger_x_ids),
+    ]
+    errors = {}
+
+    def failed(job, exc):
+        errors[job] = str(exc)
+        label = "GitHub Trending" if job is jobs[0] else "Hacker News"
+        print(f"  ⚠️ {label} 抓取异常：{exc}", file=sys.stderr)
+
+    gh, hn = parallel_map(lambda job: job(), jobs, max_workers=2, total_timeout=45, on_error=failed)
+    gh_data = gh if gh is not None else gh_data
+    hn_data = hn if hn is not None else hn_data
+    gh_err = errors.get(jobs[0], "")
+    hn_err = errors.get(jobs[1], "")
 
     return {
         "date_str": now.strftime("%Y-%m-%d"),
@@ -365,34 +357,9 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
 
 
 def _is_raw_cache_valid(cache_data: object, today_iso: str, expected_since: str) -> tuple[bool, str]:
-    if not isinstance(cache_data, dict):
-        return False, "缓存格式非法"
-    if cache_data.get("date_str") != today_iso:
-        return False, f"日期不匹配({cache_data.get('date_str')} != {today_iso})"
-    if cache_data.get("since") != expected_since:
-        return False, f"since不匹配({cache_data.get('since')} != {expected_since})"
-    if not isinstance(cache_data.get("gh_data"), dict) or not isinstance(cache_data.get("hn_data"), dict):
-        return False, "缺少 gh_data/hn_data 字段"
-
-    ts_val = cache_data.get("fetched_at_ts")
-    if isinstance(ts_val, (int, float)):
-        age = time.time() - float(ts_val)
-    else:
-        raw_iso = cache_data.get("fetched_at")
-        if not isinstance(raw_iso, str) or not raw_iso.strip():
-            return False, "缺少 fetched_at 时间戳"
-        try:
-            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return False, "fetched_at 无法解析"
-        if dt.tzinfo is not None:
-            age = time.time() - dt.timestamp()
-        else:
-            age = (datetime.now() - dt).total_seconds()
-
-    if age >= RAW_CACHE_TTL_SEC:
-        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
-    return True, ""
+    return validate_raw_cache(
+        cache_data, today_iso, {"gh_data": dict, "hn_data": dict}, identity={"since": expected_since},
+    )
 
 
 def run_fetch(since_override: str | None = None) -> int:

@@ -10,16 +10,30 @@ import json
 import os
 import re
 import time
+from html.parser import HTMLParser
 
 import requests
 
+from report_prefixes import MARKET_METRIC_LABELS, SOURCE_LINK_PREFIXES, STORY_METADATA_PREFIXES
 from _bot_core import bu_attr
 from _bot_core.runtime import redact_secrets, with_retry
+from _bot_core.web_urls import http_url_parts
 
 _ALLOWED_TAGS = r"(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|tg-spoiler|blockquote)"
-_TAG_RE = re.compile(rf"</?\s*{_ALLOWED_TAGS}(?:\s+[^<>]*?)?>", re.IGNORECASE)
+_TAG_RE = re.compile(rf"<(/?)\s*({_ALLOWED_TAGS})(?:\s+[^<>]*?)?>", re.IGNORECASE)
 _SENTINEL_RE = re.compile("\x00(\\d+)\x00")
 _UNESCAPED_AMP_RE = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)")
+
+
+class _AnchorHref(HTMLParser):
+    """Read only the href attribute using HTML's quoting and entity rules."""
+
+    href = ""
+
+    def handle_starttag(self, tag, attrs):
+        hrefs = [value for name, value in attrs if name == "href"]
+        if tag == "a" and len(hrefs) == 1:
+            self.href = hrefs[0] or ""
 
 
 def sanitize_html(text: str) -> str:
@@ -29,8 +43,26 @@ def sanitize_html(text: str) -> str:
 
     stash: list[str] = []
 
+    anchors = []
+
     def _hold(m: re.Match) -> str:
-        stash.append(m.group(0))
+        closing, tag = m.group(1), m.group(2).lower()
+        canonical = f"<{closing}{tag}>"
+        if tag == "a":
+            if closing:
+                if not anchors or not anchors.pop():
+                    return ""
+            else:
+                parser = _AnchorHref()
+                parser.feed(m.group(0))
+                try:
+                    http_url_parts(parser.href)
+                except ValueError:
+                    anchors.append(False)
+                    return ""
+                anchors.append(True)
+                canonical = f'<a href="{html.escape(parser.href, quote=True)}">'
+        stash.append(canonical)
         return f"\x00{len(stash) - 1}\x00"
 
     tmp = _TAG_RE.sub(_hold, text)
@@ -65,17 +97,43 @@ def _md_wrap(inner: str, left: str, right: str) -> str:
     return f"{lead}{left}{core}{right}{trail}"
 
 
+# Match a whole link before the tags inside its label. Outer bold tags can
+# enclose several links, ordinary text, or both.
+_INLINE_TAG_RE = re.compile(_A_RE.pattern + r"|</?(?:b|strong)\s*>", re.I | re.S)
+
+
 def _md_bold_runs(fragment: str) -> str:
-    """把不含链接的片段转成 markdown：<b>x</b> → **x**，其余原样。"""
-    out, pos = [], 0
-    for m in _B_RE.finditer(fragment):
-        if m.start() > pos:
-            out.append(_md_plain(fragment[pos:m.start()]))
-        out.append(_md_wrap(_md_plain(m.group(2)), "**", "**"))
+    """Render bold text and links, coalescing adjacent bold runs without a gap."""
+    chunks: list[tuple[str, bool]] = []
+    bold_depth = 0
+
+    def append(value: str, bold: bool) -> None:
+        if not value:
+            return
+        if chunks and bold and chunks[-1][1] and not (chunks[-1][0][-1].isspace() or value[0].isspace()):
+            chunks[-1] = (chunks[-1][0] + value, True)
+        else:
+            chunks.append((value, bold))
+
+    pos = 0
+    for m in _INLINE_TAG_RE.finditer(fragment):
+        append(_md_plain(fragment[pos:m.start()]), bold_depth > 0)
+        if m.group(1) is not None:
+            href = html.unescape(m.group(1)).strip()
+            inner = m.group(2)
+            label = _md_plain(inner).strip()
+            if label and href.lower().startswith(("http://", "https://")):
+                safe_href = href.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+                safe_label = label.replace("[", "\\[").replace("]", "\\]")
+                label = f"[{safe_label}]({safe_href})"
+            append(label, bold_depth > 0 or bool(_B_RE.search(inner)))
+        elif m.group().startswith("</"):
+            bold_depth = max(0, bold_depth - 1)
+        else:
+            bold_depth += 1
         pos = m.end()
-    if pos < len(fragment):
-        out.append(_md_plain(fragment[pos:]))
-    return "".join(out)
+    append(_md_plain(fragment[pos:]), bold_depth > 0)
+    return "".join(_md_wrap(value, "**", "**") if bold else value for value, bold in chunks)
 
 
 _LARK_SECTION_HEADERS = (
@@ -89,23 +147,11 @@ _LARK_SECTION_HEADERS = (
     "🚀 一、", "🚀 二、", "🔥 一、", "🔥 二、", "📰 一、", "📰 二、", "▍",
     "⚡ 开盘前瞻三大", "⚡ 盘外题材补充",
 )
-_LARK_HEADER_METRICS = (
-    "📊 核心指数", "📈 核心指数",
-    "📊 前日 A 股收盘", "📊 前日A股收盘",
-    "🧭 市场宽度", "🧭 宽度与信用", "🧭 宽度与情绪",
-    "📐 趋势与乖离", "📐 趋势与波动", "📐 量化技术锚点",
-    "💰 两市量能", "💰 量能与资金",
-    "🌍 海外市场映射", "🌍 外围与流动性", "🌍 隔夜外围",
-    "📐 前日收盘",
-    "🇺🇸 隔夜中概",
-    "🌡 宏观指标",
-    "🪙 加密",
-    "🧭 加密情绪",
-    "📅 Financial Events", "📅 盘前宏观与事件", "📅 近期宏观与日程", "📅 宏观与日程",
-    "🍰 AI 自选股",
+_LARK_HEADER_METRICS = tuple(
+    f"{icon} {label}" for icon, labels in MARKET_METRIC_LABELS.items() for label in labels
 )
 _LARK_ITEM_INTERNAL_PREFIXES = (
-    "🏷️", "🛠️", "👤", "Original:", "⭐",
+    *STORY_METADATA_PREFIXES, "⭐",
     "它是干嘛的", "个人 Build", "个人 build",
     "这帖在聊啥", "评论区交锋", "评论区热议", "评论区在吵啥", "评论区亮点", "工程落地启发", "核心要点",
     "板块内领涨", "板块内涨幅", "板块内领跌", "板块内跌幅",
@@ -114,7 +160,7 @@ _LARK_ITEM_INTERNAL_PREFIXES = (
     "⚖️", "📏", "👀", "🚨", "💡 分析师", "💡 策略师",
 )
 _LARK_BREAK_PREFIXES = (
-    "原帖：", "原推：", "长文：", "**素材**：", "📄 The Details",
+    *SOURCE_LINK_PREFIXES, "长文：", "**素材**：", "📄 The Details",
 )
 
 
@@ -126,42 +172,7 @@ def html_to_lark_md(text: str) -> list:
     """把 <b>/<a href> 方言的稿件转成飞书卡片 markdown 的行列表（一行一个元素）。"""
     lines = []
     for line in (text or "").split("\n"):
-        line = re.sub(
-            r"<b>(\d+\.)\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>\s*</b>",
-            r"<b>\1</b> \2<b>\3</b></a>",
-            line,
-            flags=re.I,
-        )
-        line = re.sub(
-            r"<b>\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>\s*</b>",
-            r"\1<b>\2</b></a>",
-            line,
-            flags=re.I,
-        )
-        line = re.sub(
-            r"<b>(\d+\.)\s*(<a\s+[^>]+>)(?:<b>)?(.*?)(?:</b>)?</a>",
-            r"<b>\1</b> \2<b>\3</b></a><b>",
-            line,
-            flags=re.I,
-        )
-        buf, pos = [], 0
-        for m in _A_RE.finditer(line):
-            if m.start() > pos:
-                buf.append(_md_bold_runs(line[pos:m.start()]))
-            href = html.unescape(m.group(1)).strip()
-            inner = m.group(2)
-            label = _md_plain(inner).strip()
-            if label and href.lower().startswith(("http://", "https://")):
-                safe_href = href.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
-                safe_label = label.replace("[", "\\[").replace("]", "\\]")
-                link = f"[{safe_label}]({safe_href})"
-                buf.append(f"**{link}**" if _B_RE.search(inner) else link)
-            elif label:
-                buf.append(_md_bold_runs(inner))
-            pos = m.end()
-        if pos < len(line):
-            buf.append(_md_bold_runs(line[pos:]))
-        res_line = "".join(buf)
+        res_line = _md_bold_runs(line)
         res_line = re.sub(r"^(\d+\.)\s+", r"**\1** ", res_line)
         res_line = re.sub(r"^[·•●▪]\s*", "- ", res_line)
 

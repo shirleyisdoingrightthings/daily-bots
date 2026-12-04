@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import subprocess
 import sys
 import tempfile
@@ -91,18 +92,66 @@ class TestArchiveAndSyncNotion(unittest.TestCase):
             cmd = mock_popen.call_args.args[0]
             kwargs = mock_popen.call_args.kwargs
             self.assertEqual(Path(cmd[1]).name, "notion_archive.py")
-            self.assertEqual(cmd[cmd.index("--draft") + 1], str(expected_path))
+            self.assertEqual(Path(cmd[cmd.index("--draft") + 1]), expected_path.resolve())
             self.assertEqual(cmd[cmd.index("--source") + 1], "🤖 AI 产业日报")
             self.assertEqual(cmd[cmd.index("--date") + 1], "2026-12-02")
             self.assertEqual(cmd[cmd.index("--type") + 1], "日报")
-            self.assertTrue(kwargs.get("start_new_session"))
+            if sys.platform == "win32":
+                self.assertTrue(kwargs["creationflags"] & subprocess.DETACHED_PROCESS)
+            else:
+                self.assertTrue(kwargs["start_new_session"])
             self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
             self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
             self.assertTrue(res.get("notion_async"))
-            self.assertTrue(res.get("notion_ok"))
+            self.assertIsNone(res["notion_ok"])
             self.assertEqual(res.get("archive_path"), str(expected_path))
             self.assertEqual(res.get("notion_url"), "")
             self.assertEqual(res.get("notion_err"), "")
+
+    def test_async_child_completion_precedes_or_follows_pending_and_is_redacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            draft = root / "archive" / "2026-12-02.txt"
+            draft.parent.mkdir()
+            draft.write_text("正文", encoding="utf-8")
+            cmd = ["notion_archive.py", "--attempt", "job1", "--draft", str(draft),
+                   "--source", "🤖 AI 产业日报", "--date", "2026-12-02"]
+            pending = {"ts": "2026-12-02 09:05", "status": "OK", "notion_attempt": "job1",
+                       "notion_async": True, "notion_ok": None, "notion_date": "2026-12-02",
+                       "notion_started_at": time.time()}
+            path = root / "run.jsonl"
+
+            def fail(**kwargs):
+                print("warning Bearer fakecredential", file=sys.stderr)
+                raise ValueError("HTTP 503 Bearer fakecredential")
+
+            with patch.object(sys, "argv", cmd), patch.object(notion_archive, "archive_to_notion", side_effect=fail), self.assertRaises(SystemExit) as exc:
+                notion_archive.main()
+            self.assertEqual(exc.exception.code, 1)
+            raw = path.read_text(encoding="utf-8")
+            self.assertNotIn("fakecredential", raw)
+            self.assertIn("warning Bearer ***", raw)
+            sent = json.dumps(pending) + "\n"
+            for order in (raw + sent, sent + raw):
+                path.write_text(order, encoding="utf-8")
+                rows = notion_reconcile.load_jsonl_rows(path)
+                self.assertEqual(len(rows), 1)
+                self.assertIn("HTTP 503", rows[0]["notion_err"])
+                self.assertEqual(notion_reconcile.collect_failed_keys(rows, {"2026-12-02"}), {("2026-12-02", "")})
+            with patch.object(sys, "argv", cmd), patch.object(notion_archive, "archive_to_notion", return_value=(True, "https://notion.so/test-page")), self.assertRaises(SystemExit) as exc:
+                notion_archive.main()
+            self.assertEqual(exc.exception.code, 0)
+            success = notion_reconcile.load_jsonl_rows(path)
+            self.assertEqual(notion_reconcile.collect_failed_keys(success, {"2026-12-02"}), set())
+            self.assertEqual(success[0]["notion_url"], "https://notion.so/test-page")
+            path.write_text(sent, encoding="utf-8")
+            self.assertIsNone(notion_reconcile.load_jsonl_rows(path)[0]["notion_ok"])
+            with patch("bot_registry.time.time", return_value=pending["notion_started_at"] + 3600):
+                self.assertIs(notion_reconcile.load_jsonl_rows(path)[0]["notion_ok"], False)
+            for extra in ({"notion_started_at": {}}, {"notion_attempt": []}):
+                path.write_text(json.dumps({**pending, **extra}), encoding="utf-8")
+                self.assertIs(notion_reconcile.load_jsonl_rows(path)[0]["notion_ok"], False)
+
 
 
 class TestNotionReconcile(unittest.TestCase):
@@ -214,6 +263,16 @@ class TestNotionReconcile(unittest.TestCase):
                 bots_root=root, target_dates={"2026-11-14"}, bot_filter="us-stock", only_failed=True
             )
             self.assertEqual(remaining, [])
+
+    def test_reconcile_for_previous_day_preserves_current_failure(self):
+        from bot_registry import notion_status_for_dates
+        rows = [
+            {"ts": "2026-12-02 09:00", "status": "OK", "notion_date": "2026-12-02",
+             "notion_ok": False, "notion_err": "HTTP 503"},
+            {"ts": "2026-12-02 09:20", "status": "OK", "notion_date": "2026-12-01",
+             "reconciled": True, "notion_ok": True},
+        ]
+        self.assertEqual(notion_status_for_dates(rows, {"2026-12-02"}), {("2026-12-02", ""): rows[0]})
 
     def test_dry_run_and_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -343,12 +402,54 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
             bot_dir.mkdir()
             (fake_root / ".env").write_text("A=root\nB=root\nC=root\n", encoding="utf-8")
             (fake_root / "shared" / ".env").write_text("B=shared\nC=shared\n", encoding="utf-8")
-            (bot_dir / ".env").write_text("C=bot\n", encoding="utf-8")
+            (bot_dir / ".env").write_text("A=\nB=\" \"\nC=bot\n", encoding="utf-8")
             env = runner.build_bot_env(bot_dir, "ai-daily-news-bot", base_env={"D": "shell"}, repo_root=fake_root)
             self.assertEqual(env["A"], "root")
             self.assertEqual(env["B"], "shared")
             self.assertEqual(env["C"], "bot")
             self.assertEqual(env["D"], "shell")
+
+    def test_health_retries_only_matching_session_and_uses_bot_env(self):
+        import run as runner
+        from unittest.mock import patch
+
+        now = datetime(2026, 11, 27, 17)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot = root / "a-share-bot"
+            logs = bot / "logs"
+            logs.mkdir(parents=True)
+            (bot / ".env").write_text("REPAIR_RETRY_DELAY=2\n", encoding="utf-8")
+            (logs / "run.log").write_text("2026-11-27 16:30 [FAIL] (close) timeout\n", encoding="utf-8")
+            plain = logs / "report_cn.txt"
+            plain.write_text("开盘前瞻 · 2026-11-27\n上次收盘复盘", encoding="utf-8")
+            import os
+            os.utime(plain, (now.timestamp(),) * 2)
+            with patch.dict(os.environ, {}, clear=True), patch.object(runner.time, "sleep") as sleep, patch.object(runner, "run_bot_mode") as send:
+                def check():
+                    return runner.run_health_check("a-share", session_filter="close", now_dt=now,
+                                                   missed_lookback=0, missing_wait_sec=0, repo_root=root)
+                self.assertEqual(check(), 1)
+                send.assert_not_called()
+                self.assertIn("- [ ]", (bot / "changelog.md").read_text(encoding="utf-8"))
+                close = logs / "report_cn_close.txt"
+                close.write_text("收盘复盘 · 2026-11-27", encoding="utf-8")
+                os.utime(close, (now.timestamp() - 1,) * 2)
+                self.assertEqual(check(), 1)
+                sleep.assert_called_once_with(2)
+                send.assert_called_once_with("a-share", "send", ["--session", "close"], repo_root=root)
+
+    def test_health_counts_distinct_success_days_and_migrates_integer(self):
+        import run as runner
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".ok_streak"
+            path.write_text("2\n", encoding="utf-8")
+            ts = datetime(2026, 11, 27, 17).timestamp()
+            os.utime(path, (ts, ts))
+            self.assertEqual(runner._update_ok_streak(path, "2026-11-27"), 2)
+            self.assertEqual(runner._update_ok_streak(path, "2026-11-28"), 3)
+            self.assertEqual(runner._update_ok_streak(path, "2026-11-28"), 3)
 
     def test_build_bot_env_plist_fallback_order(self):
         import plistlib

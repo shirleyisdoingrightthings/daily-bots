@@ -18,15 +18,13 @@ import html
 import re
 import sys
 import time
-import concurrent.futures
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import X_POST_RE, fetch_article_text, get_thread_session, parallel_map
+from bot_utils import X_POST_RE, fetch_article_text, get_thread_session, parallel_map, retry_sleep
 from bot_utils import url_key as _base_url_key
 
 
@@ -70,14 +68,14 @@ def _get_with_retry(url: str, *, timeout: int = 25, retries: int = 2) -> request
             if resp.status_code in _RETRY_STATUSES and attempt < retries:
                 retry_after = resp.headers.get("Retry-After")
                 delay = int(retry_after) if (retry_after and retry_after.isdigit()) else 2 * (attempt + 1)
-                time.sleep(min(delay, 10))
+                retry_sleep(min(delay, 10))
                 continue
             resp.raise_for_status()
             return resp
         except Exception as exc:
             last_exc = exc
             if attempt < retries:
-                time.sleep(2 * (attempt + 1))
+                retry_sleep(2 * (attempt + 1))
                 continue
             raise
     if last_exc:
@@ -406,23 +404,11 @@ def _fetch_hn_item_details(item: dict[str, Any]) -> None:
     story_text = ""
     comments: list[str] = []
     if need_article:
-        pool = ThreadPoolExecutor(max_workers=2)
-        try:
-            fut_art = pool.submit(_get_article)
-            fut_cmt = pool.submit(_get_comments)
-            done, not_done = concurrent.futures.wait([fut_art, fut_cmt], timeout=16)
-            for fut in not_done:
-                fut.cancel()
-            try:
-                item["article_excerpt"] = fut_art.result() if fut_art in done else ""
-            except Exception:
-                item["article_excerpt"] = ""
-            try:
-                story_text, comments = fut_cmt.result() if fut_cmt in done else ("", [])
-            except Exception:
-                story_text, comments = "", []
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        article, discussion = parallel_map(
+            lambda job: job(), [_get_article, _get_comments], max_workers=2, total_timeout=16
+        )
+        item["article_excerpt"] = article or ""
+        story_text, comments = discussion or ("", [])
     else:
         story_text, comments = _get_comments()
 
@@ -546,7 +532,13 @@ def fetch_hn_top8(
     top_items = deduped[:fetch_cap]
 
     if top_items:
-        parallel_map(_fetch_hn_item_details, top_items, max_workers=6, total_timeout=30)
+        def enrich(item):
+            enriched = item.copy()
+            _fetch_hn_item_details(enriched)
+            return enriched
+
+        details = parallel_map(enrich, top_items, max_workers=6, total_timeout=30)
+        top_items = [detail or item for item, detail in zip(top_items, details)]
 
     return {
         "items": top_items,

@@ -12,19 +12,22 @@
 
 - **Solve grounding in data & schema, not prompt wishes**: Compute market indicators deterministically (`shared/quant_utils.py`), extract real primary discussions/comments (`sources.py`, `builder_report.py`), and enforce 3-state verification (`confirmed` / `absent` / `cannot_verify`) in `shared/_bot_core/exa_agent.py`.
 - **Leave missing data blank**: Never invent catalysts, prices, dates, or comment opinions when an upstream source omits or fails to verify them.
-- **Respect session & freshness gates**: Never bypass US/CN market session gates or draft freshness/title identity checks in production flows.
+- **Respect session & freshness gates**: Never bypass US/CN market session gates or draft freshness/title identity checks in production flows. A-share close delivery checks the snapshot date against the current local date.
 
 ## 3. Cross-End Rendering Contract (Feishu Card 2.0 + Notion)
 
 - **Strict HTML whitelist**: Drafts must use ONLY `<b>...</b>` and `<a href="URL">...</a>`. Avoid Markdown `**bold**`, `[text](url)`, `<br>`, `<i>`, or `<code>` so `shared/_bot_core/feishu.py` (`sanitize_html`) and `shared/_notion/blocks.py` render cleanly without stripping or leaking raw asterisks.
 - **No divergent compact exceptions**: Never introduce single-line abbreviated formatting exceptions (e.g., "use 1 line when a sector has no catalyst"). Uniform 3-line structure across all sections ensures Notion auto-conversion (`heading_3` + bullets) and Feishu cards stay 100% consistent.
-- **Dual-end visual check on format edits**: Any edit to `prompt*.md` or `_notion/blocks.py` / `feishu.py` layout logic requires checking BOTH Feishu Card 2.0 and Notion output parity.
+- **Dual-end visual check on format edits**: Any edit to `prompt*.md` or `_notion/blocks.py` / `feishu.py` layout logic requires checking BOTH Feishu Card 2.0 and Notion output parity, including clickable titles with adjacent bold text and the first body section after the summary.
 - **Facade compatibility across invocation modes**: Helpers behind `shared/bot_utils.py` (`bu_attr`) and `shared/notion_archive.py` (`na_attr`) MUST work identically whether imported normally, executed as `__main__` (e.g. `--async-notion`), or imported directly from submodules.
 
 ## 4. Concurrency, Atomicity & Tool Hygiene
 
 - **Atomic state writes**: Guard shared state files (`daily_topic_ledger.json`, `sent_urls.json`, `market_memory.json`) with cross-platform file locking (`fcntl.flock` / `msvcrt.locking`) + `os.replace`.
 - **Never write drafts via shell heredocs**: Always write UTF-8 report drafts directly via file-write tools rather than `cat <<EOF` / `echo`, preventing shell `$` variable expansion from corrupting currency figures.
+- **External links and credentials**: Validate every article redirect and connect only to its verified public address. Keep credentials out of process arguments, text logs, and structured metrics.
+- **Async Notion**: Feishu delivery and Notion completion have separate outcomes. Record background completion per attempt and retry unconfirmed archives through reconcile.
+- **Paid stock enrichment**: Exa is opt-in. Submit each paid agent run once and poll the returned ID. A timeout can occur after the service accepts a request.
 - **No redundant fetches**: After `fetch`, `prefetch`, or `render`, read `logs/last_context.txt` directly instead of re-running network scrapes.
 
 ## 5. Public Repo Hygiene & Pre-Push Verification Gate

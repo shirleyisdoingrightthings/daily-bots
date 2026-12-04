@@ -4,7 +4,7 @@
 数据源：
   · CNBC quote API: 4 大指数(.SPX/.IXIC/.DJI/.RUT) / US2Y&10Y 美债 / VIX&VIX3M / DXY / 伦敦金(XAU=) / 布伦特原油(@LCO.1) / SOXX / HYG&IEI / 11 个 GICS 板块 ETF 与核心成分股 / 30 只全行业宽度与 28 只观察池 / RSP / 可选个人自选股(watchlist.json)
   · 腾讯财经日 K (`usfqkline`/`fqkline`, 220日): .SPX / .IXIC / .RUT(IWM) MA20/MA50/MA200 双维度趋势与乖离率 + HV20/VRP + RVOL + Wilder RSI(14) + 布林带 %B(20,2)
-  · CoinGecko + Binance/OKX/Hyperliquid + Alternative.me / CMC: BTC/ETH/BNB/SOL/XRP/HYPE 24h 行情、永续资金费率与持仓量、总市值、BTC 市占率与恐贪指数
+  · CoinGecko + OKX/Hyperliquid + Alternative.me / CMC: BTC/ETH/BNB/SOL/XRP/HYPE 24h 行情、永续资金费率与持仓量、总市值、BTC 市占率与恐贪指数
   · Nasdaq Calendar API: 未来 5 个交易日重大美股财报（含自选股优先标注）与核心美国宏观日程（FOMC/CPI/PCE/非农/GDP/ISM）
   · RSS × 6: CNBC 财经头条 / CNBC 宏观经济 / CNBC 盈利 / WSJ Markets / WSJ US Business / 美联储官方声明(Fed)
   · 可选 Exa 定向补盲: 付费墙短摘要补全 + Exa Agent 异动股三态催化验证（confirmed/absent/cannot_verify）
@@ -28,8 +28,8 @@ from __future__ import annotations
 import os
 import re
 import sys
-import math
 import html
+import math
 import time
 import json
 import argparse
@@ -44,11 +44,16 @@ from pathlib import Path
 # 从脚本自身位置推导共享层（bot 目录的同级 shared/），
 # 这样整个 bots 文件夹搬到任何位置都不用改路径
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
+from market_events import (
+    _parse_market_cap,
+    _canonical_macro_name,
+    _format_financial_events_block,
+)
 from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss, parse_entry_date,
                        already_ran_today, fetch_article_text,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        load_daily_ledger, format_ledger_context,
-                       archive_and_sync_notion,
+                       archive_and_sync_notion, notion_log_tag,
                        atomic_json_write,
                        validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
@@ -226,9 +231,15 @@ def _num(s):
     if s is None:
         return None
     try:
-        return float(str(s).replace(",", "").replace("%", "").replace("+", "").strip())
+        value = float(str(s).replace(",", "").replace("%", "").strip())
+        return value if math.isfinite(value) else None
     except ValueError:
         return None
+
+
+def _pct(quote: dict) -> float | None:
+    change = quote.get("change_pct")
+    return 0.0 if str(change).strip().upper() == "UNCH" else _num(change)
 
 
 @with_retry(max_retries=2, base_delay=5, exceptions=(Exception,))
@@ -342,20 +353,18 @@ def fmt_quote(q: dict) -> str:
 
 
 def session_date(quotes: dict) -> str:
-    """取最近收盘交易日（YYYY-MM-DD）。优先用标普，缺失时退回任意有时间的标的。
-
-    退回分支是给 Twelve Data 兜底路径用的：那条路拿不到指数，只有板块 ETF，
-    但 ETF 和指数在同一个交易时段收盘，日期一致。session 是本 bot 的幂等键
-    （同一场次只播一次），推不出来的话整个流程就断了。
-    """
-    q = quotes.get(".SPX", {})
-    t = q.get("last_time", "") or ""
-    if t:
-        return t.split("T")[0]
-    for qq in quotes.values():
-        t = (qq or {}).get("last_time", "") or ""
-        if t:
-            return t.split("T")[0]
+    """取美国现金市场的交易日；指数时间缺失时用同场收盘的 ETF。"""
+    cash_symbols = [symbol for symbol, _ in INDICES + SECTORS + RISK_GAUGES] + ["RSP"]
+    for symbol in cash_symbols:
+        stamp = (quotes.get(symbol) or {}).get("last_time")
+        if not isinstance(stamp, str):
+            continue
+        try:
+            day = datetime.strptime(re.split(r"[T ]", stamp.strip(), maxsplit=1)[0], "%Y-%m-%d")
+        except ValueError:
+            continue
+        if day.weekday() < 5:
+            return day.date().isoformat()
     return ""
 
 
@@ -745,7 +754,7 @@ def build_news_context(
         ]
 
         # Exa 轻量补全：按宏观/信用/自选股/聪明钱信号优先级排序，优先补全核心 PCE、对冲基金爆仓与 WSJ 独家
-        if exa_enrich_enabled(default_enabled=True):
+        if exa_enrich_enabled():
             _EXA_HIGH_SIGNAL_RE = re.compile(
                 r"\b(?:PCE|CPI(?!-W)|inflation|Fed(?:eral\s+Reserve)?|Powell|Warsh|tariff|CDS|credit|"
                 r"downgrade|hedge\s+fund|lost\s+\d+%|Treasury\s+auction|SEC|DOJ|FCC|antitrust|"
@@ -956,8 +965,8 @@ def _select_uncovered_us_movers(
     sec_rows = []
     for sym, name in SECTORS:
         qq = quotes.get(sym)
-        if qq and _num(qq.get("change_pct")) is not None:
-            sec_rows.append((name, sym, _num(qq.get("change_pct"))))
+        if qq and _pct(qq) is not None:
+            sec_rows.append((name, sym, _pct(qq)))
     sec_rows.sort(key=lambda r: -r[2])
     focus_secs = [(n, s, True) for n, s, _ in sec_rows[:3]] + [(n, s, False) for n, s, _ in sec_rows[-3:]]
 
@@ -971,7 +980,7 @@ def _select_uncovered_us_movers(
 
     def _consider(sym: str, sector_label: str, priority: bool = False):
         qq = quotes.get(sym)
-        pct = _num(qq.get("change_pct")) if qq else None
+        pct = _pct(qq) if qq else None
         if pct is None or _is_covered(sym):
             return
         if sym not in candidates:
@@ -990,7 +999,7 @@ def _select_uncovered_us_movers(
         members = []
         for m_sym, _ in SECTOR_STOCKS.get(sec_sym, []):
             mq = quotes.get(m_sym)
-            p = _num(mq.get("change_pct")) if mq else None
+            p = _pct(mq) if mq else None
             if p is not None:
                 if (not is_gainer and p < 0) or (is_gainer and p > 0):
                     members.append((m_sym, p))
@@ -1001,7 +1010,7 @@ def _select_uncovered_us_movers(
     mv = []
     for sym in WATCHLIST:
         qq = quotes.get(sym)
-        p = _num(qq.get("change_pct")) if qq else None
+        p = _pct(qq) if qq else None
         if p is not None:
             mv.append((sym, p))
     mv.sort(key=lambda x: -x[1])
@@ -1016,7 +1025,7 @@ def _select_uncovered_us_movers(
             for t in g.get("tickers") or []:
                 sym = t["symbol"]
                 qq = quotes.get(sym)
-                p = _num(qq.get("change_pct")) if qq else None
+                p = _pct(qq) if qq else None
                 if p is not None and abs(p) >= 2.5:
                     _consider(sym, g_lbl, priority=True)
 
@@ -1278,57 +1287,6 @@ _MACRO_EVENT_RE = re.compile(
 _MACRO_NOISE_RE = re.compile(r"\b(?:Redbook|Chain Store|MBA|EIA|API|Bill Auction|Baker Hughes)\b", re.IGNORECASE)
 
 
-def _parse_market_cap(raw: str) -> float:
-    if not raw:
-        return 0.0
-    s = str(raw).replace("$", "").replace(",", "").strip().upper()
-    mult = 1.0
-    if s.endswith("T"):
-        mult, s = 1e12, s[:-1]
-    elif s.endswith("B"):
-        mult, s = 1e9, s[:-1]
-    elif s.endswith("M"):
-        mult, s = 1e6, s[:-1]
-    try:
-        return float(s) * mult
-    except ValueError:
-        return 0.0
-
-
-def _canonical_macro_name(ev_name: str) -> tuple[str, str]:
-    low_ev = ev_name.lower()
-    if "core pce" in low_ev:
-        return "core_pce", "美国核心 PCE"
-    if "pce" in low_ev or "personal consumption" in low_ev:
-        return "pce", "美国 PCE"
-    if "core cpi" in low_ev:
-        return "core_cpi", "美国核心 CPI"
-    if "cpi" in low_ev or "consumer price" in low_ev:
-        return "cpi", "美国 CPI"
-    if "nonfarm" in low_ev or "non-farm" in low_ev:
-        return "nfp", "美国非农就业"
-    if "unemployment" in low_ev:
-        return "unemp", "美国失业率"
-    if "gdp" in low_ev or "gross domestic" in low_ev:
-        return "gdp", "美国 GDP"
-    if "ism manufacturing" in low_ev:
-        return "ism_mfg", "ISM 制造业 PMI"
-    if "ism services" in low_ev or "ism non-manufacturing" in low_ev:
-        return "ism_svc", "ISM 服务业 PMI"
-    if "retail sales" in low_ev:
-        return "retail", "美国零售销售"
-    if "ppi" in low_ev or "producer price" in low_ev:
-        return "ppi", "美国 PPI"
-    if "cb consumer confidence" in low_ev:
-        return "cb_conf", "美国谘商会消费者信心"
-    if "auction" in low_ev:
-        return re.sub(r"\s+", " ", low_ev), ev_name
-    if "fomc" in low_ev or "federal funds" in low_ev or "fed interest rate" in low_ev or "fed chair" in low_ev:
-        return re.sub(r"\s+", " ", low_ev), ev_name
-    key = re.sub(r"\s*\([^)]*\)|\b(?:MoM|YoY|QoQ|s\.a\.|n\.s\.a\.|Prelim|Final|Rev)\b", "", low_ev, flags=re.I).strip()
-    return key, ev_name
-
-
 def fetch_financial_events(
     session_str: str,
     custom_wl_syms: set[str] | None = None,
@@ -1360,6 +1318,10 @@ def fetch_financial_events(
         d_s = cur.strftime("%Y-%m-%d")
         if cur.weekday() < 5 and d_s not in _NYSE_HOLIDAYS:
             target_dates.append(d_s)
+
+    last_year = int(max(_NYSE_HOLIDAYS)[:4])
+    if max(cur, base_dt + timedelta(days=4)).year > last_year:
+        holiday_alerts.append(f"⚠️ NYSE 休市表仅覆盖至 {last_year} 年，超出范围的交易日仅按工作日估算")
 
     headers = {
         "User-Agent": _UA,
@@ -1577,8 +1539,8 @@ def _format_custom_watchlist_block(custom_wl: dict | None, quotes: dict) -> str:
             sym = t["symbol"]
             nm = t.get("name", sym)
             qq = quotes.get(sym)
-            if qq and _num(qq.get("change_pct")) is not None:
-                p_val = _num(qq.get("change_pct"))
+            if qq and _pct(qq) is not None:
+                p_val = _pct(qq)
                 g_pcts.append(p_val)
                 all_items.append((sym, nm, qq.get("last", "?"), qq.get("change_pct", "?"), p_val))
                 ticker_strs.append(f"{sym} {qq.get('last', '?')} ({qq.get('change_pct', '?')})")
@@ -1609,56 +1571,6 @@ def _format_custom_watchlist_block(custom_wl: dict | None, quotes: dict) -> str:
     )
     title = f"{custom_wl.get('emoji', '⭐')} {custom_wl.get('name', '自选股')}"
     return f"【{title}追踪（共 {len(all_items)} 只）】\n{summary_line}\n" + "\n".join(detail_lines)
-
-
-def _format_financial_events_block(events: dict | None) -> str:
-    """格式化收盘日已公布宏观实际值、NYSE 休市/半日市提醒及未来 5 交易日财报与宏观日程。"""
-    if not events:
-        return "暂无未来 5 日日程数据"
-    holiday_alerts = events.get("holiday_alerts") or []
-    today_actuals = events.get("today_actuals") or []
-    earn_items = events.get("earnings") or []
-    macro_items = events.get("macro") or []
-    lines = [f"时间窗口：{events.get('window', '')}"]
-    if holiday_alerts:
-        lines.append("NYSE 休市/半日市提醒：" + " | ".join(holiday_alerts))
-    if today_actuals:
-        a_strs = []
-        for a in today_actuals:
-            cmp_parts = [f"实际{a['actual']}"]
-            if a.get("consensus"):
-                cmp_parts.append(f"预期{a['consensus']}")
-            if a.get("previous"):
-                cmp_parts.append(f"前值{a['previous']}")
-            a_strs.append(f"{a['event']}（{' / '.join(cmp_parts)}）")
-        lines.append("收盘日已公布核心宏观实际值：" + " | ".join(a_strs))
-    if earn_items:
-        e_strs = []
-        for e in earn_items:
-            mmdd = e["date"][5:]
-            star = "★" if e.get("is_custom") else ""
-            t_str = f" {e['time']}" if e.get("time") else ""
-            mcap_b = e["market_cap"] / 1e9 if e.get("market_cap") else 0
-            cap_str = f" (${mcap_b:,.0f}B)" if mcap_b >= 10 else ""
-            e_strs.append(f"{mmdd}{t_str} {star}{e['symbol']}{cap_str}")
-        lines.append("即将到来的重大财报（★为个人自选股）：" + " | ".join(e_strs))
-    else:
-        lines.append("即将到来的重大财报：未来5个交易日暂无市值≥500亿美元或自选股财报")
-    if macro_items:
-        m_strs = []
-        for m in macro_items:
-            mmdd = m["date"][5:]
-            extra = []
-            if m.get("consensus"):
-                extra.append(f"预期{m['consensus']}")
-            if m.get("previous"):
-                extra.append(f"前值{m['previous']}")
-            ex_s = f"（{'/'.join(extra)}）" if extra else ""
-            m_strs.append(f"{mmdd} {m['event']}{ex_s}")
-        lines.append("美国核心宏观日程：" + " | ".join(m_strs))
-    else:
-        lines.append("美国核心宏观日程：未来5个交易日暂无 FOMC/CPI/PCE/非农/GDP/ISM/长债拍卖 公布")
-    return "\n".join(lines)
 
 
 def _resolve_session_vix(quotes: dict, session_str: str) -> tuple[float | None, str]:
@@ -1713,7 +1625,7 @@ def _exa_macro_surprise_check(
     hi, lo = _num(spx.get("high")), _num(spx.get("low"))
     prev_c = _num(spx.get("previous_day_closing")) or lo
     amp = ((hi - lo) / prev_c * 100.0) if (hi and lo and prev_c and prev_c > 0) else 0.0
-    vix_pct = abs(_num(vix.get("change_pct")) or 0.0)
+    vix_pct = abs(_pct(vix) or 0.0)
     if amp < 1.5 and vix_pct < 5.0:
         return []
     actual_blob = " ".join(a.get("event", "") for a in (fin_events.get("today_actuals") or []))
@@ -1887,7 +1799,7 @@ def gather(*, skip_if_session: str = "") -> dict | None:
 
     exa_catalysts = []
     exa_macro_lines = []
-    if exa_enrich_enabled(default_enabled=True):
+    if exa_enrich_enabled():
         uncovered = _select_uncovered_us_movers(quotes, news_lines, max_total=6, custom_wl=custom_wl)
         if uncovered:
             print(
@@ -1996,7 +1908,7 @@ def build_context(data: dict) -> str:
     for sym, name in SECTORS:
         qq = q.get(sym)
         if qq:
-            sec_rows.append((name, sym, qq.get("change_pct", "?"), _num(qq.get("change_pct"))))
+            sec_rows.append((name, sym, qq.get("change_pct", "?"), _pct(qq)))
     sec_rows.sort(key=lambda r: (r[3] is None, -(r[3] or 0)))
     sec = "\n".join(f"{n}({s}): {p}" for n, s, p, _ in sec_rows)
 
@@ -2005,7 +1917,7 @@ def build_context(data: dict) -> str:
         items = []
         for m_sym, m_cn in members:
             mq = q.get(m_sym)
-            p_val = _num(mq.get("change_pct")) if mq else None
+            p_val = _pct(mq) if mq else None
             if mq and p_val is not None:
                 items.append((m_sym, m_cn, mq.get("last", "?"),
                               mq.get("change_pct", "?"), p_val))
@@ -2055,19 +1967,19 @@ def build_context(data: dict) -> str:
     mv = []
     for sym in WATCHLIST:
         qq = q.get(sym)
-        if qq:
-            mv.append((sym, qq.get("shortName", sym), qq.get("last", "?"),
-                       qq.get("change_pct", "?"), _num(qq.get("change_pct"))))
-    mv.sort(key=lambda r: (r[4] is None, -(r[4] or 0)))
-    gainers = "\n".join(f"{s}: {p} ({c})" for s, _, p, c, _ in mv[:8])
-    losers  = "\n".join(f"{s}: {p} ({c})" for s, _, p, c, _ in mv[-8:][::-1])
+        change = _pct(qq or {})
+        if change is not None:
+            mv.append((sym, qq.get("last", "?"), qq["change_pct"], change))
+    mv.sort(key=lambda r: r[3], reverse=True)
+    gainers = "\n".join(f"{s}: {p} ({c})" for s, p, c, pct in mv[:8] if pct > 0)
+    losers = "\n".join(f"{s}: {p} ({c})" for s, p, c, pct in reversed(mv[-8:]) if pct < 0)
 
     spx = q.get(".SPX", {})
     rut = q.get(".RUT", {})
     rsp = q.get("RSP", {})
-    spx_pct = _num(spx.get("change_pct"))
-    rut_pct = _num(rut.get("change_pct"))
-    rsp_pct = _num(rsp.get("change_pct"))
+    spx_pct = _pct(spx)
+    rut_pct = _pct(rut)
+    rsp_pct = _pct(rsp)
     spread_str = (
         f" (RSP-SPX剪刀差 {rsp_pct - spx_pct:+.2f}%)"
         if (spx_pct is not None and rsp_pct is not None) else ""
@@ -2076,8 +1988,8 @@ def build_context(data: dict) -> str:
         f" | 小大盘风格差(RUT-SPX) {rut_pct - spx_pct:+.2f}%"
         if (spx_pct is not None and rut_pct is not None) else ""
     )
-    hyg_pct = _num((q.get("HYG") or {}).get("change_pct"))
-    iei_pct = _num((q.get("IEI") or {}).get("change_pct"))
+    hyg_pct = _pct(q.get("HYG") or {})
+    iei_pct = _pct(q.get("IEI") or {})
     credit_dn_str = ""
     if hyg_pct is not None and iei_pct is not None:
         ex_c = hyg_pct - iei_pct
@@ -2094,7 +2006,7 @@ def build_context(data: dict) -> str:
     # 均衡全行业市场宽度（11大板块 + 30只跨全行业核心权重 + RSP-SPX + RUT-SPX + 久期中性信用）
     sec_up = sum(1 for _, _, _, v in sec_rows if v is not None and v > 0)
     sec_down = sum(1 for _, _, _, v in sec_rows if v is not None and v < 0)
-    b30_vals = [_num((q.get(sym) or {}).get("change_pct")) for sym in CORE_BREADTH_30]
+    b30_vals = [_pct(q.get(sym) or {}) for sym in CORE_BREADTH_30]
     b30_up = sum(1 for v in b30_vals if v is not None and v > 0)
     b30_down = sum(1 for v in b30_vals if v is not None and v < 0)
     breadth_block = (
@@ -2202,6 +2114,8 @@ def run_fetch() -> int:
     except Exception:
         last = ""
 
+    if os.getenv("FORCE_RUN") == "1":
+        last = ""
     data = gather(skip_if_session=last)
     if data is None:
         print("=== SKIP_NO_QUOTES ===")
@@ -2219,8 +2133,8 @@ def run_fetch() -> int:
     sec_rows = []
     for sym, name in SECTORS:
         qq = q.get(sym)
-        if qq and _num(qq.get("change_pct")) is not None:
-            sec_rows.append((name, sym, qq.get("change_pct", "?"), _num(qq.get("change_pct"))))
+        if qq and _pct(qq) is not None:
+            sec_rows.append((name, sym, qq.get("change_pct", "?"), _pct(qq)))
     sec_rows.sort(key=lambda r: -r[3])
     spx_q, ixic_q, dji_q = q.get(".SPX", {}), q.get(".IXIC", {}), q.get(".DJI", {})
     snapshot = {
@@ -2316,11 +2230,13 @@ def run_send() -> int:
         except Exception as e:
             write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
             return 1
-        meta["market_sent_session"] = sess_date
         try:
+            if FETCH_META.exists():
+                meta.setdefault("fetch_completed_at", FETCH_META.stat().st_mtime)
+            meta["market_sent_session"] = sess_date
             atomic_json_write(FETCH_META, meta, indent=None)
-        except Exception:
-            pass
+        except OSError as e:
+            print(f"[WARN] 未能保存行情发送进度: {e}", file=sys.stderr)
     else:
         print("  ℹ️ 消息①（行情）本场次已发送，断点续发仅推送消息②（要闻）...", file=sys.stderr)
     save_pending([clean_news])
@@ -2374,7 +2290,7 @@ def run_send() -> int:
         archive_dir=DRAFT_MARKET.parent / "archive",
         archive_filename=f"{sess_date}.txt",
     )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
+    notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time.time() - t0, 1)
     write_log(

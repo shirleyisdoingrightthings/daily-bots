@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from datetime import datetime as real_datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -313,7 +314,10 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             dm = tdir / "report_market.txt"
             dn = tdir / "report_news.txt"
             meta = tdir / "fetch_meta.json"
-            meta.write_text(json.dumps({"session_date": "2026-11-13", "fetch_date": "2026-11-13"}), encoding="utf-8")
+            meta.write_text(json.dumps({
+                "session": "2026-11-13",
+                "snapshot": {"session": "2026-11-13", "indices": "标普 500"},
+            }), encoding="utf-8")
             # Wrong title marker should be rejected by freshness/identity gate
             dm.write_text("<b>错误标题 · 2026-11-13</b>\n正文", encoding="utf-8")
             dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1">n</a>', encoding="utf-8")
@@ -350,6 +354,63 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
             archived_text = mock_arch.call_args[0][0]
             self.assertIn("&lt; 6000", archived_text)
+            self.assertEqual((tdir / ".last_session").read_text(encoding="utf-8"), "2026-11-13")
+            memory = json.loads((tdir / "market_memory.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(memory), 1)
+            self.assertEqual(memory[0]["session"], "2026-11-13")
+            self.assertEqual(memory[0]["indices"], "标普 500")
+
+    def test_news_retry_uses_original_fetch_time_and_sends_market_only_once(self):
+        us = self.us_mod
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            files = {"DRAFT_MARKET": "market.txt", "DRAFT_NEWS": "news.txt",
+                     "FETCH_META": "fetch_meta.json", "CACHE_FILE": "pending.json",
+                     "LAST_SESSION": ".last_session"}
+            for name, filename in files.items():
+                stack.enter_context(patch.object(us, name, root / filename))
+            for name in ("write_log", "save_pending", "record_sent_urls", "archive_and_sync_notion"):
+                stack.enter_context(patch.object(us, name))
+            stack.enter_context(patch.object(us, "already_ran_today", return_value=False))
+            stack.enter_context(patch.object(us, "FEISHU_WEBHOOK", "https://hook.local"))
+            stack.enter_context(patch.object(bot_utils, "datetime", _FakeDatetimeNov14))
+            stack.enter_context(patch.dict(os.environ, {"FORCE_RUN": ""}))
+            recent = _FakeDatetimeNov14.now().timestamp()
+            us.FETCH_META.write_text(json.dumps({"session": "2026-11-13"}), encoding="utf-8")
+            market = "美股收盘 · 2026-11-13"
+            news = '美股要闻 · 2026-11-13 <a href="https://example.com/n">新闻</a>'
+            us.DRAFT_MARKET.write_text(market, encoding="utf-8")
+            us.DRAFT_NEWS.write_text(news, encoding="utf-8")
+            os.utime(us.FETCH_META, (recent - 10,) * 2)
+            for path in (us.DRAFT_MARKET, us.DRAFT_NEWS):
+                os.utime(path, (recent,) * 2)
+            send = stack.enter_context(patch.object(us, "send_report",
+                                                    side_effect=[1, RuntimeError("timeout"), 1]))
+            self.assertEqual(us.run_send(), 1)
+            self.assertEqual(json.loads(us.FETCH_META.read_text())["market_sent_session"], "2026-11-13")
+            os.utime(us.FETCH_META, (recent + 30,) * 2)
+            self.assertEqual(us.run_send(), 0)
+            self.assertEqual([call.args[0] for call in send.call_args_list], [market, news, news])
+            self.assertEqual(us.LAST_SESSION.read_text(), "2026-11-13")
+
+    def test_stale_fetch_and_draft_rejected_even_if_their_business_dates_match(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bot_utils, "datetime", _FakeDatetimeNov14), patch.dict(os.environ, {"FORCE_RUN": ""}):
+            root = Path(tmp)
+            draft, meta = root / "draft.txt", root / "fetch_meta.json"
+            text = '日报 · 2026-11-13 <a href="https://example.com/n">新闻</a>'
+            draft.write_text(text, encoding="utf-8")
+            old = real_datetime(2026, 11, 13, 10).timestamp()
+            today = _FakeDatetimeNov14.now().timestamp()
+            for field, touched, written in (("fetch_date", today, today),
+                                            ("session", old, old), ("session", old, today)):
+                with self.subTest(field=field, draft=written):
+                    meta.write_text(json.dumps({field: "2026-11-13"}), encoding="utf-8")
+                    os.utime(meta, (touched,) * 2)
+                    os.utime(draft, (written,) * 2)
+                    ok, msg = bot_utils.validate_draft_freshness_and_identity(
+                        draft, text, fetch_meta_path=meta, webhook="https://hook.local")
+                    self.assertFalse(ok)
+                    self.assertIn("旧稿", msg)
 
     def test_us_stock_send_rejects_stale_session_date_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:

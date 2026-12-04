@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 
+from report_prefixes import MARKET_METRIC_LABELS, SOURCE_LINK_PREFIXES, STORY_METADATA_PREFIXES
 from _notion import TABLE_PAGE_WIDTH_PX
-from _notion.rich_text import _circled, _earliest_mmdd, _merge_same_day_events, _strip_tags_plain
+from _notion.rich_text import _circled, _earliest_mmdd, _merge_same_day_events, _spans_new_year, _strip_tags_plain
 
-_METRIC_PREFIXES = ("📈", "📊", "🧭", "📐", "💰", "💸", "🌍", "🌡", "🪙", "🇺🇸", "📅", "🍰")
+_METRIC_PREFIXES = tuple(MARKET_METRIC_LABELS)
 _WATCHLIST_LAYER_PREFIXES = ("⚡", "🔌", "🏗", "🧠", "🚀")
-_META_PREFIXES = ("Original:", "Original：", "🏷️", "🛠️", "👤", "原帖：", "原帖:", "原推：", "原推:", "素材：")
+_META_PREFIXES = (*STORY_METADATA_PREFIXES, *SOURCE_LINK_PREFIXES, "素材：")
 
 
 def _is_star_line(line: str) -> bool:
@@ -127,17 +128,18 @@ def _format_us_metric_cell(label: str, val: str) -> str:
         act_m = re.search(rf"当日宏观实际[:：]\s*(.+?){_ev_next}", val)
         earn_m = re.search(rf"财报预告[:：]\s*(.+?){_ev_next}", val)
         macro_m = re.search(rf"宏观日程[:：]\s*(.+?){_ev_next}", val)
+        spans_new_year = _spans_new_year(val)
         blocks_dated: list[tuple[tuple[int, int], str]] = []
         if act_m:
             blocks_dated.append(((0, 0), f"当日实际与休市：{act_m.group(1).strip()}"))
         if macro_m:
             m_items = [x.strip() for x in macro_m.group(1).split("|") if x.strip()]
             m_str = _merge_same_day_events(m_items, inner_sep="、", group_sep=" | ")
-            blocks_dated.append((_earliest_mmdd(m_str), f"宏观日程：{m_str}"))
+            blocks_dated.append((_earliest_mmdd(m_str, spans_new_year=spans_new_year), f"宏观日程：{m_str}"))
         if earn_m:
             e_items = [x.strip() for x in earn_m.group(1).split("|") if x.strip()]
             e_str = _merge_same_day_events(e_items, inner_sep="、", group_sep=" | ")
-            blocks_dated.append((_earliest_mmdd(e_str), f"财报预告：{e_str}"))
+            blocks_dated.append((_earliest_mmdd(e_str, spans_new_year=spans_new_year), f"财报预告：{e_str}"))
         if len(blocks_dated) >= 2:
             blocks_dated.sort(key=lambda x: x[0])
             return _num_lines([txt for _, txt in blocks_dated])

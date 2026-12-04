@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 import html
 import json
 import math
@@ -21,8 +22,10 @@ import re
 import sys
 import time
 import traceback
+import warnings
 import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,10 +34,16 @@ import requests
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "shared"))
+from market_context_cn import (
+    _extract_signal_and_focus,
+    _format_sector_block,
+)
+from _bot_core.delivery import send_with_pending
 from bot_utils import (
     DEFAULT_BROWSER_UA,
-    archive_and_sync_notion,
+    archive_and_sync_notion, notion_log_tag,
     atomic_json_write,
+    validate_raw_cache,
     emit_fetch_output,
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
@@ -45,8 +54,11 @@ from bot_utils import (
     make_logger,
     make_pending_saver,
     parallel_map,
+    retry_sleep,
     redact_secrets,
     sanitize_html,
+    select_a_share_draft,
+    validate_a_share_draft_session,
     send_feishu,
 )
 from quant_utils import (
@@ -68,7 +80,6 @@ LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 MARKET_MEMORY = BASE / "logs" / "market_memory.json"
 ARCHIVE_DIR = BASE / "logs" / "archive"
 MAX_MEMORY_DAYS = 5
-RAW_CACHE_TTL_SEC = 2 * 3600
 
 DRAFT_CN = BASE / "logs" / "report_cn.txt"
 US_BOT_DIR = REPO_ROOT / "us stock bot"
@@ -248,15 +259,8 @@ def _session_raw_cache_path(session_mode: str) -> Path:
 
 
 def _session_draft_path(session_mode: str) -> Path:
-    p = BASE / "logs" / f"report_cn_{session_mode}.txt"
-    if p.exists() and DRAFT_CN.exists():
-        try:
-            return p if p.stat().st_mtime >= DRAFT_CN.stat().st_mtime else DRAFT_CN
-        except OSError:
-            return p
-    if p.exists():
-        return p
-    return DRAFT_CN
+    return select_a_share_draft(BASE / "logs", DRAFT_CN, session_mode)
+
 
 
 _CN_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -266,11 +270,18 @@ def _fmt_cn_weekday(dt: datetime) -> str:
     return _CN_WEEKDAYS[dt.weekday()]
 
 
+def _is_cn_holiday(day: datetime) -> bool:
+    last_year = int(max(_CN_HOLIDAYS)[:4])
+    if day.year > last_year:
+        warnings.warn(f"A 股休市表仅覆盖至 {last_year} 年，{day.year} 年交易日仅按工作日估算")
+    return day.strftime("%Y-%m-%d") in _CN_HOLIDAYS
+
+
 def _next_cn_trading_day(ref_dt: datetime) -> datetime:
     """结合周末与 _CN_HOLIDAYS 向后推算下一个真实 A 股交易日（周五自动映射至下周一/节后首日）。"""
     cur = ref_dt + timedelta(days=1)
     for _ in range(15):
-        if cur.weekday() < 5 and cur.strftime("%Y-%m-%d") not in _CN_HOLIDAYS:
+        if cur.weekday() < 5 and not _is_cn_holiday(cur):
             return cur
         cur += timedelta(days=1)
     return ref_dt + timedelta(days=1)
@@ -280,7 +291,7 @@ def _prev_cn_trading_day(ref_dt: datetime) -> datetime:
     """结合周末与 _CN_HOLIDAYS 向前推算上一个真实 A 股交易日。"""
     cur = ref_dt - timedelta(days=1)
     for _ in range(15):
-        if cur.weekday() < 5 and cur.strftime("%Y-%m-%d") not in _CN_HOLIDAYS:
+        if cur.weekday() < 5 and not _is_cn_holiday(cur):
             return cur
         cur -= timedelta(days=1)
     return ref_dt - timedelta(days=1)
@@ -322,7 +333,7 @@ def fetch_gtimg_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
                 if attempt == 2:
                     print(f"[WARN] qt.gtimg.cn 批量请求重试 3 次均失败: {exc}", file=sys.stderr)
                 else:
-                    time.sleep(0.8 * (attempt + 1))
+                    retry_sleep(0.8 * (attempt + 1))
         if resp is None:
             return {}
         batch_out: dict[str, dict[str, Any]] = {}
@@ -460,40 +471,50 @@ def fetch_btc_realtime() -> dict[str, Any] | None:
     return None
 
 
+def _eastmoney_count(value: Any) -> int | None:
+    """东财计数字段可能为 "-"；保留真实零值，缺失时不参与统计。"""
+    digits = str(value).strip()
+    return int(digits) if digits.isascii() and digits.isdecimal() else None
+
+
 def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
     """通过东方财富免费接口拉取沪深北交易所零重叠真实涨跌平家数、自然涨停/跌停数、炸板数与最高连板高度（失败平滑回退空字典）。"""
-    res: dict[str, Any] = {}
     hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
     # 1) 交易所级精确涨跌平家数（上证 1.000001 + 深证 0.399001 + 北证 0.899050，零重复计数）
-    for attempt in range(2):
-        try:
-            u_br = (
-                "https://push2.eastmoney.com/api/qt/ulist.np/get"
-                "?fltt=2&secids=1.000001,0.399001,0.899050&fields=f12,f14,f104,f105,f106"
-            )
-            r = _direct_session().get(u_br, headers=hdrs, timeout=8)
-            r.raise_for_status()
-            diff = ((r.json() or {}).get("data") or {}).get("diff") or []
-            up_sum = sum(int(x.get("f104") or 0) for x in diff if isinstance(x, dict))
-            dn_sum = sum(int(x.get("f105") or 0) for x in diff if isinstance(x, dict))
-            fl_sum = sum(int(x.get("f106") or 0) for x in diff if isinstance(x, dict))
-            if up_sum + dn_sum >= 2000:
-                res["up"] = up_sum
-                res["down"] = dn_sum
-                res["flat"] = fl_sum
-                break
-        except Exception as exc:
-            if attempt == 1:
-                print(f"[WARN] 东财全市场宽度抓取失败: {exc}", file=sys.stderr)
-            else:
-                time.sleep(0.5)
+    def breadth():
+        res = {}
+        for attempt in range(2):
+            try:
+                u_br = (
+                    "https://push2.eastmoney.com/api/qt/ulist.np/get"
+                    "?fltt=2&secids=1.000001,0.399001,0.899050&fields=f12,f14,f104,f105,f106"
+                )
+                r = _direct_session().get(u_br, headers=hdrs, timeout=8)
+                r.raise_for_status()
+                diff = ((r.json() or {}).get("data") or {}).get("diff") or []
+                counts = [
+                    tuple(_eastmoney_count(row.get(field)) for field in ("f104", "f105", "f106"))
+                    for row in diff if isinstance(row, dict)
+                ]
+                valid = [(up, down, flat) for up, down, flat in counts if up is not None and down is not None]
+                up_sum = sum(up for up, _, _ in valid)
+                dn_sum = sum(down for _, down, _ in valid)
+                if up_sum + dn_sum >= 2000:
+                    res.update(up=up_sum, down=dn_sum, breadth_exchanges=len(valid))
+                    if all(flat is not None for _, _, flat in valid):
+                        res["flat"] = sum(flat for _, _, flat in valid)
+                    break
+            except Exception as exc:
+                if attempt == 1:
+                    print(f"[WARN] 东财全市场宽度抓取失败: {exc}", file=sys.stderr)
+                else:
+                    retry_sleep(0.5)
+
+        return res
 
     # 2) 自然涨停池（含最高连板 lbc）、跌停池、炸板池
-    for key, ep in (
-        ("zt", "getTopicZTPool"),
-        ("dt", "getTopicDTPool"),
-        ("zb", "getTopicZBPool"),
-    ):
+    def limits(key, ep):
+        res = {}
         try:
             u = (
                 f"https://push2ex.eastmoney.com/{ep}"
@@ -503,24 +524,35 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
             r = _direct_session().get(u, headers=hdrs, timeout=8)
             r.raise_for_status()
             d = (r.json() or {}).get("data") or {}
-            tc = d.get("tc")
+            tc = _eastmoney_count(d.get("tc"))
             if tc is not None:
-                res[key] = int(tc)
+                res[key] = tc
             if key == "zt":
                 pool = d.get("pool") or []
-                max_lbc = max((int(x.get("lbc") or 0) for x in pool if isinstance(x, dict)), default=0)
+                levels = (_eastmoney_count(x.get("lbc")) for x in pool if isinstance(x, dict))
+                max_lbc = max((level for level in levels if level is not None), default=0)
                 if max_lbc > 0:
                     res["max_lbc"] = max_lbc
         except Exception:
-            continue
+            pass
+        return res
+
+    jobs = [
+        breadth,
+        partial(limits, "zt", "getTopicZTPool"),
+        partial(limits, "dt", "getTopicDTPool"),
+        partial(limits, "zb", "getTopicZBPool"),
+    ]
+    res = {}
+    for result in parallel_map(lambda job: job(), jobs, max_workers=4, total_timeout=20, default={}):
+        res.update(result)
     return res
 
 
 def fetch_eastmoney_turnover_history() -> dict[str, float]:
     """通过东财 push2his 拉取最近 25 个交易日沪深两市（上证+深证）精确人民币成交额（亿元），用于计算真实前日环比与 20 日成交额均比。"""
     hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
-    by_market: dict[str, dict[str, float]] = {}
-    for secid in ("1.000001", "0.399001"):
+    def market_history(secid):
         u = (
             f"https://push2his.eastmoney.com/api/qt/stock/kline/get"
             f"?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56,f57"
@@ -538,15 +570,17 @@ def fetch_eastmoney_turnover_history() -> dict[str, float]:
                         amt_yi = _safe_float(parts[6]) / 1e8
                         if amt_yi > 0:
                             mp[parts[0].strip()] = amt_yi
-                by_market[secid] = mp
-                break
+                return mp
             except Exception as exc:
                 if attempt == 1:
                     print(f"[WARN] 东财两市历史成交额({secid})抓取失败: {exc}", file=sys.stderr)
                 else:
-                    time.sleep(0.4)
-    sh_mp = by_market.get("1.000001") or {}
-    sz_mp = by_market.get("0.399001") or {}
+                    retry_sleep(0.4)
+        return {}
+
+    sh_mp, sz_mp = parallel_map(
+        market_history, ["1.000001", "0.399001"], max_workers=2, total_timeout=20, default={}
+    )
     common_dates = sorted(set(sh_mp.keys()) & set(sz_mp.keys()))
     return {d: round(sh_mp[d] + sz_mp[d], 1) for d in common_dates}
 
@@ -597,8 +631,10 @@ def fetch_eastmoney_sectors_top3(
                     name = str(row.get("f14") or "").strip()
                     if not name or name in _PSEUDO_INDUSTRY_BLACKLIST:
                         continue
-                    up_n = int(row.get("f104") or 0)
-                    dn_n = int(row.get("f105") or 0)
+                    up_n = _eastmoney_count(row.get("f104"))
+                    dn_n = _eastmoney_count(row.get("f105"))
+                    if up_n is None or dn_n is None:
+                        continue
                     cnt = up_n + dn_n
                     amt_yi = _safe_float(row.get("f6")) / 1e8
                     pct = _safe_float(row.get("f3"))
@@ -628,11 +664,13 @@ def fetch_eastmoney_sectors_top3(
                 if attempt == 1:
                     print(f"[WARN] 东财行业榜(po={po})抓取失败: {exc}", file=sys.stderr)
                 else:
-                    time.sleep(0.5)
+                    retry_sleep(0.5)
         return []
 
-    gainers = _query_side(po=1, want_negative=False)
-    losers = _query_side(po=0, want_negative=True)
+    gainers, losers = parallel_map(
+        lambda po: _query_side(po, want_negative=(po == 0)), [1, 0],
+        max_workers=2, total_timeout=20, default=[],
+    )
     if not gainers and not losers:
         return None
     return {"gainers": gainers, "losers": losers}
@@ -1075,6 +1113,10 @@ def fetch_sina_telegraph(
     return [line for _, _, _, line in picked]
 
 
+def _is_month_end(day: datetime) -> bool:
+    return day.day == calendar.monthrange(day.year, day.month)[1]
+
+
 def _build_cn_macro_calendar_hints(now: datetime) -> list[str]:
     """根据国家统计局/央行法定月度发布窗口，提示未来 5 个自然日内即将公布的中国核心宏观数据。"""
     schedule = [
@@ -1086,8 +1128,6 @@ def _build_cn_macro_calendar_hints(now: datetime) -> list[str]:
         (15, "央行 MLF 续作操作 & 国家统计局宏观三驾马车（工业/消费/固投）"),
         (20, "央行 1 年期 / 5 年期 LPR 报价（09:00）"),
         (27, "国家统计局规模以上工业企业利润"),
-        (30, "国家统计局官方制造业 / 非制造业 PMI（月末 09:30）"),
-        (31, "国家统计局官方制造业 / 非制造业 PMI（月末 09:30）"),
     ]
     hints: list[str] = []
     seen_ev: set[str] = set()
@@ -1095,6 +1135,9 @@ def _build_cn_macro_calendar_hints(now: datetime) -> list[str]:
         d = now + timedelta(days=offset)
         day_num = d.day
         mmdd = d.strftime("%m-%d")
+        if _is_month_end(d):
+            tag = "今日" if offset == 0 else mmdd
+            hints.append(f"{tag} 国家统计局官方制造业 / 非制造业 PMI（月末 09:30）")
         for target_day, desc in schedule:
             if day_num == target_day and desc not in seen_ev:
                 seen_ev.add(desc)
@@ -1176,8 +1219,9 @@ def enrich_cn_macro_events(telegraph: list[str], today_str: str) -> list[str]:
     queries: list[tuple[str, str]] = []
     if dt.day in (20, 21, 22) and "LPR" not in blob:
         queries.append(("LPR报价", f"中国 央行 LPR 报价 1年期 5年期 贷款市场报价利率 {today_str[:7]}"))
-    if dt.day in (30, 31, 1) and "PMI" not in blob:
-        queries.append(("官方PMI", f"国家统计局 中国制造业采购经理指数 PMI {today_str[:7]}"))
+    if (_is_month_end(dt) or dt.day == 1) and "PMI" not in blob:
+        release = dt - timedelta(days=1) if dt.day == 1 else dt
+        queries.append(("官方PMI", f"国家统计局 中国制造业采购经理指数 PMI {release:%Y-%m}"))
     if not queries:
         return []
 
@@ -1270,7 +1314,7 @@ def _load_latest_us_report(
                     continue
 
     # 校验 report_news 与 report_market 日期一致性
-    m_dt = re.search(r"美股收盘\s*&\s*加密行情\s*·\s*(\d{4}-\d{2}-\d{2})", us_market)
+    m_dt = re.search(r"美股收盘\s*&\s*加密行情\s*·\s*(\d{4}-\d{2}-\d{2})", html.unescape(us_market))
     n_dt = re.search(r"美股要闻\s*·\s*(\d{4}-\d{2}-\d{2})", us_news)
     us_sess_date = m_dt.group(1) if m_dt else ""
     if us_sess_date and n_dt and n_dt.group(1) != us_sess_date:
@@ -1353,51 +1397,6 @@ def _format_memory_block(cn_list: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _extract_signal_and_focus(report_text: str) -> tuple[str, str]:
-    clean = re.sub(r"<[^>]+>", "", html.unescape(report_text))
-    sig, focus = "未知", "未知"
-    in_dashboard = False
-    for raw_line in clean.splitlines():
-        line = raw_line.strip().lstrip("·•- ")
-        if line.startswith("🎯"):
-            in_dashboard = True
-            continue
-        if in_dashboard and line.startswith(("🔥", "❄️", "⚡", "🔭")):
-            in_dashboard = False
-        if not in_dashboard and sig != "未知" and focus != "未知":
-            continue
-        line_no_em = re.sub(r"^(?:[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\s])+", "", line).strip()
-        if sig == "未知" and line_no_em.startswith(("信号灯与", "信号灯状态", "大盘信号灯", "早盘信号灯")):
-            sig = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:90]
-        elif (in_dashboard or focus == "未知") and (
-            line_no_em.startswith(("相对强弱关注", "早盘重点关注", "重点关注", "关注方向"))
-            or ("重点关注" in line_no_em[:16])
-        ):
-            focus = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:110]
-    return sig, focus
-
-
-def _format_sector_block(title: str, sec_list: list[dict[str, Any]], is_gainer: bool) -> list[str]:
-    lines = [f"\n{title}"]
-    role_label = "板块内涨幅 Top 3" if is_gainer else "板块内跌幅 Top 3"
-    for i, sec in enumerate(sec_list, 1):
-        amt_tag = f" | 样本成交 {sec['amount_yi']:.1f} 亿" if sec.get("amount_yi") else ""
-        lines.append(f"\n{i}. 【{sec['name']}】 板块均幅：{sec['pct']:+.2f}%{amt_tag}")
-        stocks = sec.get("stocks") or []
-        if stocks:
-            lines.append(f"   {role_label}：")
-            for st in stocks:
-                extra = f" | 换手 {st['turnover']:.2f}%" if st.get("turnover") else ""
-                lines.append(
-                    f"   · {st['name']} ({st['code']})：{st['last']:.2f} ({st['pct']:+.2f}%) | 成交 {st['amount_yi']:.1f} 亿{extra}"
-                )
-        elif sec.get("up") is not None:
-            lines.append(f"   · 板块内上涨 {sec['up']} 只 / 下跌 {sec['down']} 只（东财全行业参考）")
-        else:
-            lines.append("   · （注：核心成分股中无符合该方向的标的）")
-    return lines
-
-
 def _session_ran_today(log_file: Path, session_mode: str) -> bool:
     if os.getenv("FORCE_RUN") == "1" or not log_file.exists():
         return False
@@ -1437,10 +1436,10 @@ def _check_fetch_guards(session_mode: str, now: datetime) -> int | None:
         print("=== SKIP_ALREADY_RAN ===")
         return 0
 
-    today_str = now.strftime("%Y-%m-%d")
-    if (now.weekday() >= 5 or today_str in _CN_HOLIDAYS) and os.getenv("FORCE_RUN") != "1":
+    holiday = _is_cn_holiday(now)
+    if (now.weekday() >= 5 or holiday) and os.getenv("FORCE_RUN") != "1":
         print("=== SKIP_NON_TRADING_DAY ===")
-        reason = "法定节假日" if today_str in _CN_HOLIDAYS else "周末非交易日"
+        reason = "法定节假日" if holiday else "周末非交易日"
         write_log("WARN", f"{reason}（{session_mode}），未出稿", metrics={"session": session_mode})
         return 0
     return None
@@ -1565,7 +1564,8 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
 
     exa_catalyst_block = ""
     exa_macro_lines: list[str] = []
-    if exa_enrich_enabled(default_enabled=True):
+    if exa_enrich_enabled():
+        jobs = [partial(enrich_cn_macro_events, telegraph, today_str)]
         if session_mode == "close":
             uncovered = _select_uncovered_a_share_movers(
                 cn_pool_sectors, telegraph, max_total=5, all_quotes=quotes
@@ -1576,17 +1576,15 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
                     + "、".join(f"{u['name']}({u['pct_change']})" for u in uncovered),
                     file=sys.stderr,
                 )
-                confirmed = exa_agent_verify_catalysts(
-                    uncovered,
-                    market_label="中国A股",
-                    session_date=today_str,
-                    max_entities=5,
-                )
-                exa_catalyst_block = format_exa_catalyst_block(
-                    confirmed,
-                    title="【六、🔍 Exa Agent A股异动个股定向催化核查（仅保留权威公告与一线合规媒体交叉验证）】",
-                )
-        exa_macro_lines = enrich_cn_macro_events(telegraph, today_str)
+                jobs.append(partial(exa_agent_verify_catalysts, uncovered, market_label="中国A股",
+                                    session_date=today_str, max_entities=5))
+        results = parallel_map(lambda job: job(), jobs, max_workers=2, total_timeout=195, default=[],
+                               on_error=lambda _, exc: print(f"[WARN] Exa 补盲失败: {exc}", file=sys.stderr))
+        exa_macro_lines = results[0]
+        if len(results) == 2:
+            exa_catalyst_block = format_exa_catalyst_block(
+                results[1], title="【六、🔍 Exa Agent A股异动个股定向催化核查（仅保留权威公告与一线合规媒体交叉验证）】",
+            )
 
     payload: dict[str, Any] = {
         "date_str": today_str,
@@ -1830,20 +1828,24 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
         if session_mode == "premarket"
         else "【二、🇨🇳 A股今日核心指数、微观结构宽度与 255 日量化技术诊断（MA20/50/200 · HV20 · Z_vol · CLV · RVOL · RSI14 · 布林%B）】"
     )
-    breadth_real_str = ""
+    br_parts = []
     if em_breadth.get("up") is not None:
-        br_parts = [f"全市场真实宽度 {em_breadth['up']} 涨 / {em_breadth['down']} 跌"]
-        if em_breadth.get("zt") is not None:
-            lbc_s = f"（最高 {em_breadth['max_lbc']} 连板）" if em_breadth.get("max_lbc") else ""
-            br_parts.append(f"自然涨停 {em_breadth['zt']} 家{lbc_s}")
-        if em_breadth.get("dt") is not None:
-            br_parts.append(f"跌停 {em_breadth['dt']} 家")
-        if em_breadth.get("zb") is not None:
-            zt_n = em_breadth.get("zt", 0)
-            zb_n = em_breadth["zb"]
-            seal_rate = (zt_n / (zt_n + zb_n) * 100.0) if (zt_n + zb_n) > 0 else 0.0
-            br_parts.append(f"炸板 {zb_n} 家（封板率 {seal_rate:.0f}%）")
-        breadth_real_str = " | ".join(br_parts)
+        exchanges = em_breadth.get("breadth_exchanges", 3)
+        label = "全市场真实宽度" if exchanges == 3 else f"部分市场宽度（{exchanges}/3 家交易所）"
+        br_parts.append(f"{label} {em_breadth['up']} 涨 / {em_breadth['down']} 跌")
+    if em_breadth.get("zt") is not None:
+        lbc_s = f"（最高 {em_breadth['max_lbc']} 连板）" if em_breadth.get("max_lbc") else ""
+        br_parts.append(f"自然涨停 {em_breadth['zt']} 家{lbc_s}")
+    if em_breadth.get("dt") is not None:
+        br_parts.append(f"跌停 {em_breadth['dt']} 家")
+    if em_breadth.get("zb") is not None:
+        zt_n = em_breadth.get("zt")
+        zb_n = em_breadth["zb"]
+        rate = ""
+        if zt_n is not None and zt_n + zb_n > 0:
+            rate = f"（封板率 {zt_n / (zt_n + zb_n):.0%}）"
+        br_parts.append(f"炸板 {zb_n} 家{rate}")
+    breadth_real_str = " | ".join(br_parts)
 
     bond_str = " | ".join(
         f"{lbl} {quotes[c]['last']:.3f} ({quotes[c]['pct_str']})"
@@ -2008,34 +2010,9 @@ def _is_raw_cache_valid(
     session_mode: str,
     now: datetime,
 ) -> tuple[bool, str]:
-    if not isinstance(cache_data, dict):
-        return False, "缓存格式非法"
-    if cache_data.get("date_str") != today_str:
-        return False, f"日期不匹配({cache_data.get('date_str')} != {today_str})"
-    if cache_data.get("session_mode") != session_mode:
-        return False, f"session不匹配({cache_data.get('session_mode')} != {session_mode})"
-    if not isinstance(cache_data.get("quotes"), dict):
-        return False, "缺少 quotes 字段"
-
-    ts_val = cache_data.get("fetched_at_ts")
-    if isinstance(ts_val, (int, float)):
-        age = time.time() - float(ts_val)
-    else:
-        raw_iso = cache_data.get("fetched_at")
-        if not isinstance(raw_iso, str) or not raw_iso.strip():
-            return False, "缺少 fetched_at 时间戳"
-        try:
-            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return False, "fetched_at 无法解析"
-        if dt.tzinfo is not None:
-            age = time.time() - dt.timestamp()
-        else:
-            age = (now - dt).total_seconds()
-
-    if age >= RAW_CACHE_TTL_SEC:
-        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
-    return True, ""
+    return validate_raw_cache(
+        cache_data, today_str, {"quotes": dict}, identity={"session_mode": session_mode}, now=now,
+    )
 
 
 def run_fetch(session_mode: str) -> int:
@@ -2092,20 +2069,7 @@ def run_render(session_mode: str) -> int:
     return _render_from_payload(cache_data, now=now)
 
 
-def _validate_draft_session(text_cn: str, sess_mode: str) -> tuple[bool, str]:
-    """硬闸门：校验草稿标题与目标场次严格匹配，杜绝晚盘重发早盘稿污染飞书与 Notion。"""
-    head = "\n".join(text_cn.splitlines()[:5])
-    if sess_mode == "premarket":
-        if "收盘复盘" in head and "开盘前瞻" not in head:
-            return False, "草稿标题为《收盘复盘》，与目标场次 premarket 不匹配，已拦截发送"
-        if "开盘前瞻" not in head:
-            return False, "premarket 草稿缺少《开盘前瞻》标题，已拦截发送"
-    elif sess_mode == "close":
-        if "开盘前瞻" in head and "收盘复盘" not in head:
-            return False, "草稿标题为《开盘前瞻》，与目标场次 close 不匹配，已拦截发送"
-        if "收盘复盘" not in head:
-            return False, "close 草稿缺少《收盘复盘》标题，已拦截发送"
-    return True, ""
+_validate_draft_session = validate_a_share_draft_session
 
 
 def run_send(session_override: str | None = None) -> int:
@@ -2134,9 +2098,13 @@ def run_send(session_override: str | None = None) -> int:
         return 1
 
     # 校验草稿新鲜度（非强制模式下草稿必须不早于本次 fetch 元数据）
-    if os.getenv("FORCE_RUN") != "1" and meta_path.exists():
+    if os.getenv("FORCE_RUN") != "1":
         try:
-            if draft_path.stat().st_mtime + 2.0 < meta_path.stat().st_mtime:
+            draft_mtime = draft_path.stat().st_mtime
+            if datetime.fromtimestamp(draft_mtime).date() != datetime.now().date():
+                write_log("FAIL", f"A股草稿非今日更新（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
+                return 1
+            if meta_path.exists() and draft_mtime + 2.0 < meta_path.stat().st_mtime:
                 write_log(
                     "FAIL",
                     f"草稿 {draft_path.name} 早于本次 fetch 快照（疑似旧场次残留草稿，{sess_mode}），已拦截发送",
@@ -2158,7 +2126,11 @@ def run_send(session_override: str | None = None) -> int:
 
     snap = meta.get("snapshot") or {}
     rtype = {"premarket": "开盘前瞻", "close": "收盘复盘"}.get(sess_mode, "收盘复盘")
-    doc_date = datetime.now().strftime("%Y-%m-%d") if sess_mode == "premarket" else (snap.get("date") or datetime.now().strftime("%Y-%m-%d"))
+    today = datetime.now().strftime("%Y-%m-%d")
+    doc_date = today if sess_mode == "premarket" else (snap.get("date") or today)
+    if os.getenv("FORCE_RUN") != "1" and doc_date != today:
+        write_log("FAIL", f"A股快照日期({doc_date})与今日({today})不一致（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
+        return 1
     draft_date = extract_report_date(text_cn)
     if os.getenv("FORCE_RUN") != "1" and draft_date and draft_date != doc_date:
         write_log(
@@ -2169,13 +2141,18 @@ def run_send(session_override: str | None = None) -> int:
         return 1
 
     clean_cn = sanitize_html(text_cn)
-    save_pending([clean_cn])
-
     print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
     secret_cn = os.getenv("FEISHU_SECRET_CN", "")
-    sent_cn = send_feishu(clean_cn, webhook, secret=secret_cn)
+    sent_cn = send_with_pending(
+        clean_cn,
+        save_pending=save_pending,
+        send=lambda report: send_feishu(report, webhook, secret=secret_cn),
+        cache_file=CACHE_FILE,
+        on_error=lambda err: write_log("FAIL", f"{err} ({sess_mode})", metrics={"session": sess_mode}),
+    )
+    if sent_cn is None:
+        return 1
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
-    CACHE_FILE.unlink(missing_ok=True)
 
     try:
         if sess_mode == "close" and snap and snap.get("cn") and not (meta.get("metrics") or {}).get("intraday_snapshot"):
@@ -2201,7 +2178,7 @@ def run_send(session_override: str | None = None) -> int:
         archive_filename=f"{doc_date}_{sess_mode}.txt",
         report_type=rtype,
     )
-    notion_tag = " | Notion ✓" if notion_meta.get("notion_ok") else " | Notion ⚠️"
+    notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time.time() - t0, 1)
     write_log(

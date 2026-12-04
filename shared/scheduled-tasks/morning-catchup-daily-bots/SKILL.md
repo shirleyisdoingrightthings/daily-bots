@@ -38,7 +38,7 @@ python3 run.py prefetch morning-catchup
 ```bash
 python3 run.py us-stock send --async-notion
 ```
-命令退出 `0` 时会自动打印 `us stock bot/logs/run.log` 末行 `[OK]` 状态，且 `us stock bot/logs/report_market.txt` 与 `report_news.txt` 已落盘就绪，随即**立即进入第二棒**。
+命令退出 `0` 时会自动打印 `us stock bot/logs/run.log` 末行 `[OK]` 状态，且 `us stock bot/logs/report_market.txt` 与 `report_news.txt` 已落盘就绪，随即**立即进入第二棒**。若行情已推送而要闻失败，当日直接重试同一条 send 命令，不重新 fetch。后台 Notion 任务的完成状态由 health / reconcile 单独核查。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 第二棒（紧接第一棒，09:30 前完成）：🇨🇳 A股开盘前瞻（`a-share-bot`）

@@ -69,7 +69,7 @@ def build_bot_env(
 
     def _merge(pairs: dict[str, str]) -> None:
         for k, v in pairs.items():
-            if k not in env:
+            if k not in env and v.strip():
                 env[k] = v
 
     # 1. Bot 局部 .env

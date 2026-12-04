@@ -32,6 +32,28 @@ import builder_report as br
 
 
 class TestBotUtilsCoreUpgrades(unittest.TestCase):
+    def test_failed_atomic_replace_keeps_previous_json_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            bu.atomic_json_write(path, {"value": 1})
+            with patch.object(os, "replace", side_effect=OSError("write failed")):
+                with self.assertRaises(OSError):
+                    bu.atomic_json_write(path, {"value": 2})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"value": 1})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_ledger_republishing_replaces_one_bots_links_only(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.json"
+            for bot, url in [("news", "https://example.org/old"), ("builder", "https://example.org/keep"),
+                             ("news", "https://twitter.com/Test/status/123?tracking=1")]:
+                bu.record_daily_ledger(bot, "", [url], date_str=today, ledger_path=path)
+            day = bu.load_daily_ledger(date_str=today, ledger_path=path)
+            self.assertEqual(day["urls"], {"https://example.org/keep", "https://x.com/test/status/123"})
+            self.assertEqual(day["x_status_ids"], {"123"})
+            self.assertEqual({entry["bot"] for entry in day["entries"]}, {"news", "builder"})
+
     def test_redact_secrets_masks_feishu_webhook_token(self):
         raw = "ConnectionError: Max retries exceeded with url: /open-apis/bot/v2/hook/00000000-fake-test-token-1234 (Caused by...)"
         redacted = bu.redact_secrets(raw)
@@ -478,6 +500,17 @@ class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
         with patch.object(bu.requests, "Session", return_value=mock_sess):
             self.assertFalse(bu._probe("http://127.0.0.1:1082"))
 
+    def test_proxy_preserves_credentials_and_ipv6_and_probes_default_port(self):
+        configured = "http://user:p%40ss@[::1]"
+        expected = configured + ":12450"
+        with patch.object(bu, "_probe", side_effect=lambda url, timeout: url == expected) as probe, contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(bu.resolve_proxy(configured, candidates=("12450",)), (expected, True))
+            self.assertEqual([c.args[0] for c in probe.call_args_list], [configured, expected])
+            self.assertNotIn("p%40ss", output.getvalue())
+        with patch.object(bu, "_probe", return_value=True) as probe:
+            self.assertEqual(bu.resolve_proxy("https://corp.example"), ("https://corp.example", False))
+            probe.assert_called_once_with("https://corp.example", 5)
+
     def test_get_thread_session_is_isolated_per_thread_and_reused_within_thread(self):
         from concurrent.futures import ThreadPoolExecutor
 
@@ -649,15 +682,13 @@ class TestParallelFetchHardening(unittest.TestCase):
             headers={"Content-Type": "text/html; charset=utf-8"},
             encoding="utf-8",
         )
+        mock_resp.is_redirect = False
         mock_resp.iter_content.side_effect = _trickle_chunks
         mock_cm = MagicMock()
         mock_cm.__enter__.return_value = mock_resp
         mock_cm.__exit__.return_value = False
-        mock_sess = MagicMock()
-        mock_sess.get.return_value = mock_cm
-
         with patch.object(bu, "time", _FakeTime()), \
-             patch.object(bu, "get_thread_session", return_value=mock_sess):
+             patch("_bot_core.network._open_article", return_value=mock_cm):
             txt = bu.fetch_article_text("https://example.com/slow-stream", timeout=10, min_chars=50)
 
         self.assertEqual(chunks_pulled[0], 2)
@@ -677,7 +708,7 @@ class TestParallelFetchHardening(unittest.TestCase):
 
         mock_resp.iter_content.side_effect = _stalled_first_chunk
         with patch.object(bu, "time", _FakeTime()), \
-             patch.object(bu, "get_thread_session", return_value=mock_sess):
+             patch("_bot_core.network._open_article", return_value=mock_cm):
             txt2 = bu.fetch_article_text("https://example.com/stalled", timeout=10, min_chars=50)
 
         self.assertEqual(stalled_pulled[0], 1)

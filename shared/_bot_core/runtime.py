@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,11 +35,13 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 _SECRET_URL_RE = re.compile(r"(/open-apis/bot/v2/hook/)[A-Za-z0-9_-]+")
-_SECRET_USERINFO_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
+_SECRET_USERINFO_RE = re.compile(r"((?:https?|socks(?:4a?|5h?))://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
 _SECRET_BEARER_RE = re.compile(
     r"(Authorization\s*:\s*Bearer\s+|Bearer\s+)[A-Za-z0-9._~+/-]+=*",
     re.IGNORECASE,
 )
+_SECRET_HEADER_RE = re.compile(r"""(\bx-api-key['"]?\s*[:=]\s*['"]?)[^,\s'";}]+""", re.IGNORECASE)
+_NOTION_TOKEN_RE = re.compile(r"\b(?:ntn_|secret_)[A-Za-z0-9_-]+")
 _SECRET_QUERY_RE = re.compile(
     r"([?&](?:exaApiKey|api_key|apikey|token)=)[^&\s'\"]+",
     re.IGNORECASE,
@@ -59,7 +62,20 @@ def redact_secrets(text: str) -> str:
     s = _SECRET_USERINFO_RE.sub(r"\1***:***@", s)
     s = _SECRET_BEARER_RE.sub(r"\1***", s)
     s = _SECRET_QUERY_RE.sub(r"\1***", s)
-    return s
+    s = _SECRET_HEADER_RE.sub(r"\1***", s)
+    return _NOTION_TOKEN_RE.sub("***", s)
+
+
+def _safe_metric(value):
+    if isinstance(value, dict):
+        return {
+            key: "***" if str(key).lower() in {"x-api-key", "authorization", "api_key", "token", "password"}
+            else _safe_metric(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_safe_metric(item) for item in value]
+    return redact_secrets(value) if isinstance(value, str) else value
 
 
 def atomic_write_text(path, text: str) -> Path:
@@ -89,43 +105,39 @@ def atomic_json_write(path, data, *, indent=2) -> Path:
     return bu_attr("atomic_write_text", atomic_write_text)(path, payload)
 
 
-def atomic_json_update(path, mutator, *, indent=None):
-    """使用独立 .lock 文件锁 + 临时文件 os.replace 原子更新 JSON 状态文件。
-
-    mutator(data) 接收已读取的 JSON 对象（不存在/损坏时为 {}），返回待写回的新对象。
-    """
+@contextmanager
+def _file_lock(path: Path):
+    """Lock a stable companion file, shared by writers even when path is replaced."""
     fcntl_mod = bu_attr("fcntl", fcntl)
     msvcrt_mod = bu_attr("msvcrt", msvcrt)
-    json_write_fn = bu_attr("atomic_json_write", atomic_json_write)
-
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = p.parent / f".{p.name}.lock"
-    with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f".{path.name}.lock").open("a+b") as lock_fh:
         if fcntl_mod is not None:
             fcntl_mod.flock(lock_fh.fileno(), fcntl_mod.LOCK_EX)
         elif msvcrt_mod is not None:
-            try:
-                msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_LOCK, 1)
-            except OSError:
-                pass
+            lock_fh.seek(0)
+            msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_LOCK, 1)
         try:
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-            new_data = mutator(data)
-            json_write_fn(p, new_data, indent=indent)
-            return new_data
+            yield
         finally:
             if fcntl_mod is not None:
                 fcntl_mod.flock(lock_fh.fileno(), fcntl_mod.LOCK_UN)
             elif msvcrt_mod is not None:
-                try:
-                    lock_fh.seek(0)
-                    msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_UNLCK, 1)
-                except OSError:
-                    pass
+                lock_fh.seek(0)
+                msvcrt_mod.locking(lock_fh.fileno(), msvcrt_mod.LK_UNLCK, 1)
+
+
+def atomic_json_update(path, mutator, *, indent=None):
+    """Read, mutate and atomically replace a state file under one cross-process lock."""
+    p = Path(path)
+    with _file_lock(p):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            data = {}
+        new_data = mutator(data)
+        bu_attr("atomic_json_write", atomic_json_write)(p, new_data, indent=indent)
+        return new_data
 
 
 def with_retry(max_retries: int = 3, base_delay: float = 5,
@@ -178,6 +190,11 @@ def already_ran_today(log_file, ok_marker: str = "[OK]") -> bool:
     return False
 
 
+def append_jsonl_record(path: Path, record: dict) -> None:
+    with _file_lock(path), path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(_safe_metric(record), ensure_ascii=False) + "\n")
+
+
 def make_logger(log_file, jsonl_file):
     """返回绑定到指定路径的 write_log(status, message, metrics=None)。
 
@@ -193,15 +210,12 @@ def make_logger(log_file, jsonl_file):
         safe_msg = redact_fn(message)
         ts = dt_cls.now().strftime("%Y-%m-%d %H:%M")
         line = f"{ts}  [{status}]  {safe_msg}\n"
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "a", encoding="utf-8") as f:
+        with _file_lock(log_file), log_file.open("a", encoding="utf-8") as f:
             f.write(line)
         print(line, end="")
         if metrics:
-            jsonl_file.parent.mkdir(parents=True, exist_ok=True)
             record = {"ts": ts, "status": status, "msg": safe_msg, **metrics}
-            with open(jsonl_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            append_jsonl_record(jsonl_file, record)
 
     return write_log
 
@@ -303,9 +317,9 @@ ARCHIVE_RETENTION_DAYS = 7
 _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?!\d)")
 
 
-def _resolve_retention_days(env_name: str, default: int) -> int:
+def _resolve_retention_days(env_name: str, default: int, env: dict[str, str] | None) -> int:
     os_mod = bu_attr("os", os)
-    raw = (os_mod.getenv(env_name) or "").strip()
+    raw = ((os_mod.environ if env is None else env).get(env_name) or "").strip()
     if raw:
         try:
             return max(1, int(raw))
@@ -314,14 +328,14 @@ def _resolve_retention_days(env_name: str, default: int) -> int:
     return max(1, int(default))
 
 
-def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS) -> int:
+def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS, *, env: dict[str, str] | None = None) -> int:
     """解析 run.log / run.jsonl 保留天数（读取 BOT_LOG_RETENTION_DAYS，默认 15 天，最小 1 天）。"""
-    return _resolve_retention_days("BOT_LOG_RETENTION_DAYS", default)
+    return _resolve_retention_days("BOT_LOG_RETENTION_DAYS", default, env)
 
 
-def resolve_archive_retention_days(default: int = ARCHIVE_RETENTION_DAYS) -> int:
+def resolve_archive_retention_days(default: int = ARCHIVE_RETENTION_DAYS, *, env: dict[str, str] | None = None) -> int:
     """解析 logs/archive/*.txt 本地归档保留天数（读取 BOT_ARCHIVE_RETENTION_DAYS，默认 7 天，最小 1 天）。"""
-    return _resolve_retention_days("BOT_ARCHIVE_RETENTION_DAYS", default)
+    return _resolve_retention_days("BOT_ARCHIVE_RETENTION_DAYS", default, env)
 
 
 def prune_bot_logs(
@@ -358,49 +372,51 @@ def prune_bot_logs(
     run_log_removed = 0
     run_log = ldir / "run.log"
     if run_log.is_file():
-        lines = run_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-        kept_lines: list[str] = []
-        keep_current = True
-        for line in lines:
-            m = _ISO_DATE_PREFIX_RE.match(line)
-            if m:
-                keep_current = m.group(1) >= cutoff_str
-            if keep_current:
-                kept_lines.append(line)
-            else:
-                run_log_removed += 1
-        if run_log_removed > 0 and not dry_run:
-            body = "".join(kept_lines)
-            if body and not body.endswith("\n"):
-                body += "\n"
-            write_text_fn(run_log, body)
+        with nullcontext() if dry_run else _file_lock(run_log):
+            lines = run_log.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            kept_lines: list[str] = []
+            keep_current = True
+            for line in lines:
+                m = _ISO_DATE_PREFIX_RE.match(line)
+                if m:
+                    keep_current = m.group(1) >= cutoff_str
+                if keep_current:
+                    kept_lines.append(line)
+                else:
+                    run_log_removed += 1
+            if run_log_removed > 0 and not dry_run:
+                body = "".join(kept_lines)
+                if body and not body.endswith("\n"):
+                    body += "\n"
+                write_text_fn(run_log, body)
 
     run_jsonl_removed = 0
     run_jsonl = ldir / "run.jsonl"
     if run_jsonl.is_file():
-        kept_jsonl: list[str] = []
-        for raw_line in run_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            row_date = ""
-            try:
-                obj = json.loads(stripped)
-            except Exception:
-                obj = None
-            if isinstance(obj, dict):
-                for key in ("ts", "notion_date"):
-                    cand = str(obj.get(key) or "").strip()
-                    m = _ISO_DATE_PREFIX_RE.match(cand)
-                    if m:
-                        row_date = m.group(1)
-                        break
-            if row_date and row_date < cutoff_str:
-                run_jsonl_removed += 1
-            else:
-                kept_jsonl.append(stripped)
-        if run_jsonl_removed > 0 and not dry_run:
-            write_text_fn(run_jsonl, ("\n".join(kept_jsonl) + "\n") if kept_jsonl else "")
+        with nullcontext() if dry_run else _file_lock(run_jsonl):
+            kept_jsonl: list[str] = []
+            for raw_line in run_jsonl.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                row_date = ""
+                try:
+                    obj = json.loads(stripped)
+                except Exception:
+                    obj = None
+                if isinstance(obj, dict):
+                    for key in ("ts", "notion_date"):
+                        cand = str(obj.get(key) or "").strip()
+                        m = _ISO_DATE_PREFIX_RE.match(cand)
+                        if m:
+                            row_date = m.group(1)
+                            break
+                if row_date and row_date < cutoff_str:
+                    run_jsonl_removed += 1
+                else:
+                    kept_jsonl.append(stripped)
+            if run_jsonl_removed > 0 and not dry_run:
+                write_text_fn(run_jsonl, ("\n".join(kept_jsonl) + "\n") if kept_jsonl else "")
 
     archive_removed = 0
     archive_dir = ldir / "archive"

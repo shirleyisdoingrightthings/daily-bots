@@ -36,10 +36,13 @@ _SHARED_DIR = str(Path(__file__).resolve().parent)
 if _SHARED_DIR not in sys.path:
     sys.path.insert(0, _SHARED_DIR)
 
+from _bot_core.raw_cache import validate_raw_cache  # noqa: E402, F401
 from _bot_core.delivery import (  # noqa: E402, F401
-    archive_and_sync_notion,
+    archive_and_sync_notion, notion_log_tag,
     deliver_report,
     extract_report_date,
+    select_a_share_draft,
+    validate_a_share_draft_session,
     send_x_linked_report,
     validate_draft_freshness_and_identity,
 )
@@ -144,6 +147,8 @@ from _bot_core.network import (  # noqa: E402, F401
     fetch_rss,
     get_thread_session,
     parallel_map,
+    remaining_timeout,
+    retry_sleep,
     proxy_ok,
     resolve_proxy,
     resolve_proxy_cached,

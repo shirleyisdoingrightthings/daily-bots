@@ -16,7 +16,7 @@
 
 1. **Agent 调度配置**：将调度器的工作区根目录指向本仓库根目录，并指向对应 `SKILL.md`。
 2. **密钥与环境变量**：推荐使用仓库根目录 `.env`（复制自 [`.env.example`](../../.env.example)）；在 macOS 上亦可通过 LaunchAgent plist 存放环境变量（模板见 [`docs/launchd-env.plist.example`](../../docs/launchd-env.plist.example)，并在本地 `shared/.env` 中配置 `BOT_PLIST_PREFIX`）。
-3. **轻量化健康检查（可选，仅 Level 1 新鲜草稿瞬时故障重发）**：
+3. **轻量化健康检查（可选，仅 Level 1 新鲜草稿瞬时故障重发）**：A 股重发核对当日稿件标题与目标场次，重复巡检按日期累计成功天数。
    - 每日 `10:00`：`python3 run.py chain-health`（按序巡检 `ai-news` → `ai-builder` → `github-hn`）
    - 周二至周六 `11:00`：`python3 run.py health us-stock`
    - 工作日 `17:15`：`python3 run.py health a-share --session close`

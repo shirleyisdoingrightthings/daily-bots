@@ -158,7 +158,9 @@ def exa_agent_verify_catalysts(
         json_body=payload,
         timeout=30,
         session=session,
-        retries=2,
+        # A lost response may already have created a billable run.
+        retries=0,
+        allow_redirects=False,
         op_name="Exa Agent 创建任务",
     )
     if create_resp is None:
@@ -299,7 +301,7 @@ def format_exa_catalyst_block(
         return ""
     lines = [
         title,
-        "（写稿说明：以下条目由 Exa Agent 定向交叉核实并确认，可直接作为对应板块与焦点异动股的催化归因；未列于此且 RSS/电报亦无提及的个股，继续按规范写「未见明确催化」。）",
+        "（写稿说明：以下条目由 Exa Agent 定向交叉核实并确认，可直接作为对应板块与焦点异动股的催化归因；未列于此的个股须以其他素材为依据，并按对应市场的写稿规范处理缺失消息。）",
     ]
     for it in items:
         sym = it.get("symbol", "")

@@ -13,6 +13,7 @@ from contextlib import ExitStack, redirect_stdout
 from datetime import datetime as real_datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 SHARED_DIR = Path(__file__).resolve().parent.parent
 BOTS_DIR = SHARED_DIR.parent
@@ -219,6 +220,56 @@ class _FakeCloseDatetime(real_datetime):
 
 
 class TestUSStockFetchCharacterization(unittest.TestCase):
+    def test_session_date_excludes_24h_assets_and_accepts_cash_etf(self):
+        quotes = {"XAU=": {"last_time": "2026-11-30T02:00:00Z"},
+                  "@LCO.1": {"last_time": "2026-11-30T02:00:00Z"}}
+        self.assertEqual(sr.session_date(quotes), "")
+        quotes["XLK"] = {"last_time": "2026-11-27 16:00:00"}
+        self.assertEqual(sr.session_date(quotes), "2026-11-27")
+        quotes[".SPX"] = {"last_time": "2026-11-30T16:00:00-0500"}
+        self.assertEqual(sr.session_date(quotes), "2026-11-30")
+
+    def test_unchanged_and_missing_are_excluded_from_directional_rankings(self):
+        data = _make_us_gather_data()
+        for ticker, change in (("NVDA", "UNCH"), ("AAPL", "N/A"), ("MSFT", "-1%"), ("AMZN", "+1%")):
+            data["quotes"][ticker]["change_pct"] = change
+        with patch.object(sr, "WATCHLIST", ["NVDA", "AAPL", "MSFT", "AMZN"]), \
+             patch.object(sr, "_format_us_memory_block", return_value=""):
+            ctx = sr.build_context(data)
+        gainers = ctx.split("【全市场焦点个股涨幅前 8】\n")[1].split("----------------")[0]
+        losers = ctx.split("【全市场焦点个股跌幅前 8】\n")[1].split("----------------")[0]
+        self.assertEqual([line.split(":")[0] for line in gainers.splitlines()], ["AMZN"])
+        self.assertEqual([line.split(":")[0] for line in losers.splitlines()], ["MSFT"])
+        self.assertEqual(sr._pct(data["quotes"]["NVDA"]), 0)
+        self.assertIsNone(sr._num("UNCH"))
+
+    def test_expired_calendars_warn_on_cross_year_lookahead(self):
+        with patch.object(sr, "parallel_map", return_value=[]):
+            alerts = sr.fetch_financial_events("2027-12-30")["holiday_alerts"]
+        self.assertTrue(any("仅覆盖至 2027" in a for a in alerts))
+        with self.assertWarnsRegex(UserWarning, "仅覆盖至 2027"):
+            asr._next_cn_trading_day(real_datetime(2027, 12, 31))
+
+    def test_cnbc_merges_list_and_singleton_batches_by_symbol(self):
+        symbols = [f"TEST{i}" for i in range(51)]
+        quotes = [{"symbol": sym, "last": str(i + 1)} for i, sym in enumerate(symbols)]
+
+        def get_quotes(url, **kwargs):
+            requested = parse_qs(urlsplit(url).query)["symbols"][0].split("|")
+            if requested == symbols[:50]:
+                payload = quotes[:50] + [{"error": "no such symbol"}]
+            elif requested == symbols[50:]:
+                payload = quotes[-1]
+            else:
+                raise AssertionError(f"Unexpected batch: {requested}")
+            response = MagicMock()
+            response.json.return_value = {"FormattedQuoteResult": {"FormattedQuote": payload}}
+            return response
+
+        with patch.object(sr.SESSION, "get", side_effect=get_quotes) as fetch:
+            self.assertEqual(sr.fetch_quotes(symbols), {q["symbol"]: q for q in quotes})
+            self.assertEqual(fetch.call_count, 2)
+
     def test_build_context_renders_quotes_crypto_events_and_watchlist(self):
         data = _make_us_gather_data("2026-11-19")
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,6 +297,8 @@ class TestUSStockFetchCharacterization(unittest.TestCase):
             last_session = tdir / ".last_session"
             mem_path = tdir / "market_memory.json"
 
+            # Explicit force must bypass both the early session guard and the post-fetch guard.
+            last_session.write_text(data["session"], encoding="utf-8")
             buf = io.StringIO()
             with patch.object(sr, "LOG_FILE", log_file), \
                  patch.object(sr, "FETCH_META", fetch_meta), \
@@ -255,10 +308,12 @@ class TestUSStockFetchCharacterization(unittest.TestCase):
                  patch.object(sr, "write_log", MagicMock()), \
                  patch.object(sr, "already_ran_today", return_value=False), \
                  patch.object(sr, "_proxy_ok", return_value=True), \
-                 patch.object(sr, "gather", return_value=data), \
+                 patch.dict(os.environ, {"FORCE_RUN": "1"}), \
+                 patch.object(sr, "gather", return_value=data) as gather, \
                  redirect_stdout(buf):
                 rc = sr.run_fetch()
 
+            gather.assert_called_once_with(skip_if_session="")
             self.assertEqual(rc, 0)
             self.assertIn("=== FETCH_OK ===", buf.getvalue())
             self.assertTrue(fetch_meta.exists())
@@ -275,6 +330,39 @@ class TestUSStockFetchCharacterization(unittest.TestCase):
 
 
 class TestAShareFetchCharacterization(unittest.TestCase):
+    def test_official_pmi_search_and_hints_follow_actual_month_end(self):
+        for today, month in [("2026-02-28", "2026-02"), ("2028-02-29", "2028-02"),
+                             ("2026-03-01", "2026-02"), ("2027-01-01", "2026-12")]:
+            with self.subTest(today=today), patch.object(asr, "exa_search_fallback", return_value=[]) as search:
+                asr.enrich_cn_macro_events([], today)
+                search.assert_called_once()
+                self.assertIn(month, search.call_args.args[0])
+        for dt, expected in [(real_datetime(2026, 2, 25), "02-28"), (real_datetime(2028, 2, 25), "02-29"),
+                             (real_datetime(2026, 3, 29), "03-31")]:
+            hints = [item for item in asr._build_cn_macro_calendar_hints(dt) if "官方制造业" in item]
+            self.assertEqual(len(hints), 1)
+            self.assertTrue(hints[0].startswith(expected))
+        with patch.object(asr, "exa_search_fallback") as search:
+            asr.enrich_cn_macro_events([], "2026-03-30")
+            search.assert_not_called()
+
+    def test_gtimg_decodes_quote_positions_and_ignores_truncated_rows(self):
+        fields = [""] * 44
+        for index, value in {
+            1: "上证指数", 3: "3210", 4: "3200", 5: "3190", 30: "20261203150000",
+            32: "0.31", 33: "3220", 34: "3185", 37: "250000", 38: "1.65", 43: "1.09",
+        }.items():
+            fields[index] = value
+        quote_text = 'v_sh000001="' + "~".join(fields) + '";'
+        response = MagicMock(text='v_bad="short";\n' + quote_text)
+        with patch.object(asr.DIRECT_SESSION, "get", return_value=response):
+            quotes = asr.fetch_gtimg_quotes(["bad", "sh000001"])
+        self.assertEqual(quotes, {"sh000001": {
+            "code": "sh000001", "name": "上证指数", "last": 3210, "prev_close": 3200,
+            "open": 3190, "high": 3220, "low": 3185, "pct": 0.31, "pct_str": "+0.31%",
+            "turnover_rate": 1.65, "amplitude": 1.09, "amount_yi": 25, "time": "20261203150000",
+        }})
+
     def test_run_fetch_premarket_and_close_happy_paths(self):
         fake_macro = {
             "hf_CHA50CFD": {"name": "富时A50", "last": 13500.0, "pct": 0.45},
@@ -490,12 +578,13 @@ class TestBotUtilsFetchHelpersCharacterization(unittest.TestCase):
         mock_resp.status_code = 200
         mock_resp.headers = {"Content-Type": "text/html; charset=utf-8"}
         mock_resp.encoding = "utf-8"
+        mock_resp.is_redirect = False
         mock_resp.iter_content.return_value = [html_doc]
         mock_cm = MagicMock()
         mock_cm.__enter__.return_value = mock_resp
         mock_cm.__exit__.return_value = False
 
-        with patch.object(bot_utils, "get_thread_session", return_value=MagicMock(**{"get.return_value": mock_cm})):
+        with patch("_bot_core.network._open_article", return_value=mock_cm):
             text = bot_utils.fetch_article_text(
                 "https://example.com/article",
                 max_chars=120,

@@ -401,7 +401,7 @@ def convert_to_blocks(
         if "30秒速览" in plain_no_b and (line.startswith(("<b>", "#", ">", "⚡", "30秒速览", "**")) or re.match(r"^#{1,3}\s*⚡?\s*30秒速览", line)):
             i += 1
             while i < len(lines) and (
-                lines[i].strip().startswith(("-", "•", "·", "*", "●", "▪", ">")) or not lines[i].strip()
+                re.match(r"^(?:[-*]\s+|[•·●▪>])", lines[i].strip()) or not lines[i].strip()
             ):
                 i += 1
             continue

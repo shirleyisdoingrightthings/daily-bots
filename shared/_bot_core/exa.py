@@ -12,6 +12,7 @@ from pathlib import Path
 import requests
 
 from _bot_core import bu_attr
+from _bot_core.network import remaining_timeout
 
 EXA_API_BASE = "https://api.exa.ai"
 EXA_ALLOWED_EFFORTS = ("minimal", "low", "medium", "high")
@@ -64,12 +65,12 @@ def get_exa_api_key() -> str:
     return ""
 
 
-def exa_enrich_enabled(default_enabled: bool = True) -> bool:
+def exa_enrich_enabled(default_enabled: bool = False) -> bool:
     """判断当前运行是否启用 Exa 定向补盲（需同时满足开关开启且存在 API Key）。"""
     os_mod = bu_attr("os", os)
     flag = os_mod.getenv("ENABLE_EXA_ENRICH")
     if flag is not None:
-        if flag.strip().lower() in ("0", "false", "no", "off", ""):
+        if flag.strip().lower() not in ("1", "true", "yes", "on"):
             return False
     elif not default_enabled:
         return False
@@ -143,6 +144,7 @@ def _exa_request(
     timeout: int = 25,
     session: requests.Session | None = None,
     retries: int = 2,
+    allow_redirects: bool = True,
     op_name: str = "Exa",
 ) -> requests.Response | None:
     """统一执行 Exa HTTP 请求：自动处理 SSLEOFError / 网络抖动重试与代理↔直连互切，
@@ -180,7 +182,8 @@ def _exa_request(
                 url,
                 headers=headers,
                 json=json_body,
-                timeout=timeout,
+                timeout=remaining_timeout(timeout),
+                allow_redirects=allow_redirects,
             )
         except (req_mod.exceptions.SSLError, req_mod.exceptions.ConnectionError, req_mod.exceptions.Timeout) as exc:
             last_exc = exc
@@ -196,7 +199,7 @@ def _exa_request(
                     f"{wait_s:.1f}s 后切至 {via} 重试...",
                     file=sys.stderr,
                 )
-                time_mod.sleep(wait_s)
+                time_mod.sleep(remaining_timeout(wait_s))
                 continue
             print(f"[WARN] {op_name} 请求失败（已重试 {retries} 次）: {exc}", file=sys.stderr)
             return None
@@ -232,7 +235,7 @@ def _exa_request(
                     f"[WARN] {op_name} 服务端限流/临时错误 (HTTP {code})，{wait_s:.1f}s 后重试...",
                     file=sys.stderr,
                 )
-                time_mod.sleep(wait_s)
+                time_mod.sleep(remaining_timeout(wait_s))
                 continue
             print(
                 f"[WARN] {op_name} 服务端错误 (HTTP {code}，已重试 {retries} 次): {resp.text[:180]}",

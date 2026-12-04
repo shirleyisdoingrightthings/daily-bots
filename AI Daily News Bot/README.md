@@ -35,7 +35,7 @@ flowchart TD
 | **The Verge AI, TechCrunch AI, Wired AI, The Decoder, Ars Technica AI, The Robot Report** | 24h | Vertical AI & robotics feeds; 8-thread `fetch_article_text` full-body extraction with RSS summary fallback |
 
 - **Deduplication**: In-batch normalized `url_key()` dedup + 7-day rolling `logs/sent_urls.json`.
-- **Source Health**: Tracks per-feed consecutive zero-yield days in `logs/.zero_streak.json` and emits `=== SOURCE_ALERT ===` after 3 consecutive empty days.
+- **Source Health**: Counts eligible articles across all feeds before selecting up to 28 in source rotation for full-text extraction. Tracks per-feed consecutive zero-yield days in `logs/.zero_streak.json` and emits `=== SOURCE_ALERT ===` after 3 consecutive empty days.
 - **Cross-Bot Handoff**: On successful `send`, writes headlines and URLs into `../shared/logs/daily_topic_ledger.json` so `ai-builder-bot` and `github-hn-bot` do not duplicate identical news.
 
 ---

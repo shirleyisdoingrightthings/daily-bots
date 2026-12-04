@@ -5,7 +5,7 @@ Thank you for your interest in contributing to **Daily Bots**!
 ## Architecture Rules
 
 1. **Fetch / Draft / Send Decoupling**: Python scripts (`*_report.py`) handle deterministic data fetching, deduplication, sanitization, Feishu delivery, and Notion archiving with **zero hardcoded LLM API calls**. AI drafting is driven cleanly by Markdown prompts (`prompt*.md`) and agent orchestration (`shared/scheduled-tasks/*/SKILL.md`).
-2. **Controlled HTML Whitelist**: Drafts must only use `<b>...</b>` and `<a href="URL">...</a>`. All other HTML tags are stripped by `shared/bot_utils.sanitize_html()`, and Markdown syntax (`**bold**`, `[text](url)`) should be avoided so Feishu Card 2.0 renders cleanly.
+2. **Controlled HTML Whitelist**: Drafts must only use `<b>...</b>` and `<a href="URL">...</a>`. Use absolute HTTP(S) links. The sanitizer keeps supported legacy formatting tags, drops extra attributes and escapes unsupported markup as literal text. Use HTML for bold and links so both Feishu Card 2.0 and Notion render the draft consistently.
 3. **Reuse `run.py` & `shared/`**: Do not add per-bot shell wrapper scripts or copy-paste HTTP retry, deduplication, Feishu pagination, Notion archiving, quant math, `.env` loading, or health check logic. Register new bots in `shared/bot_registry.py` and extend the modular facades (`shared/_bot_core/`, `shared/_notion/`, `shared/quant_utils.py`, `shared/env_loader.py`) instead of bloating `shared/bot_utils.py` or `shared/notion_archive.py`.
 4. **Zero Secrets in Git**: Never commit `.env`, `*.plist`, webhook URLs, API keys, Notion Database IDs, or personal file paths. Use environment variables and update `.env.example` when introducing new configuration keys.
 

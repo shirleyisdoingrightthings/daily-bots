@@ -13,6 +13,8 @@ notion_archive.py — 定时 Bot 每日内容同步归档至 Notion 数据库。
 from __future__ import annotations
 
 import argparse
+import io
+from contextlib import nullcontext, redirect_stderr
 import html  # noqa: F401
 import json  # noqa: F401
 import os
@@ -33,6 +35,7 @@ _SHARED_DIR = Path(__file__).resolve().parent
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 
+from _bot_core.runtime import append_jsonl_record, redact_secrets  # noqa: E402
 from env_loader import read_env_value  # noqa: E402
 from _notion import (  # noqa: E402, F401
     DEFAULT_DATABASE_ID, NOTION_MARKDOWN_VERSION, NOTION_VERSION, TABLE_PAGE_WIDTH_PX, TEXT_LIMIT,
@@ -185,25 +188,37 @@ def main():
     parser.add_argument("--date", default=None, help="日期 YYYY-MM-DD，缺省为当天")
     parser.add_argument("--type", default="日报", choices=["日报", "周盘点", "开盘前瞻", "收盘复盘"], help="类型")
     parser.add_argument("--title", default=None, help="自定义标题")
+    parser.add_argument("--attempt", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     draft_path = Path(args.draft)
-    if not draft_path.exists():
-        print(f"❌ 稿件文件不存在: {draft_path}", file=sys.stderr)
-        sys.exit(1)
+    diagnostics = io.StringIO()
+    with redirect_stderr(diagnostics) if args.attempt else nullcontext():
+        try:
+            text = draft_path.read_text(encoding="utf-8").strip()
+            if not text:
+                raise ValueError("稿件为空")
+            ok, res = archive_to_notion(
+                report_text=text,
+                source=args.source,
+                date_str=args.date,
+                report_type=args.type,
+                title_override=args.title,
+            )
+        except Exception as exc:
+            ok, res = False, str(exc)
 
-    text = draft_path.read_text(encoding="utf-8").strip()
-    if not text:
-        print("❌ 稿件为空", file=sys.stderr)
-        sys.exit(1)
-
-    ok, res = archive_to_notion(
-        report_text=text,
-        source=args.source,
-        date_str=args.date,
-        report_type=args.type,
-        title_override=args.title,
-    )
+    res = redact_secrets(res)
+    if args.attempt:
+        append_jsonl_record(draft_path.parent.parent / "run.jsonl", {
+            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "status": "ARCHIVE",
+            "notion_attempt": args.attempt,
+            "notion_ok": ok,
+            "notion_url": res if ok else "",
+            "notion_err": "" if ok else res[:200],
+            "notion_diagnostics": redact_secrets(diagnostics.getvalue()).strip()[-500:],
+        })
     if ok:
         print(f"✅ Notion 归档成功: {res}")
         sys.exit(0)

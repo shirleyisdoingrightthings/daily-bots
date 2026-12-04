@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "shared"))
@@ -106,10 +107,18 @@ class TestGitHubHNSourcesAndReport(unittest.TestCase):
                 },
             ]
         }
-        mock_resp = MagicMock(status_code=200)
-        mock_resp.raise_for_status.return_value = None
-        mock_resp.json.side_effect = [[], [], fake_algolia, {"hits": []}]
-        with patch.object(gh_sources._HTTP_SESSION, "get", return_value=mock_resp), \
+        def get_feed(url, **kwargs):
+            parts = urlsplit(url)
+            if parts.path in ("/v0/topstories.json", "/v0/beststories.json"):
+                payload = []
+            else:
+                tag = parse_qs(parts.query)["tags"][0]
+                payload = {"story": fake_algolia, "front_page": {"hits": []}}[tag]
+            response = MagicMock(status_code=200)
+            response.json.return_value = payload
+            return response
+
+        with patch.object(gh_sources._HTTP_SESSION, "get", side_effect=get_feed), \
              patch.object(gh_sources, "_fetch_hn_item_details", return_value=None):
             res = gh_sources.fetch_hn_top8(
                 limit=8,

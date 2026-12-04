@@ -8,7 +8,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -70,8 +69,7 @@ class TestAIDailyFetchCharacterization(unittest.TestCase):
             "link": "https://tldr.tech/ai/2026-12-01",
             "published_parsed": recent_struct,
         })
-        parsed_ai = feedparser.util.FeedParserDict({"entries": [ai_issue]})
-        parsed_tech = feedparser.util.FeedParserDict({"entries": []})
+        feeds = {"https://tldr.tech/api/rss/ai": [ai_issue], "https://tldr.tech/api/rss/tech": []}
 
         tldr_html = (
             '<article><a href="https://promo.example.com/ad?utm_source=tldr">'
@@ -80,11 +78,7 @@ class TestAIDailyFetchCharacterization(unittest.TestCase):
             "<h3>Model Release (4 minute read)</h3></a><div>Summary text.</div></article>"
         )
 
-        mock_resp = MagicMock(status_code=200, content=b"<rss/>")
-        mock_resp.raise_for_status.return_value = None
-
-        with patch.object(bot_utils, "get_thread_session", return_value=MagicMock(**{"get.return_value": mock_resp})), \
-             patch.object(feedparser, "parse", side_effect=[parsed_ai, parsed_tech]), \
+        with patch.object(dr, "fetch_rss", side_effect=lambda url, **kw: feeds[url]), \
              patch.object(dr, "_fetch_tldr_page", return_value=tldr_html):
             items = dr.fetch_tldr()
 
@@ -153,6 +147,25 @@ class TestAIDailyFetchCharacterization(unittest.TestCase):
         self.assertNotIn("TC duplicate summary", context)
         self.assertNotIn("Already Sent News", context)
         self.assertNotIn("Stale News", context)
+
+    def test_full_newsletter_still_includes_and_counts_later_sources(self):
+        stamp = datetime.now(timezone.utc).timetuple()
+        entries = [
+            feedparser.util.FeedParserDict({
+                "__src": src, "title": f"{src} story {i}",
+                "link": f"https://{src}/story/{i}", "published_parsed": stamp,
+            })
+            for src, count in (("tldr.tech", 35), ("therobotreport.com", 3), ("arstechnica.com", 2))
+            for i in range(count)
+        ]
+        with patch.object(dr, "load_sent_urls", return_value={}), \
+             patch.object(dr, "fetch_article_text", return_value="") as article:
+            context, kept, drops = dr.build_ai_context(entries)
+        self.assertEqual(kept, {"tldr.tech": 35, "therobotreport.com": 3, "arstechnica.com": 2})
+        self.assertEqual(sum(drops.values()), 0)
+        self.assertEqual(article.call_count, 28)
+        self.assertIn("arstechnica.com story 1", context)
+        self.assertIn("therobotreport.com story 2", context)
 
     def test_run_fetch_happy_path_writes_fetch_meta_and_last_context(self):
         with tempfile.TemporaryDirectory() as tmp:

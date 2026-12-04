@@ -10,6 +10,7 @@ from _notion.rich_text import (
     _join_clauses,
     _merge_same_day_events,
     _sort_dated_events,
+    _spans_new_year,
     _strip_tags_plain,
     add_cjk_spacing,
 )
@@ -166,6 +167,7 @@ def _extract_us_market_brief(market_text: str) -> str:
 
         ev_short = ""
         if events_line:
+            spans_new_year = _spans_new_year(events_line)
             def _expand_dated_items(raw_seg: str, strip_pat: str) -> list[str]:
                 out_items: list[str] = []
                 last_dt = ""
@@ -191,7 +193,7 @@ def _extract_us_market_brief(market_text: str) -> str:
                 if m_raw and "暂无" not in m_raw and "无重磅" not in m_raw:
                     m_items = _expand_dated_items(m_raw, r"\s*[\(（][^()（）]{1,28}[\)）]")
                     if m_items:
-                        ev_dated.append((_earliest_mmdd(m_items[0]), _merge_same_day_events(m_items[:3])))
+                        ev_dated.append((_earliest_mmdd(m_items[0], spans_new_year=spans_new_year), _merge_same_day_events(m_items[:3])))
             if earn_m:
                 e_raw = earn_m.group(1).strip()
                 if e_raw and "暂无" not in e_raw:
@@ -200,7 +202,7 @@ def _extract_us_market_brief(market_text: str) -> str:
                         star_e = [x for x in e_items if "★" in x]
                         non_star_e = [x for x in e_items if "★" not in x]
                         picked_e = _sort_dated_events((star_e + non_star_e)[:3])
-                        ev_dated.append((_earliest_mmdd(picked_e[0]), _merge_same_day_events(picked_e)))
+                        ev_dated.append((_earliest_mmdd(picked_e[0], spans_new_year=spans_new_year), _merge_same_day_events(picked_e)))
             ev_dated.sort(key=lambda x: x[0])
             ev_clean = [txt for _, txt in ev_dated]
             if not ev_clean and "暂无" not in events_line and "无重磅" not in events_line:
@@ -242,7 +244,7 @@ def _extract_us_market_brief(market_text: str) -> str:
 def _extract_summary_bullets(section_text: str) -> list[str]:
     """抽取 30秒速览 区块中的要点列表"""
     m = re.search(
-        r"(?:⚡\s*30秒速览|30秒速览)[\s\S]*?(?=\n\s*(?:<(?:b|strong)\b[^>]*>\s*)*(?:[#🚀🔥❄️⚡🔭🎯📰📎📈🗽🤖🐦🛠️⭐]|<a\s+[^>]*href=|\*\*\[|---|\d+\.\s*(?:</(?:b|strong)>\s*)?(?:<a\s+[^>]*href=|<(?:b|strong)\b|\*\*))|\Z)",
+        r"(?:⚡\s*30秒速览|30秒速览)[\s\S]*?(?=\n\s*(?:<(?:b|strong)\b[^>]*>\s*)*(?:[#🚀🔥❄️⚡🔭🎯📰📎📈🗽🤖🐦🛠️⭐]|<a\s+[^>]*href=|\*\*(?!\s)|---|\d+\.\s*(?:</(?:b|strong)>\s*)?(?:<a\s+[^>]*href=|<(?:b|strong)\b|\*\*))|\Z)",
         section_text,
         re.IGNORECASE,
     )
