@@ -85,13 +85,10 @@ resp = OpenAI().chat.completions.create(
 
 ## Testing and Operations
 
-All unit tests run 100% offline with zero external network calls:
-
-
 Use Python 3.12 or newer for new deployments. Set `BOT_PYTHON` in your local `.env` to the absolute path of that interpreter and install `requirements.txt` with the same interpreter. Update scheduled jobs to start `run.py` with it as well. Python 3.9 remains covered during migration. Once deployments use a supported interpreter, remove the 3.9 CI job and update the minimum Python version, Ruff target, and README badges together.
 
 ```bash
-# Run full offline unit test suite (160 tests)
+# Run full offline unit test suite
 python3 -m unittest discover -s shared/tests -v
 
 # Syntax-check all Python modules cleanly (Python 3.9+)

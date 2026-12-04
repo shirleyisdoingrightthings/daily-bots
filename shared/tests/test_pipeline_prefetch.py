@@ -503,6 +503,21 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
         self.assertIn("[prefetch] github-hn (raw-fetch): rc=0", out_txt)
         self.assertIn("=== SOURCE_ALERT ===", out_txt)
 
+    def test_prefetch_kills_timed_out_child_and_rejects_bot_arguments(self):
+        stalled, success = MagicMock(), MagicMock()
+        stalled.communicate.side_effect = [runner.subprocess.TimeoutExpired("fetch", 300), ("", "")]
+        stalled.poll.return_value = None
+        stalled.returncode = -9
+        success.communicate.return_value = ("=== RAW_FETCH_OK ===", "")
+        success.returncode = 0
+        with patch.object(runner.subprocess, "Popen", side_effect=[stalled, success]) as spawn:
+            self.assertEqual(runner.run_prefetch("morning-catchup", extra_args=["--session", "close"]), 2)
+            spawn.assert_not_called()
+            self.assertEqual(runner.run_prefetch("morning-catchup"), 0)
+        stalled.kill.assert_called_once_with()
+        self.assertEqual(stalled.communicate.call_count, 2)
+        self.assertLessEqual(success.communicate.call_args.kwargs["timeout"], 300)
+
     def test_run_prefetch_morning_catchup_and_all_fail_and_send_log_echo(self):
         spawned_cmds: list[list[str]] = []
 

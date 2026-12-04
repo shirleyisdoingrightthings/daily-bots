@@ -166,7 +166,8 @@ def run_prefetch(
         print("ERROR: prefetch 不接受单个 Bot 的参数，请用 run.py <bot> <mode> 传入", file=sys.stderr)
         return 2
     t_all = time.monotonic()
-    deadline = t_all + 180
+    timeout_seconds = 300
+    deadline = t_all + timeout_seconds
     spawned: list[tuple[str, str, float, subprocess.Popen | None]] = []
     for bot_key, mode_args in chain:
         mode = mode_args[0]
@@ -200,7 +201,7 @@ def run_prefetch(
             if proc.poll() is None:
                 proc.kill()
             out, err = proc.communicate()
-            err = f"{err or ''}\nprefetch timeout (180s)"
+            err = f"{err or ''}\nprefetch timeout ({timeout_seconds}s)"
 
         elapsed = time.monotonic() - t0
         rc = int(proc.returncode or 0)
