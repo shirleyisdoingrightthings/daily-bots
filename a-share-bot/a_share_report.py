@@ -51,6 +51,8 @@ from bot_utils import (
     retry_sleep,
     redact_secrets,
     sanitize_html,
+    select_a_share_draft,
+    validate_a_share_draft_session,
     send_feishu,
 )
 from quant_utils import (
@@ -252,15 +254,8 @@ def _session_raw_cache_path(session_mode: str) -> Path:
 
 
 def _session_draft_path(session_mode: str) -> Path:
-    p = BASE / "logs" / f"report_cn_{session_mode}.txt"
-    if p.exists() and DRAFT_CN.exists():
-        try:
-            return p if p.stat().st_mtime >= DRAFT_CN.stat().st_mtime else DRAFT_CN
-        except OSError:
-            return p
-    if p.exists():
-        return p
-    return DRAFT_CN
+    return select_a_share_draft(BASE / "logs", DRAFT_CN, session_mode)
+
 
 
 _CN_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -2139,20 +2134,7 @@ def run_render(session_mode: str) -> int:
     return _render_from_payload(cache_data, now=now)
 
 
-def _validate_draft_session(text_cn: str, sess_mode: str) -> tuple[bool, str]:
-    """硬闸门：校验草稿标题与目标场次严格匹配，杜绝晚盘重发早盘稿污染飞书与 Notion。"""
-    head = "\n".join(text_cn.splitlines()[:5])
-    if sess_mode == "premarket":
-        if "收盘复盘" in head and "开盘前瞻" not in head:
-            return False, "草稿标题为《收盘复盘》，与目标场次 premarket 不匹配，已拦截发送"
-        if "开盘前瞻" not in head:
-            return False, "premarket 草稿缺少《开盘前瞻》标题，已拦截发送"
-    elif sess_mode == "close":
-        if "开盘前瞻" in head and "收盘复盘" not in head:
-            return False, "草稿标题为《开盘前瞻》，与目标场次 close 不匹配，已拦截发送"
-        if "收盘复盘" not in head:
-            return False, "close 草稿缺少《收盘复盘》标题，已拦截发送"
-    return True, ""
+_validate_draft_session = validate_a_share_draft_session
 
 
 def run_send(session_override: str | None = None) -> int:
@@ -2181,9 +2163,13 @@ def run_send(session_override: str | None = None) -> int:
         return 1
 
     # 校验草稿新鲜度（非强制模式下草稿必须不早于本次 fetch 元数据）
-    if os.getenv("FORCE_RUN") != "1" and meta_path.exists():
+    if os.getenv("FORCE_RUN") != "1":
         try:
-            if draft_path.stat().st_mtime + 2.0 < meta_path.stat().st_mtime:
+            draft_mtime = draft_path.stat().st_mtime
+            if datetime.fromtimestamp(draft_mtime).date() != datetime.now().date():
+                write_log("FAIL", f"A股草稿非今日更新（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
+                return 1
+            if meta_path.exists() and draft_mtime + 2.0 < meta_path.stat().st_mtime:
                 write_log(
                     "FAIL",
                     f"草稿 {draft_path.name} 早于本次 fetch 快照（疑似旧场次残留草稿，{sess_mode}），已拦截发送",

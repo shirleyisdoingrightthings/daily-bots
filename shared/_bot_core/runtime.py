@@ -317,9 +317,9 @@ ARCHIVE_RETENTION_DAYS = 7
 _ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?!\d)")
 
 
-def _resolve_retention_days(env_name: str, default: int) -> int:
+def _resolve_retention_days(env_name: str, default: int, env: dict[str, str] | None) -> int:
     os_mod = bu_attr("os", os)
-    raw = (os_mod.getenv(env_name) or "").strip()
+    raw = ((os_mod.environ if env is None else env).get(env_name) or "").strip()
     if raw:
         try:
             return max(1, int(raw))
@@ -328,14 +328,14 @@ def _resolve_retention_days(env_name: str, default: int) -> int:
     return max(1, int(default))
 
 
-def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS) -> int:
+def resolve_log_retention_days(default: int = LOG_RETENTION_DAYS, *, env: dict[str, str] | None = None) -> int:
     """解析 run.log / run.jsonl 保留天数（读取 BOT_LOG_RETENTION_DAYS，默认 15 天，最小 1 天）。"""
-    return _resolve_retention_days("BOT_LOG_RETENTION_DAYS", default)
+    return _resolve_retention_days("BOT_LOG_RETENTION_DAYS", default, env)
 
 
-def resolve_archive_retention_days(default: int = ARCHIVE_RETENTION_DAYS) -> int:
+def resolve_archive_retention_days(default: int = ARCHIVE_RETENTION_DAYS, *, env: dict[str, str] | None = None) -> int:
     """解析 logs/archive/*.txt 本地归档保留天数（读取 BOT_ARCHIVE_RETENTION_DAYS，默认 7 天，最小 1 天）。"""
-    return _resolve_retention_days("BOT_ARCHIVE_RETENTION_DAYS", default)
+    return _resolve_retention_days("BOT_ARCHIVE_RETENTION_DAYS", default, env)
 
 
 def prune_bot_logs(

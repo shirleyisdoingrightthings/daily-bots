@@ -30,7 +30,6 @@ run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容�
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -97,6 +96,11 @@ def _resolve_python_exe(env: dict[str, str]) -> str:
     return env.get("BOT_PYTHON", "").strip() or sys.executable
 
 
+def _env_for_bot(spec: dict, repo_root: Path) -> dict[str, str]:
+    return build_bot_env(repo_root / spec["dir"], spec["bot_id"], repo_root=repo_root,
+                         plist_fallbacks=tuple(spec.get("plist_fallbacks") or ()))
+
+
 def _prepare_bot_invocation(
     bot_key: str,
     mode: str,
@@ -111,12 +115,7 @@ def _prepare_bot_invocation(
         print(f"ERROR: 找不到脚本 {script_path}", file=sys.stderr)
         return None
 
-    env = build_bot_env(
-        bot_dir,
-        spec["bot_id"],
-        repo_root=repo_root,
-        plist_fallbacks=tuple(spec.get("plist_fallbacks") or ()),
-    )
+    env = _env_for_bot(spec, repo_root)
     env.setdefault("PYTHONUTF8", "1")
     raw_extra = list(extra_args or [])
     async_notion = False
@@ -277,13 +276,24 @@ def _check_notion_failed_today(jsonl_path: Path, today: str, session_filter: str
 def _drafts_fresh(bot_dir: Path, draft_rel_paths: list[str], today: str, session_filter: str = "") -> bool:
     targets = list(draft_rel_paths)
     if session_filter and "logs/report_cn.txt" in targets:
-        sess_path = f"logs/report_cn_{session_filter}.txt"
-        sess_file = bot_dir / sess_path
-        plain_file = bot_dir / "logs/report_cn.txt"
-        if sess_file.is_file() and plain_file.is_file():
-            targets = [sess_path if sess_file.stat().st_mtime >= plain_file.stat().st_mtime else "logs/report_cn.txt"]
-        elif sess_file.is_file():
-            targets = [sess_path]
+        from _bot_core.delivery import extract_report_date, select_a_share_draft, validate_a_share_draft_session
+
+        logs = bot_dir / "logs"
+        try:
+            draft = select_a_share_draft(logs, logs / "report_cn.txt", session_filter)
+            text = draft.read_text(encoding="utf-8")
+            if not validate_a_share_draft_session(text, session_filter)[0]:
+                return False
+            if extract_report_date(text) not in (None, today):
+                return False
+            meta = logs / f"fetch_meta_{session_filter}.json"
+            if not meta.is_file():
+                meta = logs / "fetch_meta.json"
+            if meta.is_file() and draft.stat().st_mtime + 2 < meta.stat().st_mtime:
+                return False
+        except (OSError, UnicodeError):
+            return False
+        targets = [draft.relative_to(bot_dir)]
     if not targets:
         return False
     for rel in targets:
@@ -310,6 +320,25 @@ def _mark_changelog(changelog_path: Path, short_err: str, mark: str) -> None:
     changelog_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+def _update_ok_streak(path: Path, today: str, *, reset: bool = False) -> int:
+    from _bot_core.runtime import atomic_json_update
+
+    def update(state):
+        if reset:
+            return {"day": today, "count": 0}
+        if isinstance(state, int):
+            # Older versions stored only an integer; its mtime dates the last check.
+            day = datetime.fromtimestamp(path.stat().st_mtime).date().isoformat()
+            state = {"day": day, "count": state}
+        if not isinstance(state, dict) or not isinstance(state.get("count"), int):
+            state = {"count": 0}
+        if state.get("day") == today:
+            return state
+        return {"day": today, "count": state["count"] + 1}
+
+    return atomic_json_update(path, update)["count"]
+
+
 def run_health_check(
     bot_key: str,
     *,
@@ -327,16 +356,17 @@ def run_health_check(
     changelog_file = bot_dir / "changelog.md"
     ok_streak_file = bot_dir / "logs" / ".ok_streak"
 
+    env = _env_for_bot(spec, repo_root)
     now = now_dt or datetime.now()
     today = now.strftime("%Y-%m-%d")
     hour = now.hour
 
     if canon_key == "a-share" and not session_filter:
         session_filter = "premarket" if hour < 16 else "close"
-    catchup_from = int(os.getenv("CATCHUP_FROM", str(16 if session_filter == "close" else spec["catchup_from"])))
-    catchup_until = int(os.getenv("CATCHUP_UNTIL", "20"))
-    lookback = int(os.getenv("MISSED_LOOKBACK", "7")) if missed_lookback is None else missed_lookback
-    wait_sec = int(os.getenv("MISSING_WAIT_SEC", "60")) if missing_wait_sec is None else missing_wait_sec
+    catchup_from = int(env.get("CATCHUP_FROM", str(16 if session_filter == "close" else spec["catchup_from"])))
+    catchup_until = int(env.get("CATCHUP_UNTIL", "20"))
+    lookback = int(env.get("MISSED_LOOKBACK", "7")) if missed_lookback is None else missed_lookback
+    wait_sec = int(env.get("MISSING_WAIT_SEC", "60")) if missing_wait_sec is None else missing_wait_sec
 
     if not log_file.is_file():
         print(f"[health_check] FAIL: {spec['display']} — run.log 不存在，脚本可能从未运行")
@@ -387,15 +417,14 @@ def run_health_check(
         if not any(short_err in ln for ln in tail_cl):
             with changelog_file.open("a", encoding="utf-8") as fh:
                 fh.write(f"- [ ] `{ts}` {short_err}\n")
-        ok_streak_file.parent.mkdir(parents=True, exist_ok=True)
-        ok_streak_file.write_text("0\n", encoding="utf-8")
+        _update_ok_streak(ok_streak_file, "", reset=True)
         print(f"[health_check] FAIL — {err_line}")
 
         # Level 1 非 AI 重发兜底：仅当日新鲜草稿 + 瞬时网络/限流故障才重跑 send
-        _mark_changelog(changelog_file, short_err, "/")
-        if _drafts_fresh(bot_dir, spec["drafts"], today, session_filter) and _TRANSIENT_RE.search(err_msg):
+        if _TRANSIENT_RE.search(err_msg) and _drafts_fresh(bot_dir, spec["drafts"], today, session_filter):
+            _mark_changelog(changelog_file, short_err, "/")
             print("[health_check] 判定为瞬时故障且本地草稿新鲜 → 等待 30s 后执行 Level 1 重发...")
-            time.sleep(int(os.getenv("REPAIR_RETRY_DELAY", "30")))
+            time.sleep(int(env.get("REPAIR_RETRY_DELAY", "30")))
             extra = ["--session", session_filter] if (canon_key == "a-share" and session_filter) else []
             run_bot_mode(canon_key, "send", extra, repo_root=repo_root)
             refreshed = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -403,6 +432,7 @@ def run_health_check(
                 _mark_changelog(changelog_file, short_err, "x")
                 print("[health_check] ✅ Level 1 重发自愈成功")
                 return 0
+            _mark_changelog(changelog_file, short_err, " ")
         print(f"[health_check] ❌ 需人工或 Agent 介入：{short_err}")
         return 1
 
@@ -438,15 +468,7 @@ def run_health_check(
     if zero_key and isinstance(last_j.get(zero_key), list) and last_j[zero_key]:
         print(f"[health_check] INFO: 今日零产源（未达 3 天阈值）: {','.join(last_j[zero_key])}")
 
-    streak = 0
-    if ok_streak_file.is_file():
-        try:
-            streak = int(ok_streak_file.read_text(encoding="utf-8").strip())
-        except ValueError:
-            streak = 0
-    streak += 1
-    ok_streak_file.parent.mkdir(parents=True, exist_ok=True)
-    ok_streak_file.write_text(f"{streak}\n", encoding="utf-8")
+    streak = _update_ok_streak(ok_streak_file, today)
 
     ok_lines = [ln for ln in _filter_today_lines(all_lines, today, session_filter) if "[OK]" in ln]
     print(f"[health_check] OK (streak={streak}) — {ok_lines[-1] if ok_lines else today}")
@@ -457,7 +479,7 @@ def run_health_check(
         removed = len(cl_lines) - len(kept)
         if removed > 0:
             changelog_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
-            ok_streak_file.write_text("0\n", encoding="utf-8")
+            _update_ok_streak(ok_streak_file, today, reset=True)
             print(f"[health_check] 已核销 {removed} 条已修复条目")
 
     return 0
@@ -490,16 +512,15 @@ def run_prune_logs(
         resolve_log_retention_days,
     )
 
-    log_days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
-    arch_days = (
-        resolve_archive_retention_days() if archive_keep_days is None else max(1, int(archive_keep_days))
-    )
     mode_tag = "[DRY-RUN] " if dry_run else ""
     totals = {"run_log": 0, "run_jsonl": 0, "archive": 0}
-    cutoff_shown = ""
-    arch_cutoff_shown = ""
+    policies = set()
     for key, spec in BOTS.items():
         logs_dir = repo_root / spec["dir"] / "logs"
+        env = _env_for_bot(spec, repo_root)
+        log_days = resolve_log_retention_days(env=env) if keep_days is None else max(1, int(keep_days))
+        arch_days = resolve_archive_retention_days(env=env) if archive_keep_days is None else max(1, int(archive_keep_days))
+        policies.add((log_days, arch_days))
         res = prune_bot_logs(
             logs_dir,
             keep_days=log_days,
@@ -519,8 +540,12 @@ def run_prune_logs(
                 f"{mode_tag}{key:12s} (log<{cutoff_shown}, archive<{arch_cutoff_shown}): "
                 f"run.log -{r_log} 行 | run.jsonl -{r_jsonl} 条 | archive -{r_arch} 个"
             )
+    summary = "按各 Bot 保留期"
+    if len(policies) == 1:
+        log_days, arch_days = next(iter(policies))
+        summary = f"日志近 {log_days} 天，归档近 {arch_days} 天"
     print(
-        f"{mode_tag}日志保留清理完成（日志近 {log_days} 天 cutoff={cutoff_shown}，归档近 {arch_days} 天 cutoff={arch_cutoff_shown}）："
+        f"{mode_tag}日志保留清理完成（{summary}）："
         f"共清理 run.log {totals['run_log']} 行 / run.jsonl {totals['run_jsonl']} 条 / archive {totals['archive']} 个。"
     )
     return 0

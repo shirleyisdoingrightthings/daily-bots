@@ -158,6 +158,22 @@ class TestLogRetention(unittest.TestCase):
             self.assertNotIn("2026-10-29", log_txt)
             self.assertIn("2026-11-06", log_txt)
 
+    def test_prune_uses_per_bot_dotenv_and_cli_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+            root = Path(tmp)
+            bot = root / "AI Daily News Bot"
+            bot.mkdir()
+            (root / ".env").write_text("BOT_LOG_RETENTION_DAYS=22\n", encoding="utf-8")
+            (bot / ".env").write_text("BOT_LOG_RETENTION_DAYS=10\nBOT_ARCHIVE_RETENTION_DAYS=3\n", encoding="utf-8")
+            with patch("_bot_core.runtime.prune_bot_logs", return_value={
+                "cutoff": "", "archive_cutoff": "", "run_log_removed": 0, "run_jsonl_removed": 0, "archive_removed": 0
+            }) as prune:
+                self.assertEqual(run_cli.run_prune_logs(archive_keep_days=4, dry_run=True, repo_root=root), 0)
+            policies = {c.args[0].parent.name: (c.kwargs["keep_days"], c.kwargs["archive_keep_days"])
+                        for c in prune.call_args_list}
+            self.assertEqual(policies["AI Daily News Bot"], (10, 4))
+            self.assertEqual(policies["us stock bot"], (22, 4))
+
     def test_run_prune_logs_scans_all_bots_with_separate_windows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo_root = Path(tmp)

@@ -402,12 +402,54 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
             bot_dir.mkdir()
             (fake_root / ".env").write_text("A=root\nB=root\nC=root\n", encoding="utf-8")
             (fake_root / "shared" / ".env").write_text("B=shared\nC=shared\n", encoding="utf-8")
-            (bot_dir / ".env").write_text("C=bot\n", encoding="utf-8")
+            (bot_dir / ".env").write_text("A=\nB=\" \"\nC=bot\n", encoding="utf-8")
             env = runner.build_bot_env(bot_dir, "ai-daily-news-bot", base_env={"D": "shell"}, repo_root=fake_root)
             self.assertEqual(env["A"], "root")
             self.assertEqual(env["B"], "shared")
             self.assertEqual(env["C"], "bot")
             self.assertEqual(env["D"], "shell")
+
+    def test_health_retries_only_matching_session_and_uses_bot_env(self):
+        import run as runner
+        from unittest.mock import patch
+
+        now = datetime(2026, 11, 27, 17)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot = root / "a-share-bot"
+            logs = bot / "logs"
+            logs.mkdir(parents=True)
+            (bot / ".env").write_text("REPAIR_RETRY_DELAY=2\n", encoding="utf-8")
+            (logs / "run.log").write_text("2026-11-27 16:30 [FAIL] (close) timeout\n", encoding="utf-8")
+            plain = logs / "report_cn.txt"
+            plain.write_text("开盘前瞻 · 2026-11-27\n上次收盘复盘", encoding="utf-8")
+            import os
+            os.utime(plain, (now.timestamp(),) * 2)
+            with patch.dict(os.environ, {}, clear=True), patch.object(runner.time, "sleep") as sleep, patch.object(runner, "run_bot_mode") as send:
+                def check():
+                    return runner.run_health_check("a-share", session_filter="close", now_dt=now,
+                                                   missed_lookback=0, missing_wait_sec=0, repo_root=root)
+                self.assertEqual(check(), 1)
+                send.assert_not_called()
+                self.assertIn("- [ ]", (bot / "changelog.md").read_text(encoding="utf-8"))
+                close = logs / "report_cn_close.txt"
+                close.write_text("收盘复盘 · 2026-11-27", encoding="utf-8")
+                os.utime(close, (now.timestamp() - 1,) * 2)
+                self.assertEqual(check(), 1)
+                sleep.assert_called_once_with(2)
+                send.assert_called_once_with("a-share", "send", ["--session", "close"], repo_root=root)
+
+    def test_health_counts_distinct_success_days_and_migrates_integer(self):
+        import run as runner
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".ok_streak"
+            path.write_text("2\n", encoding="utf-8")
+            ts = datetime(2026, 11, 27, 17).timestamp()
+            os.utime(path, (ts, ts))
+            self.assertEqual(runner._update_ok_streak(path, "2026-11-27"), 2)
+            self.assertEqual(runner._update_ok_streak(path, "2026-11-28"), 3)
+            self.assertEqual(runner._update_ok_streak(path, "2026-11-28"), 3)
 
     def test_build_bot_env_plist_fallback_order(self):
         import plistlib

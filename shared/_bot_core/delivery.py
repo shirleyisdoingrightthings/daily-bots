@@ -236,6 +236,35 @@ def validate_draft_freshness_and_identity(
     return True, ""
 
 
+def validate_a_share_draft_session(text_cn: str, sess_mode: str) -> tuple[bool, str]:
+    """硬闸门：校验草稿标题与目标场次严格匹配，杜绝晚盘重发早盘稿污染飞书与 Notion。"""
+    head = next((line for line in text_cn.splitlines() if line.strip()), "")
+    if sess_mode == "premarket":
+        if "收盘复盘" in head and "开盘前瞻" not in head:
+            return False, "草稿标题为《收盘复盘》，与目标场次 premarket 不匹配，已拦截发送"
+        if "开盘前瞻" not in head:
+            return False, "premarket 草稿缺少《开盘前瞻》标题，已拦截发送"
+    elif sess_mode == "close":
+        if "开盘前瞻" in head and "收盘复盘" not in head:
+            return False, "草稿标题为《开盘前瞻》，与目标场次 close 不匹配，已拦截发送"
+        if "收盘复盘" not in head:
+            return False, "close 草稿缺少《收盘复盘》标题，已拦截发送"
+    return True, ""
+
+
+
+def select_a_share_draft(logs: Path, legacy: Path, session: str) -> Path:
+    candidates = [p for p in (logs / f"report_cn_{session}.txt", legacy) if p.is_file()]
+    if not candidates:
+        return legacy
+    # A newer legacy draft may belong to the other session.
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in candidates:
+        if validate_a_share_draft_session(path.read_text(encoding="utf-8"), session)[0]:
+            return path
+    return candidates[0]
+
+
 def deliver_report(
     draft_path,
     *,

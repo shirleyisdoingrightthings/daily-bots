@@ -14,7 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from urllib.parse import urljoin, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import feedparser
 import requests
@@ -378,31 +378,29 @@ def resolve_proxy(configured: str | None, candidates=PROXY_CANDIDATES,
 
     probe_fn = bu_attr("_probe", _probe)
     raw = configured.strip()
-    m = re.match(r"^(https?://)([^:/]+)(?::(\d+))?", raw)
-    if not m:
-        return (raw, False) if probe_fn(raw, timeout) else (("", True) if probe_fn(None, timeout) else (None, False))
+    if probe_fn(raw, timeout):
+        return raw, False
 
-    scheme, host, cur_port = m.group(1), m.group(2), m.group(3)
-    is_local = host.lower() in ("127.0.0.1", "localhost", "::1")
-
-    ports_to_try: list[str] = []
-    if cur_port:
-        ports_to_try.append(cur_port)
-    if is_local:
-        for p in candidates:
-            if p not in ports_to_try:
-                ports_to_try.append(p)
-
-    for port in ports_to_try:
-        alt = f"{scheme}{host}:{port}"
-        if probe_fn(alt, timeout):
-            switched = (port != cur_port)
-            if switched:
-                print(f"[bot_utils] 已自动切换至可用本地代理 {alt}（原配置 {configured}）", file=sys.stderr)
-            return alt, switched
+    try:
+        parts = urlsplit(raw)
+        host, current_port = parts.hostname, parts.port
+    except ValueError:
+        host, current_port = None, None
+    if host in ("127.0.0.1", "localhost", "::1") and parts.scheme in ("http", "https"):
+        userinfo, sep, _ = parts.netloc.rpartition("@")
+        authority = f"{userinfo}{sep}" + (f"[{host}]" if ":" in host else host)
+        for port in candidates:
+            if not re.fullmatch(r"[0-9]{1,5}", str(port)):
+                continue
+            if not 1 <= int(port) <= 65535 or int(port) == current_port:
+                continue
+            alt = parts._replace(netloc=f"{authority}:{port}").geturl()
+            if probe_fn(alt, timeout):
+                print(f"[bot_utils] 已自动切换至本地代理端口 {port}", file=sys.stderr)
+                return alt, True
 
     if probe_fn(None, timeout):
-        print(f"[bot_utils] 代理端口（{', '.join(ports_to_try)}）均不通，但直连(TUN模式)可达，已自动切换为直连", file=sys.stderr)
+        print("[bot_utils] 配置代理不可用，已自动切换为直连", file=sys.stderr)
         return "", True
 
     return None, False

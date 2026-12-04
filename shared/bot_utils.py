@@ -40,6 +40,8 @@ from _bot_core.delivery import (  # noqa: E402, F401
     archive_and_sync_notion, notion_log_tag,
     deliver_report,
     extract_report_date,
+    select_a_share_draft,
+    validate_a_share_draft_session,
     send_x_linked_report,
     validate_draft_freshness_and_identity,
 )

@@ -500,6 +500,17 @@ class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):
         with patch.object(bu.requests, "Session", return_value=mock_sess):
             self.assertFalse(bu._probe("http://127.0.0.1:1082"))
 
+    def test_proxy_preserves_credentials_and_ipv6_and_probes_default_port(self):
+        configured = "http://user:p%40ss@[::1]"
+        expected = configured + ":12450"
+        with patch.object(bu, "_probe", side_effect=lambda url, timeout: url == expected) as probe, contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(bu.resolve_proxy(configured, candidates=("12450",)), (expected, True))
+            self.assertEqual([c.args[0] for c in probe.call_args_list], [configured, expected])
+            self.assertNotIn("p%40ss", output.getvalue())
+        with patch.object(bu, "_probe", return_value=True) as probe:
+            self.assertEqual(bu.resolve_proxy("https://corp.example"), ("https://corp.example", False))
+            probe.assert_called_once_with("https://corp.example", 5)
+
     def test_get_thread_session_is_isolated_per_thread_and_reused_within_thread(self):
         from concurrent.futures import ThreadPoolExecutor
 
