@@ -349,6 +349,10 @@ _TOP_REPLY_MIN_REPLIES = int(os.getenv("BUILDER_MIN_REPLIES_FOR_COMMENTS", "5"))
 _MAX_AUTHOR_SELF_REPLIES = 1  # 单帖作者自评最多占 1 席，强制把其余席位留给外部高赞社区回复
 
 
+def _discussion_rank(row: dict) -> tuple[int, int]:
+    return (-row["heat_score"], -int(row.get("likes") or 0))
+
+
 def _calc_discussion_heat(row: dict) -> int:
     """参照 Hacker News 综合热度分，兼顾点赞量与评论区讨论激烈度。
 
@@ -621,11 +625,11 @@ def _fetch_x_list_twitterapi(
     rows: list[dict] = []
     dropped_cap = 0
     for handle_rows in by_author.values():
-        handle_rows.sort(key=lambda x: (-x["heat_score"], -x["likes"]))
+        handle_rows.sort(key=_discussion_rank)
         rows.extend(handle_rows[:PER_BUILDER_CAP])
         if len(handle_rows) > PER_BUILDER_CAP:
             dropped_cap += len(handle_rows) - PER_BUILDER_CAP
-    rows.sort(key=lambda x: (-x["heat_score"], -x["likes"]))
+    rows.sort(key=_discussion_rank)
 
     enriched_articles = 0
     enriched_blogs = 0
@@ -789,7 +793,7 @@ def _format_context(rows: list[dict], stats: dict) -> str:
         f"超窗 {stats['dropped_old']}、已播/前序去重 {stats['dropped_dup']}、单人上限 {stats['dropped_cap']}｜"
         f"深抓评论区 {stats.get('enriched_replies', 0)} 帖、X 长文 {stats.get('enriched_articles', 0)} 篇、外链正文 {stats.get('enriched_blogs', 0)} 篇）",
         "",
-        "排序规则：按综合讨论热度分（赞 + 评×12 + 转×3 + 引×8，参照 HN 高赞高讨论逻辑）由高到低排列；赞/转/回均为 X 真实互动量，可照实写。",
+        "排序规则：按综合讨论热度分（赞 + 评×12 + 转×3 + 引×8，参照 HN 高赞高讨论逻辑）由高到低排列；互动量仅用于选题与排序，正文按写稿规范默认省略赞、评、转、引数字。",
     ]
     if omitted > 0:
         lines.append(f"（已按热度分截取前 {len(shown_rows)} 条输出，其余 {omitted} 条低热度推文已省略）")
@@ -1075,7 +1079,9 @@ def run_render() -> int:
             or any(url_key(u) in sent_before for u in (r.get("ext_urls") or []))
             or bool(qt_u and url_key(qt_u) in sent_before)
         )
+        r["heat_score"] = _calc_discussion_heat(r)
         filtered_rows.append(r)
+    filtered_rows.sort(key=_discussion_rank)
 
     stats = dict(cache_data["stats"])
     stats["dropped_dup"] = int(stats.get("dropped_dup", 0)) + dropped_extra

@@ -1578,7 +1578,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
 
     exa_catalyst_block = ""
     exa_macro_lines: list[str] = []
-    if exa_enrich_enabled(default_enabled=True):
+    if exa_enrich_enabled():
         if session_mode == "close":
             uncovered = _select_uncovered_a_share_movers(
                 cn_pool_sectors, telegraph, max_total=5, all_quotes=quotes

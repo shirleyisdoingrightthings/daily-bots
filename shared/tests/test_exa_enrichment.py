@@ -49,6 +49,30 @@ class TestExaHelpers(unittest.TestCase):
         with patch.dict(os.environ, {"EXA_API_KEY": "test-key", "ENABLE_EXA_ENRICH": "1"}):
             self.assertTrue(bot_utils.exa_enrich_enabled(default_enabled=False))
 
+    def test_stock_enrichment_requires_explicit_opt_in(self):
+        for flag in (None, "", "invalid"):
+            with self.subTest(flag=flag), patch.dict(os.environ, {"EXA_API_KEY": "test-key"}, clear=True):
+                if flag is not None:
+                    os.environ["ENABLE_EXA_ENRICH"] = flag
+                self.assertFalse(bot_utils.exa_enrich_enabled())
+
+    def test_paid_run_creation_is_never_replayed(self):
+        for outcome in (bot_utils.requests.Timeout(), 503, 307):
+            session = MagicMock(proxies={"https": "https://proxy.example.org"})
+            if isinstance(outcome, Exception):
+                session.request.side_effect = outcome
+            else:
+                session.request.return_value.status_code = outcome
+            with self.subTest(outcome=outcome), patch.dict(os.environ, {"EXA_API_KEY": "test-key"}), \
+                 patch.object(bot_utils, "get_thread_session") as fallback:
+                result = bot_utils.exa_agent_verify_catalysts(
+                    [{"symbol": "AAA"}], market_label="美股", session_date="2026-11-19", session=session,
+                )
+                self.assertEqual(result, [])
+                session.request.assert_called_once()
+                self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
+                fallback.assert_not_called()
+
     def test_exa_fetch_contents_maps_url_key(self):
         mock_sess = MagicMock()
         mock_sess.proxies = {}
@@ -146,6 +170,7 @@ class TestExaHelpers(unittest.TestCase):
         block = bot_utils.format_exa_catalyst_block(confirmed)
         self.assertIn("拼多多(PDD +11.04%)", block)
         self.assertIn("[财报业绩]", block)
+        self.assertNotIn("未见明确催化", block)
 
 
 class TestUsUncoveredSelection(unittest.TestCase):

@@ -27,6 +27,7 @@
 - **Never write drafts via shell heredocs**: Always write UTF-8 report drafts directly via file-write tools rather than `cat <<EOF` / `echo`, preventing shell `$` variable expansion from corrupting currency figures.
 - **External links and credentials**: Validate every article redirect and connect only to its verified public address. Keep credentials out of process arguments, text logs, and structured metrics.
 - **Async Notion**: Feishu delivery and Notion completion have separate outcomes. Record background completion per attempt and retry unconfirmed archives through reconcile.
+- **Paid stock enrichment**: Exa is opt-in. Submit each paid agent run once and poll the returned ID. A timeout can occur after the service accepts a request.
 - **No redundant fetches**: After `fetch`, `prefetch`, or `render`, read `logs/last_context.txt` directly instead of re-running network scrapes.
 
 ## 5. Public Repo Hygiene & Pre-Push Verification Gate

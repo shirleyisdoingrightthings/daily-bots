@@ -296,6 +296,11 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                     "fetched_at": now_utc.isoformat(),
                 },
             }
+            repeated = dict(raw_payload["rows"][1], id=888, handle="repost",
+                            url="https://x.com/repost/status/888", likes=1000,
+                            replies=0, retweets=0, quotes=0, heat_score=1000,
+                            ext_urls=["https://example.org/launch"])
+            raw_payload["rows"].insert(1, repeated)
             raw_cache.write_text(json.dumps(raw_payload, ensure_ascii=False), encoding="utf-8")
 
             ledger_file.write_text(
@@ -305,7 +310,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                             "🤖 AI 产业日报": {
                                 "ts": f"{today_iso}T09:02:00",
                                 "headlines": ["Stage-1 Covered Tweet Story"],
-                                "urls": ["https://x.com/dup_builder/status/555"],
+                                "urls": ["https://x.com/dup_builder/status/555", "https://example.org/launch"],
                                 "x_status_ids": ["555"],
                             }
                         }
@@ -333,11 +338,15 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             ctx = last_context.read_text(encoding="utf-8")
             self.assertIn("=== TODAY_LEDGER_BEGIN ===", ctx)
             self.assertIn("Stage-1 Covered Tweet Story", ctx)
+            self.assertLess(ctx.index("--- 1. @alice"), ctx.index("--- 2. @repost"))
+            self.assertIn("[热度分] 250", ctx)
+            self.assertIn("正文按写稿规范默认省略", ctx)
+            self.assertNotIn("可照实写", ctx)
             self.assertIn("https://x.com/alice/status/777", ctx)
             self.assertNotIn("https://x.com/dup_builder/status/555\n[正文]", ctx)
             meta = json.loads(fetch_meta.read_text(encoding="utf-8"))
-            self.assertEqual(meta["metrics"]["tweets"], 1)
-            self.assertEqual(meta["metrics"]["builders"], 1)
+            self.assertEqual(meta["metrics"]["tweets"], 2)
+            self.assertEqual(meta["metrics"]["builders"], 2)
 
     def test_a_share_render_picks_up_us_report_written_after_raw_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:

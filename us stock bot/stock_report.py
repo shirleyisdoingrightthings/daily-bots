@@ -745,7 +745,7 @@ def build_news_context(
         ]
 
         # Exa 轻量补全：按宏观/信用/自选股/聪明钱信号优先级排序，优先补全核心 PCE、对冲基金爆仓与 WSJ 独家
-        if exa_enrich_enabled(default_enabled=True):
+        if exa_enrich_enabled():
             _EXA_HIGH_SIGNAL_RE = re.compile(
                 r"\b(?:PCE|CPI(?!-W)|inflation|Fed(?:eral\s+Reserve)?|Powell|Warsh|tariff|CDS|credit|"
                 r"downgrade|hedge\s+fund|lost\s+\d+%|Treasury\s+auction|SEC|DOJ|FCC|antitrust|"
@@ -1887,7 +1887,7 @@ def gather(*, skip_if_session: str = "") -> dict | None:
 
     exa_catalysts = []
     exa_macro_lines = []
-    if exa_enrich_enabled(default_enabled=True):
+    if exa_enrich_enabled():
         uncovered = _select_uncovered_us_movers(quotes, news_lines, max_total=6, custom_wl=custom_wl)
         if uncovered:
             print(
