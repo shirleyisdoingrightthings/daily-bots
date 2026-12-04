@@ -16,6 +16,7 @@ import requests
 
 from report_prefixes import MARKET_METRIC_LABELS, SOURCE_LINK_PREFIXES, STORY_METADATA_PREFIXES
 from _bot_core import bu_attr
+from _bot_core.delivery_state import send_cards
 from _bot_core.runtime import redact_secrets, with_retry
 from _bot_core.web_urls import http_url_parts
 
@@ -322,7 +323,15 @@ _FEISHU_SESSION.trust_env = False
 _FEISHU_SESSION.proxies = {}
 
 
-@with_retry(max_retries=3, base_delay=5, exceptions=(requests.RequestException,))
+class FeishuRejected(ValueError):
+    """The service explicitly declined the card."""
+
+
+class FeishuThrottled(requests.RequestException, FeishuRejected):
+    """The service explicitly declined the card due to rate limiting."""
+
+
+@with_retry(max_retries=3, base_delay=5, exceptions=(FeishuThrottled,))
 def _feishu_send_card(webhook: str, md: str, secret: str = "") -> None:
     req_mod = bu_attr("requests", requests)
     sess = bu_attr("_FEISHU_SESSION", _FEISHU_SESSION)
@@ -332,25 +341,29 @@ def _feishu_send_card(webhook: str, md: str, secret: str = "") -> None:
         resp = sess.post(
             webhook, data=body,
             headers={"Content-Type": "application/json; charset=utf-8"},
-            timeout=30,
+            timeout=30, allow_redirects=False,
         )
     except req_mod.RequestException as exc:
         raise req_mod.RequestException(redact_fn(str(exc))) from None
-    if not resp.ok:
+    if not resp.ok or 300 <= resp.status_code < 400:
         msg = redact_fn(f"飞书 HTTP {resp.status_code}: {resp.text[:300]}")
-        if resp.status_code == 429 or resp.status_code >= 500:
-            raise req_mod.RequestException(msg)
-        raise ValueError(msg)
+        if resp.status_code == 429:
+            raise FeishuThrottled(msg)
+        if 400 <= resp.status_code < 500:
+            raise FeishuRejected(msg)
+        raise req_mod.RequestException(msg)
     try:
         data = resp.json()
     except Exception:
         raise req_mod.RequestException(redact_fn(f"飞书返回非 JSON：{resp.text[:300]}"))
-    code = data.get("code", data.get("StatusCode", 0))
+    code = data.get("code", data.get("StatusCode")) if isinstance(data, dict) else None
+    if type(code) not in (int, str):
+        raise req_mod.RequestException("飞书回执缺少有效业务状态码，送达结果未知")
     if code not in (0, "0"):
         msg = redact_fn(data.get("msg") or data.get("StatusMessage") or resp.text[:300])
         if str(code) in ("11232", "9499"):
-            raise req_mod.RequestException(f"飞书限流 code={code}：{msg}")
-        raise ValueError(f"飞书返回错误 code={code}：{msg}")
+            raise FeishuThrottled(f"飞书限流 code={code}：{msg}")
+        raise FeishuRejected(f"飞书返回错误 code={code}：{msg}")
 
 
 def send_feishu(text: str, webhook: str = "", secret: str | None = None) -> int:
@@ -379,8 +392,6 @@ def send_feishu(text: str, webhook: str = "", secret: str | None = None) -> int:
         secret=sign_secret,
     )
     send_card_fn = bu_attr("_feishu_send_card", _feishu_send_card)
-    for i, md in enumerate(pages):
-        if i:
-            time_mod.sleep(_FEISHU_PAGE_GAP_S)
-        send_card_fn(hook, md, secret=sign_secret)
+    send_cards(hook, pages, sign_secret, send_card_fn,
+               lambda: time_mod.sleep(_FEISHU_PAGE_GAP_S), FeishuRejected)
     return len(pages)

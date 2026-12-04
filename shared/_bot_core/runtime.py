@@ -193,6 +193,8 @@ def already_ran_today(log_file, ok_marker: str = "[OK]") -> bool:
 def append_jsonl_record(path: Path, record: dict) -> None:
     with _file_lock(path), path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(_safe_metric(record), ensure_ascii=False) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def make_logger(log_file, jsonl_file):

@@ -39,6 +39,8 @@ from market_context_cn import (
     _format_sector_block,
 )
 from _bot_core.delivery import send_with_pending
+from _bot_core.delivery_state import delivery_part, serialize_delivery
+from market_holidays import CN_HOLIDAYS as _CN_HOLIDAYS
 from bot_utils import (
     DEFAULT_BROWSER_UA,
     archive_and_sync_notion, notion_log_tag,
@@ -207,18 +209,6 @@ CN_SECTOR_POOL: dict[str, list[tuple[str, str]]] = {
         ("sh600276", "恒瑞医药"), ("sh688235", "百济神州"), ("sz300760", "迈瑞医疗"),
         ("sh603259", "药明康德"), ("sh688271", "联影医疗"), ("sz300015", "爱尔眼科"),
     ],
-}
-
-# 2026–2027 中国 A 股主要法定节假日休市表（避免工作日假期误发盘前前瞻）
-_CN_HOLIDAYS = {
-    "2026-01-01", "2026-01-02",
-    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
-    "2026-04-06", "2026-05-01", "2026-05-04", "2026-05-05", "2026-06-19",
-    "2026-09-25", "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
-    "2027-01-01",
-    "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12",
-    "2027-04-05", "2027-05-03", "2027-05-04", "2027-05-05", "2027-06-09",
-    "2027-09-15", "2027-10-01", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
 }
 
 # 3. 海外市场与 A 股产业链先行映射报价（替换港股电商，强化半导体/光模块硬件锚）
@@ -2072,6 +2062,7 @@ def run_render(session_mode: str) -> int:
 _validate_draft_session = validate_a_share_draft_session
 
 
+@serialize_delivery(lambda *args, **kwargs: LOG_FILE)
 def run_send(session_override: str | None = None) -> int:
     t0 = time.time()
     meta_path = _session_meta_path(session_override) if session_override else FETCH_META
@@ -2143,13 +2134,14 @@ def run_send(session_override: str | None = None) -> int:
     clean_cn = sanitize_html(text_cn)
     print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
     secret_cn = os.getenv("FEISHU_SECRET_CN", "")
-    sent_cn = send_with_pending(
-        clean_cn,
-        save_pending=save_pending,
-        send=lambda report: send_feishu(report, webhook, secret=secret_cn),
-        cache_file=CACHE_FILE,
-        on_error=lambda err: write_log("FAIL", f"{err} ({sess_mode})", metrics={"session": sess_mode}),
-    )
+    with delivery_part(sess_mode):
+        sent_cn = send_with_pending(
+            clean_cn,
+            save_pending=save_pending,
+            send=lambda report: send_feishu(report, webhook, secret=secret_cn),
+            cache_file=CACHE_FILE,
+            on_error=lambda err: write_log("FAIL", f"{err} ({sess_mode})", metrics={"session": sess_mode}),
+        )
     if sent_cn is None:
         return 1
     print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
