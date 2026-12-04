@@ -92,7 +92,7 @@ class TestArchiveAndSyncNotion(unittest.TestCase):
             cmd = mock_popen.call_args.args[0]
             kwargs = mock_popen.call_args.kwargs
             self.assertEqual(Path(cmd[1]).name, "notion_archive.py")
-            self.assertEqual(cmd[cmd.index("--draft") + 1], str(expected_path))
+            self.assertEqual(Path(cmd[cmd.index("--draft") + 1]), expected_path.resolve())
             self.assertEqual(cmd[cmd.index("--source") + 1], "🤖 AI 产业日报")
             self.assertEqual(cmd[cmd.index("--date") + 1], "2026-12-02")
             self.assertEqual(cmd[cmd.index("--type") + 1], "日报")
