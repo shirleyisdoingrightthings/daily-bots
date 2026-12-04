@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 
+from report_prefixes import MARKET_METRIC_LABELS, SOURCE_LINK_PREFIXES, STORY_METADATA_PREFIXES
 from _notion import TABLE_PAGE_WIDTH_PX
 from _notion.rich_text import _circled, _earliest_mmdd, _merge_same_day_events, _spans_new_year, _strip_tags_plain
 
-_METRIC_PREFIXES = ("📈", "📊", "🧭", "📐", "💰", "💸", "🌍", "🌡", "🪙", "🇺🇸", "📅", "🍰")
+_METRIC_PREFIXES = tuple(MARKET_METRIC_LABELS)
 _WATCHLIST_LAYER_PREFIXES = ("⚡", "🔌", "🏗", "🧠", "🚀")
-_META_PREFIXES = ("Original:", "Original：", "🏷️", "🛠️", "👤", "原帖：", "原帖:", "原推：", "原推:", "素材：")
+_META_PREFIXES = (*STORY_METADATA_PREFIXES, *SOURCE_LINK_PREFIXES, "素材：")
 
 
 def _is_star_line(line: str) -> bool:

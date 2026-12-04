@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 
 import requests
 
+from report_prefixes import MARKET_METRIC_LABELS, SOURCE_LINK_PREFIXES, STORY_METADATA_PREFIXES
 from _bot_core import bu_attr
 from _bot_core.runtime import redact_secrets, with_retry
 from _bot_core.web_urls import http_url_parts
@@ -146,23 +147,11 @@ _LARK_SECTION_HEADERS = (
     "🚀 一、", "🚀 二、", "🔥 一、", "🔥 二、", "📰 一、", "📰 二、", "▍",
     "⚡ 开盘前瞻三大", "⚡ 盘外题材补充",
 )
-_LARK_HEADER_METRICS = (
-    "📊 核心指数", "📈 核心指数",
-    "📊 前日 A 股收盘", "📊 前日A股收盘",
-    "🧭 市场宽度", "🧭 宽度与信用", "🧭 宽度与情绪",
-    "📐 趋势与乖离", "📐 趋势与波动", "📐 量化技术锚点",
-    "💰 两市量能", "💰 量能与资金",
-    "🌍 海外市场映射", "🌍 外围与流动性", "🌍 隔夜外围",
-    "📐 前日收盘",
-    "🇺🇸 隔夜中概",
-    "🌡 宏观指标",
-    "🪙 加密",
-    "🧭 加密情绪",
-    "📅 Financial Events", "📅 盘前宏观与事件", "📅 近期宏观与日程", "📅 宏观与日程",
-    "🍰 AI 自选股",
+_LARK_HEADER_METRICS = tuple(
+    f"{icon} {label}" for icon, labels in MARKET_METRIC_LABELS.items() for label in labels
 )
 _LARK_ITEM_INTERNAL_PREFIXES = (
-    "🏷️", "🛠️", "👤", "Original:", "⭐",
+    *STORY_METADATA_PREFIXES, "⭐",
     "它是干嘛的", "个人 Build", "个人 build",
     "这帖在聊啥", "评论区交锋", "评论区热议", "评论区在吵啥", "评论区亮点", "工程落地启发", "核心要点",
     "板块内领涨", "板块内涨幅", "板块内领跌", "板块内跌幅",
@@ -171,7 +160,7 @@ _LARK_ITEM_INTERNAL_PREFIXES = (
     "⚖️", "📏", "👀", "🚨", "💡 分析师", "💡 策略师",
 )
 _LARK_BREAK_PREFIXES = (
-    "原帖：", "原推：", "长文：", "**素材**：", "📄 The Details",
+    *SOURCE_LINK_PREFIXES, "长文：", "**素材**：", "📄 The Details",
 )
 
 

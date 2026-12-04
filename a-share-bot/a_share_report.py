@@ -38,6 +38,7 @@ from bot_utils import (
     DEFAULT_BROWSER_UA,
     archive_and_sync_notion, notion_log_tag,
     atomic_json_write,
+    validate_raw_cache,
     emit_fetch_output,
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
@@ -74,7 +75,6 @@ LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 MARKET_MEMORY = BASE / "logs" / "market_memory.json"
 ARCHIVE_DIR = BASE / "logs" / "archive"
 MAX_MEMORY_DAYS = 5
-RAW_CACHE_TTL_SEC = 2 * 3600
 
 DRAFT_CN = BASE / "logs" / "report_cn.txt"
 US_BOT_DIR = REPO_ROOT / "us stock bot"
@@ -2050,34 +2050,9 @@ def _is_raw_cache_valid(
     session_mode: str,
     now: datetime,
 ) -> tuple[bool, str]:
-    if not isinstance(cache_data, dict):
-        return False, "缓存格式非法"
-    if cache_data.get("date_str") != today_str:
-        return False, f"日期不匹配({cache_data.get('date_str')} != {today_str})"
-    if cache_data.get("session_mode") != session_mode:
-        return False, f"session不匹配({cache_data.get('session_mode')} != {session_mode})"
-    if not isinstance(cache_data.get("quotes"), dict):
-        return False, "缺少 quotes 字段"
-
-    ts_val = cache_data.get("fetched_at_ts")
-    if isinstance(ts_val, (int, float)):
-        age = time.time() - float(ts_val)
-    else:
-        raw_iso = cache_data.get("fetched_at")
-        if not isinstance(raw_iso, str) or not raw_iso.strip():
-            return False, "缺少 fetched_at 时间戳"
-        try:
-            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return False, "fetched_at 无法解析"
-        if dt.tzinfo is not None:
-            age = time.time() - dt.timestamp()
-        else:
-            age = (now - dt).total_seconds()
-
-    if age >= RAW_CACHE_TTL_SEC:
-        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
-    return True, ""
+    return validate_raw_cache(
+        cache_data, today_str, {"quotes": dict}, identity={"session_mode": session_mode}, now=now,
+    )
 
 
 def run_fetch(session_mode: str) -> int:

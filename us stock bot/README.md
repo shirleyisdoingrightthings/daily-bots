@@ -55,7 +55,7 @@ Grouping tickers by value-chain layer lets the daily dashboard surface **cross-l
 | :--- | :--- | :--- |
 | **US Equities, Macro & Commodities** | CNBC Quote API (batched 50/req) | 4 major indices (`.SPX`, `.IXIC`, `.DJI`, `.RUT`), `US2Y`/`US10Y`, `.VIX`/`VIX3M`, `.DXY`, Gold (`XAU=`), Brent Crude (`@LCO.1`), `SOXX`, `HYG`/`IEI`, 11 GICS sector ETFs + components, balanced 30-stock breadth + 28-stock focus watchlist, `RSP` + `RSP-SPX` / `RUT-SPX` spreads, and optional `watchlist.json` |
 | **Technical Trend & Overbought/Oversold** | 220d Daily K-line (`usfqkline`/`fqkline`) | `.SPX` (S&P 500), `.IXIC` (Nasdaq), and `.RUT` (`IWM`) MA20 / MA50 / MA200 trend & bias, HV20/VRP, CLV/RVOL, Wilder `RSI(14)`, and Bollinger Bands `%B(20,2)` |
-| **24h Crypto** | CoinGecko + Binance/OKX/Hyperliquid + Alternative.me / CMC | Fear & Greed Index, total market cap, BTC dominance, `BTC`, `ETH`, `BNB`, `SOL`, `XRP`, `HYPE`, plus perp funding & OI |
+| **24h Crypto** | CoinGecko + OKX/Hyperliquid + Alternative.me / CMC | Fear & Greed Index, total market cap, BTC dominance, `BTC`, `ETH`, `BNB`, `SOL`, `XRP`, `HYPE`, plus perp funding & OI |
 | **Financial Events** | Nasdaq Calendar API | Next 5 trading days of major earnings (`Market Cap >= $50B` + all custom watchlist tickers flagged `★`) and high-impact US macro releases (FOMC, CPI, PCE, NFP, GDP, ISM, Retail Sales, PPI) |
 | **Financial News** | 6 RSS Feeds (48h window) | CNBC Top News, CNBC Economy, CNBC Earnings, WSJ Markets, WSJ US Business, Federal Reserve Press Releases (`4–5 star` editorial filter + 50-char quality gate + 7-day dedup) |
 | **Optional Exa Enrichment** | `shared/bot_utils.py` | When `ENABLE_EXA_ENRICH=1`: fills short paywalled summaries via `/contents` + `/search`, and verifies up to 6 uncovered stock movers via 1 Exa Agent batch (`confirmed` / `absent` / `cannot_verify` schema) |
@@ -130,4 +130,4 @@ python3 run.py health us-stock
 - `prompt_market.md` / `prompt_news.md` — Editorial specs for Message 1 (Dashboard) and Message 2 (Headlines)
 - `watchlist.example.json` — Public template illustrating stratified watchlist configuration (copy to git-ignored `watchlist.json`)
 - **Required Env Vars**: `FEISHU_WEBHOOK`
-- **Optional Env Vars**: `FEISHU_SECRET`, `US_STOCK_NOTION_EMBED_URL`, `WATCHLIST_FILE`, `ENABLE_EXA_ENRICH` (`0`/`1`), `EXA_API_KEY`, `EXA_AGENT_EFFORT` (`medium`), `COINGECKO_API_KEY`, `CMC_API_KEY`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.
+- **Optional Env Vars**: `FEISHU_SECRET`, `US_STOCK_NOTION_EMBED_URL`, `WATCHLIST_FILE`, `ENABLE_EXA_ENRICH` (`0`/`1`), `EXA_API_KEY`, `EXA_AGENT_EFFORT` (`medium`), `COINGECKO_API_KEY`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.

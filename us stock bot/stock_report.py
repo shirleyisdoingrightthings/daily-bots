@@ -4,7 +4,7 @@
 数据源：
   · CNBC quote API: 4 大指数(.SPX/.IXIC/.DJI/.RUT) / US2Y&10Y 美债 / VIX&VIX3M / DXY / 伦敦金(XAU=) / 布伦特原油(@LCO.1) / SOXX / HYG&IEI / 11 个 GICS 板块 ETF 与核心成分股 / 30 只全行业宽度与 28 只观察池 / RSP / 可选个人自选股(watchlist.json)
   · 腾讯财经日 K (`usfqkline`/`fqkline`, 220日): .SPX / .IXIC / .RUT(IWM) MA20/MA50/MA200 双维度趋势与乖离率 + HV20/VRP + RVOL + Wilder RSI(14) + 布林带 %B(20,2)
-  · CoinGecko + Binance/OKX/Hyperliquid + Alternative.me / CMC: BTC/ETH/BNB/SOL/XRP/HYPE 24h 行情、永续资金费率与持仓量、总市值、BTC 市占率与恐贪指数
+  · CoinGecko + OKX/Hyperliquid + Alternative.me / CMC: BTC/ETH/BNB/SOL/XRP/HYPE 24h 行情、永续资金费率与持仓量、总市值、BTC 市占率与恐贪指数
   · Nasdaq Calendar API: 未来 5 个交易日重大美股财报（含自选股优先标注）与核心美国宏观日程（FOMC/CPI/PCE/非农/GDP/ISM）
   · RSS × 6: CNBC 财经头条 / CNBC 宏观经济 / CNBC 盈利 / WSJ Markets / WSJ US Business / 美联储官方声明(Fed)
   · 可选 Exa 定向补盲: 付费墙短摘要补全 + Exa Agent 异动股三态催化验证（confirmed/absent/cannot_verify）

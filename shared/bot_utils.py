@@ -36,6 +36,7 @@ _SHARED_DIR = str(Path(__file__).resolve().parent)
 if _SHARED_DIR not in sys.path:
     sys.path.insert(0, _SHARED_DIR)
 
+from _bot_core.raw_cache import validate_raw_cache  # noqa: E402, F401
 from _bot_core.delivery import (  # noqa: E402, F401
     archive_and_sync_notion, notion_log_tag,
     deliver_report,

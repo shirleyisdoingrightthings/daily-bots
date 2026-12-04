@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 from bot_utils import (already_ran_today, load_sent_urls, url_key,
                        make_logger, make_pending_saver, proxy_ok,
                        emit_fetch_output, send_x_linked_report,
-                       get_thread_session, atomic_json_write,
+                       get_thread_session, atomic_json_write, validate_raw_cache,
                        sanitize_html, extract_hrefs, X_POST_RE,
                        extract_report_date, archive_and_sync_notion,
                        record_sent_urls, fetch_article_text,
@@ -58,7 +58,6 @@ CACHE_FILE = BASE / "pending_messages.json"
 DRAFT_FILE = BASE / "logs" / "report_draft.txt"
 FETCH_META = BASE / "logs" / "fetch_meta.json"
 RAW_CACHE = BASE / "logs" / "raw_cache.json"
-RAW_CACHE_TTL_SEC = 2 * 3600
 LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 SENT_URLS = BASE / "logs" / "sent_urls.json"
 
@@ -906,34 +905,9 @@ def _emit_fetch_success(context: str, metrics: dict) -> int:
 
 
 def _is_raw_cache_valid(cache_data: object, today_str: str) -> tuple[bool, str]:
-    if not isinstance(cache_data, dict):
-        return False, "缓存格式非法"
-    if cache_data.get("date_str") != today_str:
-        return False, f"日期不匹配({cache_data.get('date_str')} != {today_str})"
-    if not isinstance(cache_data.get("rows"), list) or not isinstance(cache_data.get("stats"), dict):
-        return False, "缺少 rows/stats 字段"
-
-    ts_val = cache_data.get("fetched_at_ts")
-    if isinstance(ts_val, (int, float)):
-        age = time.time() - float(ts_val)
-    else:
-        raw_iso = cache_data.get("fetched_at") or (cache_data.get("stats") or {}).get("fetched_at")
-        if not isinstance(raw_iso, str) or not raw_iso.strip():
-            return False, "缺少 fetched_at 时间戳"
-        try:
-            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
-        except ValueError:
-            dt = _iso(raw_iso.strip())
-        if dt is None:
-            return False, "fetched_at 无法解析"
-        if dt.tzinfo is not None:
-            age = time.time() - dt.timestamp()
-        else:
-            age = (datetime.now() - dt).total_seconds()
-
-    if age >= RAW_CACHE_TTL_SEC:
-        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
-    return True, ""
+    return validate_raw_cache(
+        cache_data, today_str, {"rows": list, "stats": dict}, legacy_builder_date=_iso,
+    )
 
 
 def gather() -> tuple[str, dict]:

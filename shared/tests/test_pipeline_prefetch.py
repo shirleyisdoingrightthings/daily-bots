@@ -98,6 +98,21 @@ def _make_sample_a_share_payload(today_str: str) -> dict:
 
 
 class TestPipelinePrefetchAndRender(unittest.TestCase):
+    def test_raw_cache_legacy_dates_and_identity(self):
+        now = datetime.now(timezone.utc)
+        date = now.date().isoformat()
+        builder = {"date_str": date, "rows": [], "stats": {"fetched_at": now.strftime("%a, %d %b %Y %H:%M:%S GMT")}}
+        self.assertEqual(br._is_raw_cache_valid(builder, date), (True, ""))
+        github = {"date_str": date, "since": "weekly", "gh_data": {}, "hn_data": {}, "fetched_at": now.isoformat()}
+        self.assertEqual(ghr._is_raw_cache_valid(github, date, "weekly"), (True, ""))
+        self.assertFalse(ghr._is_raw_cache_valid(github, date, "daily")[0])
+        market = {"date_str": date, "quotes": {}, "session_mode": "close",
+                  "fetched_at_ts": (now - timedelta(hours=2)).timestamp()}
+        self.assertFalse(asr._is_raw_cache_valid(market, date, "close", now)[0])
+        market["fetched_at_ts"] += 1
+        self.assertTrue(asr._is_raw_cache_valid(market, date, "close", now)[0])
+        self.assertFalse(asr._is_raw_cache_valid(market, date, "premarket", now)[0])
+
     def test_github_hn_render_applies_ledger_written_after_raw_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)

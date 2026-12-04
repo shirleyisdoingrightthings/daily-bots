@@ -30,6 +30,7 @@ from bot_utils import (
     archive_and_sync_notion,
     atomic_json_update,
     atomic_json_write,
+    validate_raw_cache,
     deliver_report,
     emit_fetch_output,
     format_ledger_context,
@@ -57,7 +58,6 @@ CACHE_FILE = BASE / "pending_messages.json"
 DRAFT_FILE = BASE / "logs" / "report_draft.txt"
 FETCH_META = BASE / "logs" / "fetch_meta.json"
 RAW_CACHE = BASE / "logs" / "raw_cache.json"
-RAW_CACHE_TTL_SEC = 2 * 3600
 LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 SEEN_HISTORY = BASE / "logs" / "seen_history.json"
 HISTORY_KEEP_DAYS = 30
@@ -357,34 +357,9 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
 
 
 def _is_raw_cache_valid(cache_data: object, today_iso: str, expected_since: str) -> tuple[bool, str]:
-    if not isinstance(cache_data, dict):
-        return False, "缓存格式非法"
-    if cache_data.get("date_str") != today_iso:
-        return False, f"日期不匹配({cache_data.get('date_str')} != {today_iso})"
-    if cache_data.get("since") != expected_since:
-        return False, f"since不匹配({cache_data.get('since')} != {expected_since})"
-    if not isinstance(cache_data.get("gh_data"), dict) or not isinstance(cache_data.get("hn_data"), dict):
-        return False, "缺少 gh_data/hn_data 字段"
-
-    ts_val = cache_data.get("fetched_at_ts")
-    if isinstance(ts_val, (int, float)):
-        age = time.time() - float(ts_val)
-    else:
-        raw_iso = cache_data.get("fetched_at")
-        if not isinstance(raw_iso, str) or not raw_iso.strip():
-            return False, "缺少 fetched_at 时间戳"
-        try:
-            dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return False, "fetched_at 无法解析"
-        if dt.tzinfo is not None:
-            age = time.time() - dt.timestamp()
-        else:
-            age = (datetime.now() - dt).total_seconds()
-
-    if age >= RAW_CACHE_TTL_SEC:
-        return False, f"缓存已过期({int(age)}s >= {RAW_CACHE_TTL_SEC}s)"
-    return True, ""
+    return validate_raw_cache(
+        cache_data, today_iso, {"gh_data": dict, "hn_data": dict}, identity={"since": expected_since},
+    )
 
 
 def run_fetch(since_override: str | None = None) -> int:
