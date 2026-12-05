@@ -1,23 +1,18 @@
 ---
 name: ai-daily
-description: 每天 09:00 按 1. AI 产业日报 → 2. X 热点 & AI Builder（纯 X List）→ 3. GitHub Trending & Hacker News 顺序三合一串行抓取、跨 Bot 账本去重、写稿并推送至飞书与 Notion
+description: 每天 09:00 按 1. AI 产业日报 → 2. X 热点 & AI Builder（纯 X List）→ 3. GitHub Trending & Hacker News 顺序并行预抓取、串行出稿、跨 Bot 账本去重、写稿并推送至飞书与 Notion
 ---
 
-目标：每天早上 **09:00**，由本任务在**同一个主控会话内**严格按 **`1. AI 产业日报 → 2. X 热点 & AI Builder（纯 X List）→ 3. GitHub Trending & Hacker News`** 的先后顺序三合一串行完成抓取、去重、写稿、飞书推送与 Notion 归档。
+若上次同日同场次的飞书卡片仍待核实，保留原稿及投递记录，暂停该栏目的写稿和发送。核对群内卡片后再恢复。
 
-- **模型识别与自主 Orchestrate 原则**：主会话直接识别并运行在用户在 Automations 界面为本任务选定的最新模型上（不硬编码模型版本）。主 Agent 拥有**自主 Orchestrate 权**：若第 3 棒上下文偏长，可按需通过 `invoke_subagent(TypeName="self", Model="flash")` 委派独立子会话起草初稿，避免单会话尾段上下文过载；主 Agent 须在 `send` 前完成事实、链接保真与排版把关。
+目标：每天早上 **09:00**，由本任务在**同一个主控会话内**严格按 **`1. AI 产业日报 → 2. X 热点 & AI Builder（纯 X List）→ 3. GitHub Trending & Hacker News`** 的先后顺序在一次并行预抓取后串行完成去重、写稿、飞书推送与 Notion 归档。
 
-> **⚠️ 为什么采用 09:00 三合一串行（极简 + 零重复 + 零唤醒竞态）？**
-> 1. **第 1 棒《AI 产业日报》**：客观事实雷达（≤28 字中文主标题 + 首句不加粗 + 3 日自重复拦截），`send` 原子加锁写入当日共享账本 `shared/logs/daily_topic_ledger.json`。
-> 2. **第 2 棒《X 热点 & AI Builder》**（目录：`ai-builder-bot/`）：纯自建 X List（`twitterapi.io` 直连），按 HN 风格综合讨论热度分（`赞 + 评×12 + 转×3 + 引×8`）排序，并发抓取去广告 Relevance 高赞评论区（单帖作者自评限 1 席）、X Article 全文与外链博客正文，拦截 `ICYMI` 与近 5 天自重复；一站式覆盖 X 全网焦点争论、一线 Builder 实操工具与深度长文。
-> 3. **第 3 棒《GitHub Trending & Hacker News 早报》**：读取近 4 天跨 Bot 共享账本（零唤醒竞态 & 防跨日冷饭），GitHub 全页新星优先挖掘（全局不足自动补抓 Python/TS 分榜，熟面孔折叠）+ HN Top 8 自动从 `#9–#12` 递补，且仅记实发条目进 `seen_history.json`。周一至周六出日榜（`=== FETCH_OK ===`），周日出周榜（`=== WEEKLY_OK ===`）。
-
-**时间线**：每天 `09:00` 触发（主力）→ `10:00` 由 `python3 run.py chain-health` 按相同顺序三块串行做轻量化健康检查（仅核查状态与新鲜本地草稿重发兜底）。
+主会话按棒处理。第 2 或第 3 棒可以委派隔离上下文的子代理起草，主会话在发送前复核事实、链接和格式。各栏目的选题、去重与排版以当棒所读 prompt 为准。
 
 > 以下所有路径均相对于本仓库根目录（统一跨平台入口：`run.py`）；共享层位于 `shared/`。
 
 ⚠️ **两条工具执行铁律（防截断 & 防 `$` 吞字）：**
-1. **防截断**：执行 `prefetch` / `render` / `fetch` 后，完整输出已自动落盘到各 bot 的 `logs/last_context.txt`。请直接使用 `read_file` 读取 `logs/last_context.txt`，严禁重复执行抓取。
+1. **防截断**：执行 `prefetch` / `render` / `fetch` 后，完整上下文在该棒 fetch 或 render 成功后落盘；raw-fetch 只生成缓存。请直接使用 `read_file` 读取 `logs/last_context.txt`，严禁重复执行抓取。
 2. **防 `$` 变量吞字**：写稿落盘时，必须使用 `write_file`（`Overwrite: true`）写入各 bot 的 `logs/report_draft.txt`，严禁使用 `cat <<EOF` 或 `echo`。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -31,7 +26,7 @@ python3 run.py prefetch ai-daily
 - `ai-builder` `raw-fetch`（原子落盘 `ai-builder-bot/logs/raw_cache.json`，不读账本）
 - `github-hn` `raw-fetch`（原子落盘 `github-hn-bot/logs/raw_cache.json`，含 HN 12 条候选）
 
-注意记录 `ai-news` 是否输出 `=== SOURCE_ALERT ===`（若有，原样记下并在最终汇报单列「源健康」），以及各棒的 `SKIP_*` / `NO_*` 状态。
+逐项读取 `[prefetch]` 的 bot、`rc` 和标记。整体退出 0 只表示至少一个子进程退出 0。第 1 棒需 `rc=0` 且有 `FETCH_OK`；第 2、3 棒各自需 `rc=0` 且有 `RAW_FETCH_OK`，到该棒才运行 render。遇跳过、无数据、错误或缺少预期标记时记录该棒结果，继续其他就绪栏目。出现 `SOURCE_ALERT` 时保留原文。部分成功后勿重跑整条预抓取。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 第一部分（第 1 棒）：AI 产业日报
@@ -44,62 +39,63 @@ python3 run.py prefetch ai-daily
 - `=== FETCH_OK ===`：使用 `read_file` 读取 `AI Daily News Bot/logs/last_context.txt` 与 `AI Daily News Bot/prompt.md`，进入步骤 2。
 
 ### 步骤 2 — 写稿
-严格按 `AI Daily News Bot/prompt.md` 写稿（≤28 字自洽中文主标题、禁用「后续：」前缀且跟进新闻正文首句补半句前情 + 去掉 `📄 The Details：` + 首句不加粗 + 对照 `RECENT_SELF_HEADLINES` 防隔日自重复 + 最多 12 条倒序），用 `write_file`（`Overwrite: true`）写入 `AI Daily News Bot/logs/report_draft.txt`。
+按当棒 prompt 写稿，用 `write_file`（`Overwrite: true`）写入 `AI Daily News Bot/logs/report_draft.txt`。
 
 ### 步骤 3 — 发送与核对（即时更新账本 + 后台异步 Notion 归档）
 ```bash
 python3 run.py ai-news send --async-notion
 ```
-命令退出 `0` 时会自动打印 `AI Daily News Bot/logs/run.log` 末行状态（无需额外 `tail`），且当日共享账本 `daily_topic_ledger.json` 已即时更新，立即进入第二部分。
+按文末规则核对本次飞书送达和账本，再进入第二部分。后台 Notion 归档可以继续运行。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 第二部分（第 2 棒）：X 热点 & AI Builder（纯 X List · HN 风格高赞高评）
 
-### 步骤 1 — 本地渲染最新账本过滤上下文（<50ms，零重抓）
+### 步骤 1 — 本地渲染最新账本过滤上下文（优先使用原始缓存）
 ```bash
 python3 run.py render ai-builder
 ```
-（若 `raw_cache.json` 缺失或过期会自动平滑回退至完整 `fetch`。）按 stdout 标记决定：
+（若 `raw_cache.json` 缺失或过期会自动平滑回退至完整 `fetch`。）按本次 stdout 标记决定；命令失败或缺少成功标记时，记录该棒原因，继续其余就绪栏目。
 - `=== SKIP_ALREADY_RAN ===` / `=== SKIP_PROXY ===` / `=== FEED_ERROR ===` / `=== NO_TWEETS ===`：记录状态并进入第三部分。
 - `=== FETCH_OK ===`：使用 `read_file` 读取 `ai-builder-bot/logs/last_context.txt` 与 `ai-builder-bot/prompt.md`，进入步骤 2。
 
 ### 步骤 2 — 写稿（可按需委派隔离上下文子代理起草）
-严格按 `ai-builder-bot/prompt.md` 写稿（可按需通过 `invoke_subagent(TypeName="self", Model="flash")` 在干净上下文中读取 `last_context.txt` 与 `prompt.md` 起草并由主 Agent 复核把关；标题 `<b>🔥 X 热点 & AI Builder · [日期]</b>`；`⚡ 30秒速览` 直接罗列今日重点、零开篇废话；≤28 字明确直给主标题挂主原推直链不重复；彻底删掉 `👤 人物 + 赞评转` 整行与默认互动数字；正文以 1–2 段自然整段概括原帖与高赞评论/转发交锋、不用固定模板标签和默认 bullet，无评论素材绝不编造；拦截 `ICYMI` 与 `RECENT_SELF_HEADLINES` 冷饭；可选文末 `⚡ 短讯雷达`），用 `write_file`（`Overwrite: true`）写入 `ai-builder-bot/logs/report_draft.txt`。
+按当棒 prompt 写稿，用 `write_file`（`Overwrite: true`）写入 `ai-builder-bot/logs/report_draft.txt`。
 
 ### 步骤 3 — 发送与核对
 ```bash
 python3 run.py ai-builder send --async-notion
 ```
-命令退出 `0` 时会自动打印 `ai-builder-bot/logs/run.log` 末行状态（无需额外 `tail`），随即进入第三部分。
+按文末规则核对本次飞书送达和账本，再进入第三部分。后台 Notion 归档可以继续运行。
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 第三部分（第 3 棒）：GitHub Trending & Hacker News 早报
 
-### 步骤 1 — 本地渲染最新账本过滤上下文（<50ms，零重抓）
+### 步骤 1 — 本地渲染最新账本过滤上下文（优先使用原始缓存）
 ```bash
 python3 run.py render github-hn
 ```
-（若 `raw_cache.json` 缺失或过期会自动平滑回退至完整 `fetch`。）按 stdout 标记决定：
+（若 `raw_cache.json` 缺失或过期会自动平滑回退至完整 `fetch`。）按本次 stdout 标记决定；命令失败或缺少成功标记时，记录该棒原因，继续其余就绪栏目。
 - `=== SKIP_ALREADY_RAN ===` / `=== SKIP_PROXY ===` / `=== NO_DATA ===`：记录状态并进入汇报。
 - `=== FETCH_OK ===`（周一至周六日榜）或 `=== WEEKLY_OK ===`（周日周榜）：
   使用 `read_file` 读取 `github-hn-bot/logs/last_context.txt`，并按模式读取 `github-hn-bot/prompt.md`（日榜）或 `github-hn-bot/prompt_weekly.md`（周榜），进入步骤 2。
 
 ### 步骤 2 — 写稿（可按需委派隔离上下文子代理起草）
-严格按对应 `prompt.md` / `prompt_weekly.md` 写稿（可按需通过 `invoke_subagent(TypeName="self", Model="flash")` 在干净上下文中起草并由主 Agent 把关）：
-- GitHub 板块：`🆕 新上榜项目` 保持老面孔往后折叠、新面孔优先递补；把精简场景定位写进仓库标题括号内（无 `#`、无 `🏷️`、删除 `适用建议` 独立行），并将仓库功能解释与个人 Build 姿势/劝退合并为 1 段自然整段（内容确实偏长再分段，禁用 bullet）；`🔁 持续霸榜熟面孔` 收拢到文末折叠三级标题区（每条 1 句简述 + `<b>（见 MM月DD日 推送）</b>`）；
-- HN 板块：精选 Top 8，遇到 `🔁 今日 09:00 前序 AI 日报已播` 条目时优先从候选池（#9–#12）递补未播新帖；标题直给核心主题（≤28 字），删掉 `Original:`/`Best·Top`/赞评灰字行与具体评论条数，取消 bullet points 合并为 1–2 段整段呈现并在句中挂无条数的 `<a href="HN讨论串URL">HN 讨论</a>`；严禁“讨论见评论区”等空泛套话，必须从上下文提炼 2–3 条具体高赞/正反方观点融入正文；
-- 用 `write_file`（`Overwrite: true`）写入 `github-hn-bot/logs/report_draft.txt`。
+按渲染标记选择的 prompt 写稿，用 `write_file`（`Overwrite: true`）写入 `github-hn-bot/logs/report_draft.txt`。
 
 ### 步骤 3 — 发送与核对
 ```bash
 python3 run.py github-hn send --async-notion
 ```
-命令退出 `0` 时会自动打印 `github-hn-bot/logs/run.log` 末行状态（无需额外 `tail`）。
+按下列规则核对本次发送和归档。
 
 ━━━━━━━━━━━━━━━
 ## 汇报格式
 
-用中文简要汇报三块执行结果：
+每棒在交接前核对以下状态，最后用中文逐栏汇报。
+
+- **飞书**。按本次命令输出和各 bot 的 `logs/run.jsonl` 区分送达、已发跳过和失败。退出 0 后会回显 `run.log` 末行，无需额外 `tail`，末行可能来自上次运行。回执未知时保留原稿和 `logs/delivery_state.json`，停止该棒重发，汇报需核对的群内卡片。
+- **账本**。前序栏目已送达时，核对 `shared/logs/daily_topic_ledger.json` 当日条目的标题或链接，再渲染下一棒。若账本写入失败或缺条目，后续栏目对照已送达正稿人工去重，并单列账本异常，勿为补账本重发飞书。
+- **Notion**。按本次 `notion_attempt` 匹配归档记录，`notion_ok=true` 报已归档，`false` 报失败和原因，后台尚无完成记录则报待归档。
 
 ```text
 AI 早间 09:00 三合一流水线（产业日报 → X 热点 & AI Builder → GitHub & HN）
