@@ -6,7 +6,7 @@
 
 🌐 [English](./README.md) | **简体中文**
 
-`daily-bots` 是一个由 **5 个独立 Bot** 组成的模块化自动情报 Monorepo，按 **3 条定时流水线** 串行协作，自动完成 **AI 新闻、X（Twitter）热点话题与一线 Builder、GitHub & Hacker News、美股与加密货币行情、A 股盘前与收盘行情** 的抓取、去重、核验与中文写稿，并投递至 **飞书卡片 2.0** 与 **Notion 数据库**。仓库坚持零大模型绑定：所有 Python 脚本（`*_report.py`）仅负责确定性的数据抓取、跨 Bot 去重、HTML 清洗、投递与归档，不硬编码任何大模型 SDK 调用，全部写作规范以纯 Markdown（`prompt*.md` 与 `SKILL.md`）维护，可自由对接任意 AI Agent。
+`daily-bots` 是一个由 **5 个独立 Bot** 组成的模块化自动情报 Monorepo，按 **3 条定时流水线** 串行协作，自动完成 **AI 新闻、X（Twitter）热点话题与一线 Builder、GitHub & Hacker News、美股与加密货币行情、A 股盘前与收盘行情** 的抓取、去重、核验与中文写稿，支持通过免配置的 **`dbot` 终端 CLI** 直出浏览，或自动投递至 **飞书卡片 2.0** 与 **Notion 数据库**。仓库坚持零大模型绑定：所有 Python 脚本（`*_report.py`）仅负责确定性的数据抓取、跨 Bot 去重、HTML 清洗、投递与归档，不硬编码任何大模型 SDK 调用，全部写作规范以纯 Markdown（`prompt*.md` 与 `SKILL.md`）维护，可自由对接任意 AI Agent。
 
 ---
 
@@ -66,6 +66,8 @@
 
 - **常用参数**：`--fresh`（强制重抓并现场出稿）、`--raw`（0 LLM 秒看原始行情/新闻标题/热榜）、`--full`（完整版含状态标尺与明细）、`--date YYYY-MM-DD`、`--plain`（去色纯文本）、`--json`。
 
+> 终端实拍效果见下方 **[流水线与效果预览 → 终端 CLI（`dbot`）](#流水线与效果预览)**。
+
 ### 方案二：交给 AI Agent 一键部署定时推送（飞书 + Notion）
 
 让你的 AI Agent 自动按 `UTC+8` 流水线定时写稿、推群并归档：
@@ -118,7 +120,7 @@ daily-bots/
 | **`16:15` 独立棒** *（周一至周五）* | [🇨🇳 **A 股收盘复盘**](./a-share-bot/README.md) | 10 大宽基、255 日量化、交易所级宽度、16 大机构主线与 5 日收盘记忆沉淀 | [`a-share-bot/`](./a-share-bot/) |
 
 <details>
-<summary><strong>📸 输出效果预览（点击展开 · 全部 5 个 Bot · Notion 归档 & 飞书卡片 2.0）</strong></summary>
+<summary><strong>📸 输出效果预览（点击展开 · 全部 5 个 Bot · 终端 CLI / Notion 归档 &amp; 飞书卡片 2.0）</strong></summary>
 
 > 每组左侧为 Notion 知识库归档，右侧为飞书卡片 2.0 推送。完整长图可点击下方链接查看。
 
@@ -160,6 +162,20 @@ daily-bots/
 | :---: | :---: |
 | <img src="./docs/assets/screenshots/a-share-close-notion-preview.webp" alt="A 股收盘复盘 Notion 归档预览" width="100%"> | <img src="./docs/assets/screenshots/a-share-close-feishu-preview.webp" alt="A 股收盘复盘飞书卡片预览" width="100%"> |
 | [查看完整长图](./docs/assets/screenshots/a-share-close-notion-full.webp) | [查看完整长图](./docs/assets/screenshots/a-share-close-feishu-full.webp) |
+
+#### 三、终端 CLI 直出（`dbot`，零飞书 / 零 Notion）
+
+> 所有青色标题与行内链接均已内置标准 OSC 8 可点击超链接（在 iTerm2、Warp、Ghostty、VS Code 或 Windows Terminal 中按 `⌘+单击` / `Ctrl+单击` 即可直接跳转；在 macOS 自带 Terminal 中加 `--plain` 可展开明文 URL）。
+
+| 🤖 AI 产业日报（`dbot ai`） | 🔥 X 热点 & AI Builder（`dbot x`） |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="终端 CLI dbot ai 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="终端 CLI dbot x 预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/terminal-ai-news-full.webp) | [查看完整长图](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
+
+| 🐙 GitHub & HN 早报（`dbot gh-hn`） | 🇨🇳 A 股收盘复盘（`dbot cn -close`） |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="终端 CLI dbot gh-hn 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="终端 CLI dbot cn -close 预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/terminal-github-hn-full.webp) | [查看完整长图](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
 
 </details>
 

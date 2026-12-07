@@ -6,7 +6,7 @@
 
 🌐 **English** | [简体中文](./README.zh-CN.md)
 
-`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines**, automating source fetching, cross-bot deduplication, verification, and Chinese briefing generation across **AI News, X (Twitter) Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and A-Share Premarket & Close** for **Feishu (Lark) Card 2.0** and **Notion**. Built with zero LLM vendor lock-in, every Python script (`*_report.py`) handles only deterministic fetching, deduplication, HTML sanitization, delivery, and archiving with no hardcoded LLM SDK calls, while all editorial and analytical rules stay in pure Markdown (`prompt*.md` and `SKILL.md`) compatible with any AI agent.
+`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines**, automating source fetching, cross-bot deduplication, verification, and Chinese briefing generation across **AI News, X (Twitter) Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and A-Share Premarket & Close**, delivered via the zero-setup **`dbot` Terminal CLI** or automated **Feishu (Lark) Card 2.0** and **Notion** pipelines. Built with zero LLM vendor lock-in, every Python script (`*_report.py`) handles only deterministic fetching, deduplication, HTML sanitization, delivery, and archiving with no hardcoded LLM SDK calls, while all editorial and analytical rules stay in pure Markdown (`prompt*.md` and `SKILL.md`) compatible with any AI agent.
 
 ---
 
@@ -66,6 +66,8 @@ Read existing briefings or pull zero-LLM real-time market & trending data straig
 
 - **Flags**: `--fresh` (force live fetch + draft), `--raw` (zero-LLM raw quotes/headlines/trending), `--full` (keep status ruler & watchlist details), `--date YYYY-MM-DD`, `--plain` (no ANSI/OSC8), `--json`.
 
+> See live terminal captures in **[Output Showcase → Terminal CLI (`dbot`)](#pipelines--showcase)** below.
+
 ### Option 2 — Agent-Guided Scheduled Setup (Feishu + Notion)
 
 Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion knowledge base:
@@ -118,7 +120,7 @@ daily-bots/
 | **`16:15` Standalone** *(Mon–Fri)* | [🇨🇳 **China A-Share Close**](./a-share-bot/README.md) | 10 indices, 255d quant, exchange breadth, 16 institutional themes & state memory | [`a-share-bot/`](./a-share-bot/) |
 
 <details>
-<summary><strong>📸 Output Showcase (Click to Expand · All 5 Bots · Notion Archive & Feishu Card 2.0)</strong></summary>
+<summary><strong>📸 Output Showcase (Click to Expand · All 5 Bots · Terminal CLI, Notion Archive &amp; Feishu Card 2.0)</strong></summary>
 
 > Each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview.
 
@@ -160,6 +162,20 @@ daily-bots/
 | :---: | :---: |
 | <img src="./docs/assets/screenshots/a-share-close-notion-preview.webp" alt="China A-Share Close Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/a-share-close-feishu-preview.webp" alt="China A-Share Close Feishu Card Preview" width="100%"> |
 | [View full capture](./docs/assets/screenshots/a-share-close-notion-full.webp) | [View full capture](./docs/assets/screenshots/a-share-close-feishu-full.webp) |
+
+#### 3. Terminal CLI (`dbot`, Zero Feishu / Notion)
+
+> All cyan titles and inline links emit standard OSC 8 clickable hyperlinks (`⌘+Click` / `Ctrl+Click` in modern terminals such as iTerm2, Warp, Ghostty, VS Code, or Windows Terminal; pass `--plain` for visible plain URLs).
+
+| 🤖 AI Industry News (`dbot ai`) | 🔥 X Hotspots & AI Builder (`dbot x`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
+
+| 🐙 GitHub & HN (`dbot gh-hn`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
 
 </details>
 
