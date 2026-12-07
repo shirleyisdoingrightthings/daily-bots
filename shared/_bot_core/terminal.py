@@ -17,6 +17,7 @@ import requests
 from bot_registry import BOTS, load_jsonl_rows, notion_status_for_dates
 from env_loader import build_bot_env, read_env_value
 from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
+from _notion import NOTION_VERSION
 from _bot_core.network import proxy_ok
 from _bot_core.runtime import redact_secrets
 
@@ -59,18 +60,21 @@ SINGLE_VIEW_SPECS: dict[str, dict[str, str]] = {
         "bot": "github-hn",
         "section": "github",
         "prompt": "prompt.md",
+        "weekly_prompt": "prompt_weekly.md",
         "label": "GitHub 今日新星榜",
     },
     "hn": {
         "bot": "github-hn",
         "section": "hn",
         "prompt": "prompt.md",
+        "weekly_prompt": "prompt_weekly.md",
         "label": "Hacker News 热榜",
     },
     "gh-hn": {
         "bot": "github-hn",
         "section": "all",
         "prompt": "prompt.md",
+        "weekly_prompt": "prompt_weekly.md",
         "label": "GitHub & HN 早报",
     },
 }
@@ -346,7 +350,7 @@ def render_html_for_terminal(text: str, *, color: bool = True, hyperlinks: bool 
         return ""
 
     def _replace_anchor(m: re.Match) -> str:
-        href = html.unescape((m.group(1) or "").strip())
+        href = re.sub(r"[\x00-\x1f\x7f]+", "", html.unescape((m.group(1) or "").strip()))
         inner_raw = m.group(2) or ""
         had_bold = bool(_B_TAG_RE.search(inner_raw))
         label = html.unescape(_ANY_TAG_RE.sub("", inner_raw)).strip() or href
@@ -423,76 +427,21 @@ def find_report_text(
     target_date = (date_str or today_str).strip()
 
     if resolved_view in ("us", "us-news"):
-        exact = archive_dir / f"{target_date}.txt"
-        if exact.is_file():
-            return exact.read_text(encoding="utf-8"), {
-                "bot": bot_key,
-                "view": resolved_view,
-                "date": target_date,
-                "source_file": str(exact),
-                "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
-            }
-        if date_str is None:
-            draft_name = "report_market.txt" if resolved_view == "us" else "report_news.txt"
-            fresh = _read_fresh_draft(logs_dir / draft_name, today_str)
-            if fresh:
-                return fresh, {
-                    "bot": bot_key,
-                    "view": resolved_view,
-                    "date": today_str,
-                    "source_file": str(logs_dir / draft_name),
-                    "note": "今日草稿",
-                }
-            latest = _latest_matching_archive(archive_dir, ".txt")
-            if latest:
-                ldate, lpath = latest
-                return lpath.read_text(encoding="utf-8"), {
-                    "bot": bot_key,
-                    "view": resolved_view,
-                    "date": ldate,
-                    "source_file": str(lpath),
-                    "note": "" if ldate == today_str else f"最近归档 ({ldate})",
-                }
-        return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
-
-    if resolved_view in ("cn-pre", "cn-close"):
+        archive_suffix = ".txt"
+        draft_candidates = ("report_market.txt" if resolved_view == "us" else "report_news.txt",)
+        draft_validator = None
+    elif resolved_view in ("cn-pre", "cn-close"):
         sess = spec["session"]
-        exact = archive_dir / f"{target_date}_{sess}.txt"
-        if exact.is_file():
-            return exact.read_text(encoding="utf-8"), {
-                "bot": bot_key,
-                "view": resolved_view,
-                "date": target_date,
-                "source_file": str(exact),
-                "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
-            }
-        if date_str is None:
-            for cand_name in (f"report_cn_{sess}.txt", "report_cn.txt"):
-                fresh = _read_fresh_draft(logs_dir / cand_name, today_str)
-                if fresh and (
-                    (sess == "premarket" and "开盘前瞻" in fresh[:200])
-                    or (sess == "close" and "收盘复盘" in fresh[:200])
-                ):
-                    return fresh, {
-                        "bot": bot_key,
-                        "view": resolved_view,
-                        "date": today_str,
-                        "source_file": str(logs_dir / cand_name),
-                        "note": "今日草稿",
-                    }
-            latest = _latest_matching_archive(archive_dir, f"_{sess}.txt")
-            if latest:
-                ldate, lpath = latest
-                return lpath.read_text(encoding="utf-8"), {
-                    "bot": bot_key,
-                    "view": resolved_view,
-                    "date": ldate,
-                    "source_file": str(lpath),
-                    "note": "" if ldate == today_str else f"最近归档 ({ldate})",
-                }
-        return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
+        archive_suffix = f"_{sess}.txt"
+        draft_candidates = (f"report_cn_{sess}.txt", "report_cn.txt")
+        expected_kw = "开盘前瞻" if sess == "premarket" else "收盘复盘"
+        draft_validator = lambda txt: expected_kw in txt[:200]
+    else:
+        archive_suffix = ".txt"
+        draft_candidates = ("report_draft.txt",)
+        draft_validator = None
 
-    exact = archive_dir / f"{target_date}.txt"
+    exact = archive_dir / f"{target_date}{archive_suffix}"
     if exact.is_file():
         return exact.read_text(encoding="utf-8"), {
             "bot": bot_key,
@@ -502,16 +451,17 @@ def find_report_text(
             "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
         }
     if date_str is None:
-        fresh = _read_fresh_draft(logs_dir / "report_draft.txt", today_str)
-        if fresh:
-            return fresh, {
-                "bot": bot_key,
-                "view": resolved_view,
-                "date": today_str,
-                "source_file": str(logs_dir / "report_draft.txt"),
-                "note": "今日草稿",
-            }
-        latest = _latest_matching_archive(archive_dir, ".txt")
+        for cand_name in draft_candidates:
+            fresh = _read_fresh_draft(logs_dir / cand_name, today_str)
+            if fresh and (draft_validator is None or draft_validator(fresh)):
+                return fresh, {
+                    "bot": bot_key,
+                    "view": resolved_view,
+                    "date": today_str,
+                    "source_file": str(logs_dir / cand_name),
+                    "note": "今日草稿",
+                }
+        latest = _latest_matching_archive(archive_dir, archive_suffix)
         if latest:
             ldate, lpath = latest
             return lpath.read_text(encoding="utf-8"), {
@@ -580,7 +530,12 @@ def draft_with_backend(
     api_key = (env.get("BOT_LLM_API_KEY") or "").strip()
 
     if agent_cmd:
-        argv = shlex.split(agent_cmd)
+        try:
+            argv = shlex.split(agent_cmd)
+        except ValueError as exc:
+            raise RuntimeError(f"BOT_AGENT_CMD 语法无效: {exc}") from None
+        if not argv:
+            raise RuntimeError("BOT_AGENT_CMD 不能为空")
         combined = (
             f"{prompt_text.strip()}\n\n---\n\n"
             "请严格按上述写稿规范，基于以下今日原始素材直接输出最终 HTML 报告正文"
@@ -697,12 +652,15 @@ def _latest_status_for_bot(
         today_lines = [ln for ln in today_lines if "close" in ln or "收盘复盘" in ln]
 
     status = "PENDING"
+    no_news_pat = BOTS[bot_key].get("no_news_pattern") or ""
     if any("[OK]" in ln for ln in today_lines):
         status = "OK"
     elif any("[FAIL]" in ln for ln in today_lines):
         status = "FAIL"
-    elif any("[WARN]" in ln for ln in today_lines):
+    elif no_news_pat and any("[WARN]" in ln and re.search(no_news_pat, ln) for ln in today_lines):
         status = "NO_NEWS"
+    elif any("[WARN]" in ln for ln in today_lines):
+        status = "WARN"
     else:
         session_day = (now_dt - timedelta(days=1)).date()
         if (
@@ -781,7 +739,7 @@ def _check_notion_schema_online(api_key: str, db_id: str, proxies: dict[str, str
         f"https://api.notion.com/v1/databases/{db_id}",
         headers={
             "Authorization": f"Bearer {api_key}",
-            "Notion-Version": "2022-06-28",
+            "Notion-Version": NOTION_VERSION,
         },
         proxies=proxies,
         timeout=15,
@@ -867,8 +825,17 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
     agent_cmd = (shared_env.get("BOT_AGENT_CMD") or "").strip()
     llm_key = (shared_env.get("BOT_LLM_API_KEY") or "").strip()
     if agent_cmd:
-        cmd_bin = shlex.split(agent_cmd)[0]
-        print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {cmd_bin})")
+        try:
+            argv = shlex.split(agent_cmd)
+        except ValueError as exc:
+            print(f"  {_tag('FAIL')} BOT_AGENT_CMD 语法无效: {redact_secrets(str(exc))}")
+            hard_fail = True
+            argv = []
+        if argv:
+            print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {argv[0]})")
+        elif not hard_fail:
+            print(f"  {_tag('FAIL')} BOT_AGENT_CMD 为空")
+            hard_fail = True
     elif llm_key:
         model = (shared_env.get("BOT_LLM_MODEL") or "默认模型").strip()
         print(f"  {_tag('OK')} 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model})")
@@ -878,6 +845,7 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
     print(f"\n{_section('[3] 推送与归档层（方案 2 · 纯终端使用可全部留空）:')}")
     feishu_bots = ("ai-news", "ai-builder", "github-hn", "us-stock")
     configured_feishu_bots: list[str] = []
+    bot_envs: list[dict[str, str]] = []
     for bkey in feishu_bots:
         bspec = BOTS[bkey]
         benv = build_bot_env(
@@ -886,6 +854,7 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
             repo_root=root,
             plist_fallbacks=tuple(bspec.get("plist_fallbacks") or ()),
         )
+        bot_envs.append(benv)
         if (benv.get("FEISHU_WEBHOOK") or "").strip():
             configured_feishu_bots.append(bkey)
     feishu_shared_ok = bool((shared_env.get("FEISHU_WEBHOOK") or "").strip())
@@ -905,7 +874,12 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
     print(f"  {_tag('OK' if feishu_cn_ok else 'OPTIONAL')} FEISHU_WEBHOOK_CN (A股): {'已配置' if feishu_cn_ok else '未配置'}")
     print(f"  {_tag('OK' if (notion_key and notion_db) else 'OPTIONAL')} Notion 归档: {'Token 与 Database ID 已配置' if (notion_key and notion_db) else '未配置'}")
 
-    proxy_cfg = (shared_env.get("HTTPS_PROXY") or shared_env.get("HTTP_PROXY") or "").strip()
+    proxy_cfg = ""
+    for candidate_env in (shared_env, builder_env, a_share_env, *bot_envs):
+        val = (candidate_env.get("HTTPS_PROXY") or candidate_env.get("HTTP_PROXY") or "").strip()
+        if val:
+            proxy_cfg = val
+            break
     if proxy_cfg:
         print(f"  {_tag('INFO')} 代理已设置 ({redact_secrets(proxy_cfg)})")
 
@@ -935,23 +909,29 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
         if x_key_ok and x_list_ok:
             env_copy = dict(os.environ)
             env_copy.update(builder_env)
-            proc = subprocess.run(
-                [sys.executable, str(root / "ai-builder-bot" / "builder_report.py"), "--mode", "test-list"],
-                cwd=str(root / "ai-builder-bot"),
-                env=env_copy,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=35,
-            )
-            if proc.returncode == 0:
-                summary_line = next((ln.strip() for ln in proc.stdout.splitlines() if ln.strip()), "连通成功")
-                print(f"  {_tag('OK')} X List (twitterapi.io): {summary_line}")
-            else:
-                err_line = redact_secrets((proc.stderr or proc.stdout or "").strip().splitlines()[-1] if (proc.stderr or proc.stdout) else "连接失败")
-                print(f"  {_tag('FAIL')} X List (twitterapi.io): {err_line}")
+            py_exe = (builder_env.get("BOT_PYTHON") or shared_env.get("BOT_PYTHON") or "").strip() or sys.executable
+            try:
+                proc = subprocess.run(
+                    [py_exe, str(root / "ai-builder-bot" / "builder_report.py"), "--mode", "test-list"],
+                    cwd=str(root / "ai-builder-bot"),
+                    env=env_copy,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=35,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                print(f"  {_tag('FAIL')} X List (twitterapi.io): {redact_secrets(str(exc))}")
                 hard_fail = True
+            else:
+                if proc.returncode == 0:
+                    summary_line = next((ln.strip() for ln in proc.stdout.splitlines() if ln.strip()), "连通成功")
+                    print(f"  {_tag('OK')} X List (twitterapi.io): {summary_line}")
+                else:
+                    err_line = redact_secrets((proc.stderr or proc.stdout or "").strip().splitlines()[-1] if (proc.stderr or proc.stdout) else "连接失败")
+                    print(f"  {_tag('FAIL')} X List (twitterapi.io): {err_line}")
+                    hard_fail = True
 
     print(f"\n{format_quick_commands(color=use_color)}")
     return 1 if hard_fail else 0

@@ -323,7 +323,9 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1">n</a>', encoding="utf-8")
             with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
                 self.us_mod, "DRAFT_NEWS", dn
-            ), patch.object(self.us_mod, "FETCH_META", meta), patch.object(
+            ), patch.object(self.us_mod, "LOG_FILE", tdir / "run.log"), patch.object(
+                self.us_mod, "FETCH_META", meta
+            ), patch.object(
                 self.us_mod, "FEISHU_WEBHOOK", "https://hook.local"
             ), patch.object(self.us_mod, "already_ran_today", return_value=False), patch.object(
                 self.us_mod, "write_log"
@@ -337,7 +339,9 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1"><b>头条</b></a>', encoding="utf-8")
             with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
                 self.us_mod, "DRAFT_NEWS", dn
-            ), patch.object(self.us_mod, "FETCH_META", meta), patch.object(
+            ), patch.object(self.us_mod, "LOG_FILE", tdir / "run.log"), patch.object(
+                self.us_mod, "FETCH_META", meta
+            ), patch.object(
                 self.us_mod, "CACHE_FILE", tdir / "pending.json"
             ), patch.object(self.us_mod, "LAST_SESSION", tdir / ".last_session"), patch.object(
                 self.us_mod, "FEISHU_WEBHOOK", "https://hook.local"
@@ -365,8 +369,8 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
             files = {"DRAFT_MARKET": "market.txt", "DRAFT_NEWS": "news.txt",
-                     "FETCH_META": "fetch_meta.json", "CACHE_FILE": "pending.json",
-                     "LAST_SESSION": ".last_session"}
+                     "LOG_FILE": "run.log", "FETCH_META": "fetch_meta.json",
+                     "CACHE_FILE": "pending.json", "LAST_SESSION": ".last_session"}
             for name, filename in files.items():
                 stack.enter_context(patch.object(us, name, root / filename))
             for name in ("write_log", "save_pending", "record_sent_urls", "archive_and_sync_notion"):
@@ -423,7 +427,9 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1">n</a>', encoding="utf-8")
             with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
                 self.us_mod, "DRAFT_NEWS", dn
-            ), patch.object(self.us_mod, "FETCH_META", meta), patch.object(
+            ), patch.object(self.us_mod, "LOG_FILE", tdir / "run.log"), patch.object(
+                self.us_mod, "FETCH_META", meta
+            ), patch.object(
                 self.us_mod, "FEISHU_WEBHOOK", "https://hook.local"
             ), patch.object(self.us_mod, "already_ran_today", return_value=False), patch.object(
                 self.us_mod, "write_log"
@@ -442,7 +448,9 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             draft.write_text("<b>🇨🇳 A股收盘复盘 · 2026-11-13</b>\n若沪指 < 3850 且仓位 > 35% 减仓", encoding="utf-8")
             with patch.object(self.cn_mod, "_session_draft_path", return_value=draft), patch.object(
                 self.cn_mod, "_session_meta_path", return_value=meta
-            ), patch.object(self.cn_mod, "CACHE_FILE", tdir / "pending.json"), patch.object(
+            ), patch.object(self.cn_mod, "LOG_FILE", tdir / "run.log"), patch.object(
+                self.cn_mod, "CACHE_FILE", tdir / "pending.json"
+            ), patch.object(
                 self.cn_mod, "ARCHIVE_DIR", tdir / "archive"
             ), patch.object(self.cn_mod, "FEISHU_WEBHOOK_CN", "https://hook.cn"), patch.object(
                 self.cn_mod, "_session_ran_today", return_value=False

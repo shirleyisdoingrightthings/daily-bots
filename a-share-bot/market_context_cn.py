@@ -2,34 +2,32 @@
 
 from __future__ import annotations
 
-import html
-import re
+import sys
+from pathlib import Path
 from typing import Any
+
+_SHARED_DIR = Path(__file__).resolve().parent.parent / "shared"
+if str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
+
+from quant_utils import extract_signal_and_focus  # noqa: E402
 
 
 def _extract_signal_and_focus(report_text: str) -> tuple[str, str]:
-    clean = re.sub(r"<[^>]+>", "", html.unescape(report_text))
-    sig, focus = "未知", "未知"
-    in_dashboard = False
-    for raw_line in clean.splitlines():
-        line = raw_line.strip().lstrip("·•- ")
-        if line.startswith(("🎯", "🚦")):
-            in_dashboard = True
-            continue
-        if in_dashboard and line.startswith(("🔥", "❄️", "⚡", "🔭")):
-            in_dashboard = False
-        if not in_dashboard and sig != "未知" and focus != "未知":
-            continue
-        line_no_em = re.sub(r"^(?:[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\s])+", "", line).strip()
-        if sig == "未知" and line_no_em.startswith(("信号灯与", "信号灯状态", "大盘信号灯", "早盘信号灯")):
-            sig = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:90]
-        elif (in_dashboard or focus == "未知") and (
-            line_no_em.startswith(("相对强弱关注", "前日关注验证", "早盘关注方向", "早盘重点关注", "重点关注", "关注方向", "风险观察清单"))
-            or ("重点关注" in line_no_em[:16])
-            or ("前日关注" in line_no_em[:16])
-        ):
-            focus = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:110]
-    return sig, focus
+    return extract_signal_and_focus(
+        report_text,
+        signal_prefixes=("信号灯与", "信号灯状态", "大盘信号灯", "早盘信号灯"),
+        focus_prefixes=(
+            "相对强弱关注",
+            "前日关注验证",
+            "早盘关注方向",
+            "早盘重点关注",
+            "重点关注",
+            "关注方向",
+            "风险观察清单",
+        ),
+        track_dashboard=True,
+    )
 
 
 def _format_sector_block(title: str, sec_list: list[dict[str, Any]], is_gainer: bool) -> list[str]:

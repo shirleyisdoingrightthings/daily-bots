@@ -6,7 +6,7 @@
   · 大小盘/成长红利风格差（中证1000-沪深300、创业板-中证红利）+ 10Y/30Y 国债 ETF + 四大国家队宽基 ETF 成交额
   · 全市场真实涨跌家数与自然涨停/跌停/最高连板（东方财富直连，异常自动平滑回退）
   · 实时跨资产先导锚（离岸人民币 USDCNH、富时中国 A50 期指、伦敦金/布油 24h、IF/IC/IM 股指期货基差）
-  · 16 大高纯度机构主线板块（96 只核心龙头，按成交额与涨跌幅双维度刻画）+ 东财行业榜盘外补充（剔除迷你伪行业）
+  · 16 大高纯度机构主线板块（96 只核心龙头，按成交额与涨跌幅双维度刻画）+ 全市场行业榜盘外补充（剔除迷你伪行业）
 - 双场次严格隔离（premarket vs close 独立草稿与元数据、时间窗防呆、盘中实时数据隔离防污染、Exa 权威信源白/黑名单）
 """
 
@@ -468,8 +468,8 @@ def fetch_btc_realtime() -> dict[str, Any] | None:
     return None
 
 
-def _eastmoney_count(value: Any) -> int | None:
-    """东财计数字段可能为 "-"；保留真实零值，缺失时不参与统计。"""
+def _parse_int_count(value: Any) -> int | None:
+    """行情计数字段可能为 "-"；保留真实零值，缺失时不参与统计。"""
     digits = str(value).strip()
     return int(digits) if digits.isascii() and digits.isdecimal() else None
 
@@ -497,9 +497,9 @@ def _fetch_cls_breadth() -> dict[str, Any]:
                 r.raise_for_status()
                 d = (r.json() or {}).get("data") or {}
                 ud = d.get("up_down_dis") or {}
-                up_n = _eastmoney_count(ud.get("rise_num"))
-                dn_n = _eastmoney_count(ud.get("fall_num"))
-                fl_n = _eastmoney_count(ud.get("flat_num"))
+                up_n = _parse_int_count(ud.get("rise_num"))
+                dn_n = _parse_int_count(ud.get("fall_num"))
+                fl_n = _parse_int_count(ud.get("flat_num"))
                 if up_n is not None and dn_n is not None and (up_n + dn_n) >= 2000:
                     out: dict[str, Any] = {
                         "up": up_n,
@@ -509,7 +509,7 @@ def _fetch_cls_breadth() -> dict[str, Any]:
                     }
                     if fl_n is not None:
                         out["flat"] = fl_n
-                    deg = _eastmoney_count(d.get("market_degree"))
+                    deg = _parse_int_count(d.get("market_degree"))
                     if deg is not None:
                         out["market_degree"] = deg
                     return out
@@ -547,16 +547,16 @@ def _fetch_ths_limit_fallback(trade_date_compact: str, missing_keys: set[str]) -
             data = payload.get("data")
             if key == "max_lbc":
                 if isinstance(data, list):
-                    heights = (_eastmoney_count(x.get("height")) for x in data if isinstance(x, dict))
+                    heights = (_parse_int_count(x.get("height")) for x in data if isinstance(x, dict))
                     mx = max((h for h in heights if h is not None), default=0)
                     return {"max_lbc": mx} if mx > 0 else {}
                 return {}
             if isinstance(data, dict):
-                total = _eastmoney_count((data.get("page") or {}).get("total"))
+                total = _parse_int_count((data.get("page") or {}).get("total"))
                 if total is not None:
                     return {key: total}
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] 同花顺涨跌停备源({key})抓取失败: {exc}", file=sys.stderr)
         return {}
 
     keys_list = [k for k in ("zt", "dt", "zb", "max_lbc") if k in missing_keys]
@@ -566,7 +566,7 @@ def _fetch_ths_limit_fallback(trade_date_compact: str, missing_keys: set[str]) -
     return out
 
 
-def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
+def fetch_cn_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
     """拉取全市场真实涨跌平家数（财联社主源）与自然涨停/跌停/炸板/最高连板（东财 push2ex 主源 + 同花顺同口径热备）。"""
     em_hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
 
@@ -582,17 +582,17 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
             r = _direct_session().get(u, headers=em_hdrs, timeout=8)
             r.raise_for_status()
             d = (r.json() or {}).get("data") or {}
-            tc = _eastmoney_count(d.get("tc"))
+            tc = _parse_int_count(d.get("tc"))
             if tc is not None:
                 res[key] = tc
             if key == "zt":
                 pool = d.get("pool") or []
-                levels = (_eastmoney_count(x.get("lbc")) for x in pool if isinstance(x, dict))
+                levels = (_parse_int_count(x.get("lbc")) for x in pool if isinstance(x, dict))
                 max_lbc = max((level for level in levels if level is not None), default=0)
                 if max_lbc > 0:
                     res["max_lbc"] = max_lbc
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] 东财涨跌停({key})抓取失败: {exc}", file=sys.stderr)
         return res
 
     jobs = [
@@ -615,7 +615,7 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
     return res
 
 
-def fetch_eastmoney_turnover_history() -> dict[str, float]:
+def fetch_cn_turnover_history() -> dict[str, float]:
     """通过财联社 K 线（business_balance）拉取最近 25 个交易日沪深两市精确人民币成交额（亿元），用于计算前日环比与 20 日均额比。"""
     def market_history(secu_code: str) -> dict[str, float]:
         bars = fetch_cls_kline_bars(
@@ -706,8 +706,8 @@ def _fetch_cls_sectors_top3(
                     name = str(row.get("secu_name") or "").strip()
                     if not name or name in _PSEUDO_INDUSTRY_BLACKLIST:
                         continue
-                    up_n = _eastmoney_count(row.get("limit_up"))
-                    dn_n = _eastmoney_count(row.get("limit_down"))
+                    up_n = _parse_int_count(row.get("limit_up"))
+                    dn_n = _parse_int_count(row.get("limit_down"))
                     if up_n is None or dn_n is None or (up_n + dn_n) < 8:
                         continue
                     pct = _safe_float(row.get("change")) * 100.0
@@ -782,8 +782,8 @@ def _fetch_tencent_sectors_top3(
         up_n, dn_n, cnt = None, None, 0
         if "/" in zgb:
             parts = zgb.split("/", 1)
-            u_val = _eastmoney_count(parts[0])
-            tot_val = _eastmoney_count(parts[1])
+            u_val = _parse_int_count(parts[0])
+            tot_val = _parse_int_count(parts[1])
             if u_val is not None and tot_val is not None and tot_val >= u_val:
                 up_n, dn_n, cnt = u_val, tot_val - u_val, tot_val
         amt_yi = _safe_float(row.get("turnover")) / 1e4
@@ -819,7 +819,7 @@ def _fetch_tencent_sectors_top3(
     return {"gainers": gainers, "losers": losers, "source": "腾讯申万行业"}
 
 
-def fetch_eastmoney_sectors_top3(
+def fetch_cn_sectors_top3(
     exclude_families: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """抓取全市场盘外行业领涨/领跌 Top 3：财联社二级细分主源 → 腾讯申万一级备源 → 新浪行业保底。"""
@@ -835,8 +835,8 @@ def fetch_eastmoney_sectors_top3(
 
 def _fetch_sina_sectors_top3(
     exclude_families: set[str] | None = None,
-) -> dict[str, list[dict[str, Any]]] | None:
-    """新浪财经行业板块免费备用榜单（当东财 push2 行业接口超时或断连时启用）。"""
+) -> dict[str, Any] | None:
+    """新浪财经行业板块免费备用榜单（当财联社与腾讯行业接口均不可用时启用）。"""
     excl = exclude_families or set()
     try:
         r = _direct_session().get(
@@ -878,20 +878,8 @@ def _fetch_sina_sectors_top3(
             "source": "新浪行业",
         })
 
-    def _pick(side_rows: list[dict[str, Any]], reverse: bool) -> list[dict[str, Any]]:
-        ordered = sorted(side_rows, key=lambda x: x["pct"], reverse=reverse)
-        non_overlap, overlap = [], []
-        seen_fams: set[str] = set()
-        for item in ordered:
-            fam = _industry_family_key(item["name"])
-            if fam in seen_fams:
-                continue
-            seen_fams.add(fam)
-            (overlap if fam in excl else non_overlap).append(item)
-        return (non_overlap + overlap)[:3]
-
-    gainers = _pick([x for x in rows if x["pct"] > 0], reverse=True)
-    losers = _pick([x for x in rows if x["pct"] < 0], reverse=False)
+    gainers = _pick_sector_top3([x for x in rows if x["pct"] > 0], excl, reverse=True)
+    losers = _pick_sector_top3([x for x in rows if x["pct"] < 0], excl, reverse=False)
     if not gainers and not losers:
         return None
     return {"gainers": gainers, "losers": losers, "source": "新浪行业"}
@@ -1816,12 +1804,12 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
     is_close_intraday = bool(session_mode == "close" and sh_date == today_compact and now.hour < 15)
 
     cn_pool_sectors = compute_pool_sectors_top3(CN_SECTOR_POOL, quotes)
-    # 收集 16 大主线今日 Top 3 涨跌已覆盖的行业家族，东财行业补充优先输出真盘外异动
+    # 收集 16 大主线今日 Top 3 涨跌已覆盖的行业家族，全市场行业补充优先输出真盘外异动
     top_pool_fams: set[str] = set()
     for _sec in cn_pool_sectors["gainers"] + cn_pool_sectors["losers"]:
         top_pool_fams.add(_industry_family_key(_sec["name"]))
 
-    # 并行抓取：新浪跨资产/期指 + OKX BTC 24h + 东财宽度/涨跌停 + 东财行业榜(去重) + 东财25日精确两市成交额 + 新浪7x24电报 + 6大指数255日技术
+    # 并行抓取：新浪跨资产/期指 + OKX BTC 24h + 全市场宽度/涨跌停 + 全市场行业榜(去重) + 财联社25日精确两市成交额 + 新浪7x24电报 + 6大指数255日技术
     trade_date_for_em = (
         _prev_cn_trading_day(now).strftime("%Y%m%d")
         if is_premarket_intraday
@@ -1839,9 +1827,9 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
     try:
         fut_macro = pool.submit(fetch_sina_macro_and_futures)
         fut_btc = pool.submit(fetch_btc_realtime)
-        fut_em_br = pool.submit(fetch_eastmoney_breadth_and_limits, trade_date_for_em)
-        fut_em_sec = pool.submit(fetch_eastmoney_sectors_top3, top_pool_fams)
-        fut_em_turn = pool.submit(fetch_eastmoney_turnover_history)
+        fut_em_br = pool.submit(fetch_cn_breadth_and_limits, trade_date_for_em)
+        fut_em_sec = pool.submit(fetch_cn_sectors_top3, top_pool_fams)
+        fut_em_turn = pool.submit(fetch_cn_turnover_history)
         fut_margin = pool.submit(fetch_cn_margin_balance)
         fut_tele = pool.submit(fetch_sina_telegraph, limit=35, session_mode=session_mode, now_dt=now)
         ma_futs = {
@@ -1885,9 +1873,9 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
 
         sina_macro = _collect_fut(fut_macro, {}, "新浪跨资产/期指")
         btc_rt = _collect_fut(fut_btc, None, "BTC实时行情", allow_none=True)
-        em_breadth = _collect_fut(fut_em_br, {}, "东财市场宽度")
-        em_sectors = _collect_fut(fut_em_sec, None, "东财行业榜", allow_none=True)
-        em_turnover_hist = _collect_fut(fut_em_turn, {}, "东财25日成交额")
+        em_breadth = _collect_fut(fut_em_br, {}, "全市场宽度与涨跌停")
+        em_sectors = _collect_fut(fut_em_sec, None, "全市场行业榜", allow_none=True)
+        em_turnover_hist = _collect_fut(fut_em_turn, {}, "财联社25日成交额")
         cn_margin = _collect_fut(fut_margin, {}, "两融余额")
         telegraph = _collect_fut(fut_tele, [], "新浪7x24电报")
         for c, fut in ma_futs.items():
@@ -1986,7 +1974,7 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
         else (f"{sh_date[:4]}-{sh_date[4:6]}-{sh_date[6:8]}" if len(sh_date) == 8 else today_str)
     ) or today_str
 
-    # 优先使用东财 25 日精确人民币成交额，并以本地 60 日 market_memory 补齐缺口（消除单接口抖动导致的暂缺）
+    # 优先使用财联社 25 日精确人民币成交额，并以本地 60 日 market_memory 补齐缺口（消除单接口抖动导致的暂缺）
     merged_turn: dict[str, float] = {}
     for row in mem_cn:
         rdate = str(row.get("date") or "").strip()
@@ -2314,11 +2302,11 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
     )
     out.append(f"- 客观状态灯锚点（脚本预计算）：{cn_regime_hint}")
 
-    # 板块排行：16 大高纯度机构主线作为唯一主榜 + 东财行业榜作为盘外补充
+    # 板块排行：16 大高纯度机构主线作为唯一主榜 + 全市场行业榜作为盘外补充
     sec_title = (
-        "【四、🇨🇳 A股 16 大高纯度机构主线领涨/领跌 Top 3（主榜）与东财行业补充】"
+        "【四、🇨🇳 A股 16 大高纯度机构主线领涨/领跌 Top 3（主榜）与全市场行业补充】"
         if session_mode == "premarket"
-        else "【三、🇨🇳 A股今日 16 大高纯度机构主线领涨/领跌 Top 3（主榜）与东财行业补充】"
+        else "【三、🇨🇳 A股今日 16 大高纯度机构主线领涨/领跌 Top 3（主榜）与全市场行业补充】"
     )
     out.extend([
         "",

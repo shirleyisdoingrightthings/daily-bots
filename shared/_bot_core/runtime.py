@@ -111,7 +111,8 @@ def _file_lock(path: Path):
     fcntl_mod = bu_attr("fcntl", fcntl)
     msvcrt_mod = bu_attr("msvcrt", msvcrt)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.with_name(f".{path.name}.lock").open("a+b") as lock_fh:
+    lock_name = f"{path.name}.lock" if path.name.startswith(".") else f".{path.name}.lock"
+    with path.with_name(lock_name).open("a+b") as lock_fh:
         if fcntl_mod is not None:
             fcntl_mod.flock(lock_fh.fileno(), fcntl_mod.LOCK_EX)
         elif msvcrt_mod is not None:

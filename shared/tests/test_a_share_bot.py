@@ -75,7 +75,8 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
             today = datetime.now().strftime("%Y-%m-%d")
             (logs / "report_cn_premarket.txt").write_text(f"🌅 A股开盘前瞻 · {today}", encoding="utf-8")
             pending = logs / "pending.json"
-            with patch.object(asr, "BASE", Path(tmp)), patch.object(asr, "FETCH_META", meta), \
+            with patch.object(asr, "BASE", Path(tmp)), patch.object(asr, "LOG_FILE", logs / "run.log"), \
+                 patch.object(asr, "FETCH_META", meta), \
                  patch.object(asr, "DRAFT_CN", logs / "report_cn.txt"), \
                  patch.object(asr, "_session_ran_today", return_value=False), \
                  patch.object(asr, "CACHE_FILE", pending), \
@@ -248,7 +249,7 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
             return Mock(json=lambda: {})
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=response):
-            result = asr.fetch_eastmoney_breadth_and_limits("20261126")
+            result = asr.fetch_cn_breadth_and_limits("20261126")
         self.assertEqual(result, {
             "up": 2200, "down": 800, "breadth_exchanges": 3,
             "breadth_source": "财联社全市场", "market_degree": 26,
@@ -272,7 +273,7 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
             return Mock(json=lambda: {})
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=response):
-            result = asr.fetch_eastmoney_breadth_and_limits("20261207")
+            result = asr.fetch_cn_breadth_and_limits("20261207")
         self.assertEqual(result["up"], 1534)
         self.assertEqual(result["down"], 3555)
         self.assertEqual(result["flat"], 135)
@@ -292,7 +293,7 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
         ]
         with patch.object(asr.DIRECT_SESSION, "get",
                           return_value=Mock(json=lambda: {"data": {"plate_data": rows}})):
-            result = asr.fetch_eastmoney_sectors_top3()
+            result = asr.fetch_cn_sectors_top3()
         self.assertEqual(result["source"], "财联社细分行业")
         self.assertEqual([item["name"] for item in result["gainers"]], ["银行"])
         self.assertEqual(result["gainers"][0]["main_net_yi"], 5.0)
@@ -329,7 +330,7 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
             raise AssertionError(f"unexpected url: {url}")
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=fake_get):
-            res = asr.fetch_eastmoney_sectors_top3()
+            res = asr.fetch_cn_sectors_top3()
         self.assertEqual(res["source"], "腾讯申万行业")
         self.assertEqual([x["name"] for x in res["gainers"]], ["食品饮料"])
         self.assertAlmostEqual(res["gainers"][0]["amount_yi"], 487.5, places=1)
@@ -528,7 +529,7 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
             return resp
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=get_market):
-            hist = asr.fetch_eastmoney_turnover_history()
+            hist = asr.fetch_cn_turnover_history()
         self.assertAlmostEqual(hist["2026-11-26"], 13173.7, places=1)
         self.assertAlmostEqual(hist["2026-11-27"], 19998.0, places=1)
 
@@ -590,7 +591,7 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
             raise RuntimeError("primary sector source down")
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=fake_get):
-            fb = asr.fetch_eastmoney_sectors_top3()
+            fb = asr.fetch_cn_sectors_top3()
         self.assertIsNotNone(fb)
         self.assertEqual(fb["source"], "新浪行业")
         self.assertEqual([x["name"] for x in fb["gainers"]], ["有色金属"])

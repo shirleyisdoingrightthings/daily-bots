@@ -60,8 +60,8 @@ python3 run.py render a-share premarket
 - 退出 0 且出现 `=== FETCH_PREMARKET_OK ===`：并行用 `read_file` 读取 `a-share-bot/logs/last_context.txt` 与 `a-share-bot/prompt_premarket.md`，进入步骤 2。
 
 ### 步骤 2 — 写稿（严格遵循 `a-share-bot/prompt_premarket.md`）
-1. 严格对齐买方量化交易台结构（结论前置 + 255 日量化锚点 + T+1 集合竞价与首半小时执行框架 + 三大核心看点），融合：
-   - **前一日 A 股收盘复盘**（归档 + State Store 记忆 + 255 日 MA20/50/200 · HV20 · Z_vol · CLV · RVOL · RSI · 布林 %B）；
+1. 严格对齐买方量化交易台结构（结论前置 + 255 日量化锚点 + 🚦 早盘状态定档与观察标尺（禁止仓位比例与下单指令） + 三大核心看点），融合：
+   - **前一日 A 股收盘复盘**（归档 + State Store 记忆 + 255 日 MA20/50/200 · HV20/HV60 · Z_vol · CLV · RVOL · RSI · 布林 %B）；
    - **上一交易日 15:00 收盘后至今日 09:24 前的国内宏观政策与行业电报**；
    - **实时跨资产先导锚（富时 A50 / 离岸人民币 USDCNH / 伦敦金 / 布油 / BTC）与今早美股日报核心映射**（遇美股休市严格执行防二次计价规则）。
 2. 使用 `write_file`（`Overwrite: true`）将纯正文写入 `a-share-bot/logs/report_cn_premarket.txt`。

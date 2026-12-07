@@ -43,10 +43,13 @@ jobs:
       - name: Syntax check all Python modules
         shell: bash
         run: |
-          python -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\]|[/\\]plans[/\\])' .
+          python -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .
 
       - name: Verify unified CLI entrypoint
         run: python run.py list
+
+      - name: Smoke-test dbot doctor
+        run: python run.py doctor --plain
 
       - name: Run offline unit tests
         run: python -m unittest discover -s shared/tests -v

@@ -329,6 +329,12 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
                     "=== CONTEXT_BEGIN ===\nctx\n=== CONTEXT_END ===\n",
                     encoding="utf-8",
                 )
+                if bkey == "a-share":
+                    sess = "premarket" if extra and "premarket" in extra else "close"
+                    (target / "logs" / "fetch_meta.json").write_text(
+                        json.dumps({"metrics": {"session": sess}}),
+                        encoding="utf-8",
+                    )
                 return 0, "=== FETCH_OK ===\n", ""
 
             with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "fake-cli"}), \
@@ -467,3 +473,112 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             self.assertIn(expected, help_out)
         for hidden in ("| fin", "| builder"):
             self.assertNotIn(hidden, help_out)
+
+    def test_osc8_sanitizes_control_chars_and_file_lock_avoids_double_dot(self):
+        from _bot_core.runtime import _file_lock
+
+        dirty = '<a href="https://example.com/a\x1b]8;;\x07\r\n?x=1">链接</a>'
+        rendered = term.render_html_for_terminal(dirty, color=False, hyperlinks=True)
+        self.assertIn("\x1b]8;;https://example.com/a]8;;?x=1\x1b\\", rendered)
+        self.assertNotIn("\r", rendered)
+        self.assertNotIn("\n", rendered)
+        self.assertNotIn("\x07", rendered)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dotfile = Path(tmp) / ".ok_streak.json"
+            with _file_lock(dotfile):
+                self.assertTrue((Path(tmp) / ".ok_streak.json.lock").exists())
+                self.assertFalse((Path(tmp) / "..ok_streak.json.lock").exists())
+
+    def test_cn_close_raw_refetches_when_fetch_meta_session_mismatches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cn_logs = root / "a-share-bot" / "logs"
+            cn_logs.mkdir(parents=True)
+            (cn_logs / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\npremarket ctx\n=== CONTEXT_END ===\n", encoding="utf-8")
+            (cn_logs / "fetch_meta.json").write_text(json.dumps({"metrics": {"session": "premarket"}}), encoding="utf-8")
+
+            def fake_fetch(bkey, extra=None, *, force_run=False, repo_root=root):
+                self.assertEqual(bkey, "a-share")
+                self.assertEqual(extra, ["--session", "close"])
+                (cn_logs / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\nclose ctx\n=== CONTEXT_END ===\n", encoding="utf-8")
+                (cn_logs / "fetch_meta.json").write_text(json.dumps({"metrics": {"session": "close"}}), encoding="utf-8")
+                return 0, "=== FETCH_CLOSE_OK ===\n", ""
+
+            buf = io.StringIO()
+            with patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch) as mock_fetch, \
+                 redirect_stdout(buf):
+                rc = run_cli.run_terminal_view("cn-close", ["--raw", "--plain"], repo_root=root)
+            self.assertEqual(rc, 0)
+            mock_fetch.assert_called_once()
+            self.assertIn("close ctx", buf.getvalue())
+
+    def test_gh_hn_fresh_uses_weekly_prompt_on_weekly_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh_dir = root / "github-hn-bot"
+            (gh_dir / "logs").mkdir(parents=True)
+            (gh_dir / "prompt.md").write_text("DAILY PROMPT", encoding="utf-8")
+            (gh_dir / "prompt_weekly.md").write_text("WEEKLY PROMPT", encoding="utf-8")
+
+            def fake_fetch(bkey, extra=None, *, force_run=False, repo_root=root):
+                (gh_dir / "logs" / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\nweekly data\n=== CONTEXT_END ===\n", encoding="utf-8")
+                return 0, "=== WEEKLY_OK ===\n", ""
+
+            with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "fake-cli"}), \
+                 patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch), \
+                 patch.object(run_cli, "draft_with_backend", return_value="<b>周榜</b>") as mock_draft:
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = run_cli.run_terminal_view("gh-hn", ["--fresh", "--plain"], repo_root=root)
+            self.assertEqual(rc, 0)
+            self.assertEqual(mock_draft.call_args.args[0], "WEEKLY PROMPT")
+
+    def test_doctor_handles_bad_agent_cmd_quotes_bot_python_timeout_and_per_bot_proxy(self):
+        import subprocess as _sp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shared").mkdir()
+            (root / "ai-builder-bot").mkdir()
+            (root / "ai-builder-bot" / ".env").write_text(
+                'TWITTERAPI_IO_KEY=tw_secret\nX_LIST_ID=12345\nBOT_PYTHON=/custom/py\nHTTPS_PROXY=http://127.0.0.1:7890\n',
+                encoding="utf-8",
+            )
+            (root / ".env").write_text('BOT_AGENT_CMD="unclosed\n', encoding="utf-8")
+
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PLIST_PREFIX": ""}, clear=True), \
+                 patch.object(term, "proxy_ok", return_value=(True, "http://127.0.0.1:7890")), \
+                 patch.object(term.subprocess, "run", side_effect=_sp.TimeoutExpired("x", 35)) as mock_run, \
+                 redirect_stdout(buf):
+                rc = term.run_doctor(root, online=True, color=False)
+            self.assertEqual(rc, 1)
+            out = buf.getvalue()
+            self.assertIn("BOT_AGENT_CMD 语法无效", out)
+            self.assertIn("代理已设置", out)
+            self.assertIn("本地代理连通", out)
+            self.assertIn("X List (twitterapi.io):", out)
+            self.assertEqual(mock_run.call_args.args[0][0], "/custom/py")
+
+    def test_status_table_distinguishes_warn_and_no_news_and_draft_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            today = datetime(2026, 12, 7, 10, 0)
+            for bspec in run_cli.BOTS.values():
+                (root / bspec["dir"] / "logs" / "archive").mkdir(parents=True, exist_ok=True)
+            (root / "AI Daily News Bot" / "logs" / "run.log").write_text(
+                "2026-12-07 09:00 [WARN] 未知告警内容\n", encoding="utf-8"
+            )
+            (root / "github-hn-bot" / "logs" / "run.log").write_text(
+                "2026-12-07 09:00 [WARN] 均未抓到有效条目\n", encoding="utf-8"
+            )
+            table = term.format_status_table(root, now_dt=today, color=False)
+            self.assertIn("WARN   ", table)
+            self.assertIn("NO_NEWS", table)
+
+            us_logs = root / "us stock bot" / "logs"
+            (us_logs / "report_market.txt").write_text("m", encoding="utf-8")
+            (us_logs / "report_news.txt").write_text("n", encoding="utf-8")
+            paths = run_cli._draft_paths_for_run("us-stock", root / "us stock bot", [])
+            self.assertEqual([p.name for p in paths], ["report_market.txt", "report_news.txt"])

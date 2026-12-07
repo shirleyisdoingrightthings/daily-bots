@@ -46,3 +46,24 @@ class TestRenderingBoundaries(unittest.TestCase):
         for rendered in (na._format_us_metric_cell("Financial Events", value),
                          na._extract_us_market_brief("📅 Financial Events：" + value)):
             self.assertLess(rendered.index("12-31"), rendered.index("01-02"))
+
+    def test_notion_metric_table_grouping_for_tips_move_jpy_and_cn_margin(self):
+        us_val = (
+            "标普 500 7,297 (-1.47%) | 10 年期美债 5.016% (-6.0bp) | "
+            "10Y TIPS 2.907% (BEI 2.11%) | MOVE 90.43 (-2.48%) | "
+            "美元/日元 160.70 (12-04 前收) | 伦敦金 3,790.05 (+1.57%)"
+        )
+        us_cell = na._format_us_metric_cell("核心指数", us_val)
+        self.assertIn("② 利率与波动：", us_cell)
+        self.assertIn("10Y TIPS 2.907%", us_cell)
+        self.assertIn("MOVE 90.43", us_cell)
+        self.assertIn("美元/日元 160.70", us_cell)
+        self.assertNotIn("其他：", us_cell)
+
+        cn_val = (
+            "上证 3,619 (-1.24%) | 创业板 2,354 (-4.48%) | "
+            "成交 20,233 亿 (+24.3%) | T-1 两融 22,230 亿 (-151 亿)"
+        )
+        cn_cell = na._format_a_share_metric_cell("前日 A 股收盘", cn_val)
+        self.assertIn("① 指数：上证 3,619 (-1.24%) | 创业板 2,354 (-4.48%)", cn_cell)
+        self.assertIn("② 量能与宽度：成交 20,233 亿 (+24.3%) | T-1 两融 22,230 亿 (-151 亿)", cn_cell)

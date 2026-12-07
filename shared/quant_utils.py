@@ -1,9 +1,10 @@
 """
-quant_utils.py — 美股与 A 股 Bot 共用的量化技术指标、腾讯日 K 拉取与 5 日盘面记忆存取。
+quant_utils.py — 美股与 A 股 Bot 共用的量化技术指标、腾讯/财联社日 K 拉取、HV20/HV60、状态灯锚点与 60 日滚动盘面记忆存取。
 """
 
 from __future__ import annotations
 
+import html
 import json
 import math
 import re
@@ -458,3 +459,36 @@ def save_market_memory(
 
     result = atomic_json_update(path, append_entry, indent=2)
     return result[key] if key is not None else result
+
+
+def extract_signal_and_focus(
+    report_text: str,
+    *,
+    signal_prefixes: tuple[str, ...],
+    focus_prefixes: tuple[str, ...],
+    track_dashboard: bool = False,
+) -> tuple[str, str]:
+    """从美股或 A 股战报 HTML 中提取当日信号灯定性与关注焦点，供跨日记忆写入。"""
+    clean = re.sub(r"<[^>]+>", "", html.unescape(report_text))
+    sig, focus = "未知", "未知"
+    in_dashboard = False
+    for raw_line in clean.splitlines():
+        line = raw_line.strip().lstrip("·•- ")
+        if track_dashboard:
+            if line.startswith(("🎯", "🚦")):
+                in_dashboard = True
+                continue
+            if in_dashboard and line.startswith(("🔥", "❄️", "⚡", "🔭")):
+                in_dashboard = False
+            if not in_dashboard and sig != "未知" and focus != "未知":
+                continue
+        line_no_em = re.sub(r"^(?:[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\s])+", "", line).strip()
+        if (not track_dashboard or sig == "未知") and line_no_em.startswith(signal_prefixes):
+            sig = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:90]
+        elif (not track_dashboard or in_dashboard or focus == "未知") and (
+            line_no_em.startswith(focus_prefixes)
+            or "重点关注" in line_no_em[:16]
+            or "前日关注" in line_no_em[:16]
+        ):
+            focus = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:110]
+    return sig, focus

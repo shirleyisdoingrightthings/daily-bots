@@ -47,6 +47,12 @@ for _stream in (sys.stdout, sys.stderr):
 
 REPO_ROOT = Path(os.getenv("DAILY_BOTS_HOME") or Path(__file__).resolve().parent).expanduser().resolve()
 SHARED_DIR = REPO_ROOT / "shared"
+if not SHARED_DIR.is_dir():
+    print(
+        f"ERROR: 未找到共享目录 {SHARED_DIR}；请使用 editable 安装 `python3 -m pip install -e .` 或设置 `DAILY_BOTS_HOME=/path/to/daily-bots`。",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 if str(SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(SHARED_DIR))
 
@@ -156,14 +162,19 @@ def _prepare_bot_invocation(
     return canon_key, bot_dir, cmd, env
 
 
-def _draft_path_for_run(canon_key: str, bot_dir: Path, extra_args: list[str]) -> Path:
+def _draft_paths_for_run(canon_key: str, bot_dir: Path, extra_args: list[str]) -> list[Path]:
     if canon_key == "a-share":
         sess = "premarket" if "premarket" in extra_args else "close"
         cand = bot_dir / "logs" / f"report_cn_{sess}.txt"
-        return cand if cand.is_file() else (bot_dir / "logs" / "report_cn.txt")
+        plain = bot_dir / "logs" / "report_cn.txt"
+        return [cand] if cand.is_file() else ([plain] if plain.is_file() else [])
     if canon_key == "us-stock":
-        return bot_dir / "logs" / "report_market.txt"
-    return bot_dir / "logs" / "report_draft.txt"
+        return [
+            p for p in (bot_dir / "logs" / "report_market.txt", bot_dir / "logs" / "report_news.txt")
+            if p.is_file()
+        ]
+    draft = bot_dir / "logs" / "report_draft.txt"
+    return [draft] if draft.is_file() else []
 
 
 def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
@@ -184,10 +195,14 @@ def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *
             if non_empty:
                 print(non_empty[-1])
         if print_stdout:
-            draft_p = _draft_path_for_run(canon_key, bot_dir, raw_extra)
-            if draft_p.is_file():
+            draft_paths = _draft_paths_for_run(canon_key, bot_dir, raw_extra)
+            if draft_paths:
                 use_color = should_use_color(False)
-                print(render_html_for_terminal(draft_p.read_text(encoding="utf-8"), color=use_color, hyperlinks=use_color))
+                rendered_parts = [
+                    render_html_for_terminal(p.read_text(encoding="utf-8"), color=use_color, hyperlinks=use_color)
+                    for p in draft_paths
+                ]
+                print("\n\n---\n\n".join(rendered_parts))
     return proc.returncode
 
 
@@ -651,6 +666,18 @@ def _normalize_view_flags(tokens: list[str]) -> list[str]:
     return out
 
 
+def _raw_context_matches_session(bot_dir: Path, sess_key: str) -> bool:
+    if not sess_key:
+        return True
+    meta_path = bot_dir / "logs" / "fetch_meta.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    actual = ((meta.get("metrics") or {}).get("session") or meta.get("session") or "")
+    return actual == sess_key
+
+
 def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_ROOT) -> int:
     """执行 dbot 终端视图命令（支持已有归档秒看、--raw 零 LLM 实时快览与 --fresh 现场中文写稿）。"""
     normalized = _normalize_view_flags(raw_flags)
@@ -699,9 +726,10 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
             if not need_fetch:
                 try:
                     mdate = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
-                    need_fetch = mdate != today_str
+                    need_fetch = (mdate != today_str) or not _raw_context_matches_session(bot_dir, sess_key)
                 except OSError:
                     need_fetch = True
+            fetch_failed = False
             if need_fetch:
                 rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=ns.fresh)
                 if "=== SKIP_PROXY ===" in out:
@@ -709,18 +737,26 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                         print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
                         errors += 1
                         continue
+                    fetch_failed = True
                 elif "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
                     if not ctx_file.is_file():
                         print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
                         continue
-                elif rc != 0 and not ctx_file.is_file():
-                    msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
-                    print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
-                    errors += 1
-                    continue
+                elif rc != 0:
+                    fetch_failed = True
+                    if not ctx_file.is_file():
+                        msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
+                        print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
+                        errors += 1
+                        continue
             if not ctx_file.is_file():
                 print(f"[{view}] 暂无可用原始上下文", file=sys.stderr)
                 errors += 1
+                continue
+            if sess_key and not _raw_context_matches_session(bot_dir, sess_key):
+                print(f"[{view}] 暂无匹配场次 ({sess_key}) 的原始上下文", file=sys.stderr)
+                if fetch_failed:
+                    errors += 1
                 continue
             cache_date = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
             raw_txt = format_raw_context(view, ctx_file.read_text(encoding="utf-8", errors="replace"))
@@ -762,9 +798,12 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
                 errors += 1
                 continue
-            prompt_p = bot_dir / spec["prompt"]
-            prompt_text = prompt_p.read_text(encoding="utf-8") if prompt_p.is_file() else ""
             ctx_text = ctx_file.read_text(encoding="utf-8", errors="replace")
+            use_weekly = bool(spec.get("weekly_prompt")) and (
+                "=== WEEKLY_OK ===" in out or "=== WEEKLY_OK ===" in ctx_text
+            )
+            prompt_p = bot_dir / (spec["weekly_prompt"] if use_weekly else spec["prompt"])
+            prompt_text = prompt_p.read_text(encoding="utf-8") if prompt_p.is_file() else ""
             try:
                 drafted = draft_with_backend(prompt_text, ctx_text, env)
             except Exception as exc:

@@ -56,7 +56,7 @@ from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss,
                        url_key, load_sent_urls, record_sent_urls, extract_hrefs,
                        load_daily_ledger, format_ledger_context,
                        archive_and_sync_notion, notion_log_tag,
-                       atomic_json_write,
+                       atomic_json_write, atomic_write_text,
                        validate_draft_freshness_and_identity,
                        send_feishu, update_zero_streak,
                        make_logger, make_pending_saver, proxy_ok,
@@ -68,7 +68,8 @@ from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss,
                        format_exa_catalyst_block)
 from quant_utils import (calc_bollinger_20, calc_hv20, calc_hv60,
                          calc_wilder_rsi, classify_signal_color,
-                         compute_us_regime_hint, fetch_gtimg_kline_bars,
+                         compute_us_regime_hint, extract_signal_and_focus,
+                         fetch_gtimg_kline_bars,
                          format_signal_calibration, format_vol_regime,
                          load_market_memory, save_market_memory)
 
@@ -1068,7 +1069,8 @@ def send_report(text: str) -> int:
     sanitize 一次、在转换前完成：HTML 只是内部中间格式，清洗保证正文里的裸
     < > & 不会被标签解析吃掉。转 post、按 20KB 分页、失败重试都由
     bot_utils.send_feishu 统一负责（三个 bot 共用同一实现）。"""
-    return send_feishu(sanitize_html(text), FEISHU_WEBHOOK)
+    webhook = os.getenv("FEISHU_WEBHOOK", "") or FEISHU_WEBHOOK
+    return send_feishu(sanitize_html(text), webhook)
 
 
 # ===== 代理预检 + 端口自愈 =====
@@ -1502,21 +1504,13 @@ def _format_us_memory_block() -> str:
     return "\n".join(lines)
 
 
-def _extract_us_signal_and_focus(report_text: str) -> tuple:
-    clean = re.sub(r"<[^>]+>", "", html.unescape(report_text))
-    sig, focus = "未知", "未知"
-    for raw_line in clean.splitlines():
-        line = raw_line.strip().lstrip("·•- ")
-        line_no_em = re.sub(r"^(?:[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\s])+", "", line).strip()
-        if line_no_em.startswith(("信号灯状态", "美股信号灯", "信号灯与")):
-            sig = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:90]
-        elif (
-            line_no_em.startswith(("相对强弱关注", "前日关注验证", "观察清单", "风险观察", "重点关注", "关注方向"))
-            or "重点关注" in line_no_em[:16]
-            or "前日关注" in line_no_em[:16]
-        ):
-            focus = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:110]
-    return sig, focus
+def _extract_us_signal_and_focus(report_text: str) -> tuple[str, str]:
+    return extract_signal_and_focus(
+        report_text,
+        signal_prefixes=("信号灯状态", "美股信号灯", "信号灯与"),
+        focus_prefixes=("相对强弱关注", "前日关注验证", "观察清单", "风险观察", "重点关注", "关注方向"),
+        track_dashboard=False,
+    )
 
 
 def _format_custom_watchlist_block(custom_wl: dict | None, quotes: dict) -> str:
@@ -2227,7 +2221,7 @@ def run_send() -> int:
             dp,
             content,
             fetch_meta_path=FETCH_META,
-            webhook=FEISHU_WEBHOOK,
+            webhook=os.getenv("FEISHU_WEBHOOK", "") or FEISHU_WEBHOOK,
             expected_title_markers=markers,
             expected_date=sess_date if meta.get("session") else None,
             require_hrefs=need_hrefs,
@@ -2288,7 +2282,7 @@ def run_send() -> int:
     # 记下已播报的收盘场次，供下次 fetch 判断有无新场次
     if meta.get("session"):
         try:
-            LAST_SESSION.write_text(meta["session"], encoding="utf-8")
+            atomic_write_text(LAST_SESSION, meta["session"])
         except Exception as e:
             print(f"[WARN] .last_session 写入失败: {e}", file=sys.stderr)
 

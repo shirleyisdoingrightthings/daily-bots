@@ -51,7 +51,7 @@ def _format_us_metric_cell(label: str, val: str) -> str:
             for p in parts:
                 if any(k in p for k in ("标普", "纳斯达克", "纳指", "道琼斯", "道指", "罗素")):
                     eq.append(p)
-                elif any(k in p for k in ("美债", "2s10s", "VIX", "美元")):
+                elif any(k in p for k in ("美债", "2s10s", "TIPS", "BEI", "MOVE", "VIX", "美元", "USD/JPY", "日元", "实际利率")):
                     rates.append(p)
                 elif any(k in p for k in ("伦敦金", "黄金", "原油", "布油", "比特币", "BTC")):
                     comm.append(p)
@@ -191,7 +191,7 @@ def _format_a_share_metric_cell(label: str, val: str) -> str:
         if len(parts) >= 4:
             idx_p, extra_p = [], []
             for p in parts:
-                if any(k in p for k in ("成交", "主线", "宽度", "涨停", "风格差", "大小盘", "成长红利", "国家队", "ETF")) or re.search(r"\d+\s*涨", p):
+                if any(k in p for k in ("成交", "两融", "融资", "主线", "宽度", "涨停", "跌停", "封板", "风格差", "大小盘", "成长红利", "国家队", "ETF", "期指", "基差")) or re.search(r"\d+\s*涨", p):
                     extra_p.append(p)
                 else:
                     idx_p.append(p)
