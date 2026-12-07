@@ -349,3 +349,44 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
                 self.assertEqual(rc2, 0)
                 self.assertEqual(mock_fetch.call_count, 2)
                 self.assertEqual([c.args[0] for c in mock_fetch.call_args_list], ["us-stock", "a-share"])
+
+    def test_format_raw_context_splits_gh_hn_and_us_news(self):
+        gh_hn_ctx = (
+            "=== CONTEXT_BEGIN ===\n\n"
+            "榜单模式：GitHub Daily + Hacker News Top 8\n\n"
+            "==========================================\n"
+            "【第一部分：GitHub Trending】\n"
+            "==========================================\n"
+            "[GitHub 新星 #1] owner/repo\n\n"
+            "==========================================\n"
+            "【第二部分：Hacker News 热榜】\n"
+            "==========================================\n"
+            "[HN #1] Some Story\n"
+            "=== CONTEXT_END ===\n"
+        )
+        gh_raw = term.format_raw_context("gh", gh_hn_ctx)
+        self.assertIn("[GitHub 新星 #1]", gh_raw)
+        self.assertNotIn("【第二部分：Hacker News", gh_raw)
+        self.assertNotIn("[HN #1]", gh_raw)
+
+        hn_raw = term.format_raw_context("hn", gh_hn_ctx)
+        self.assertTrue(hn_raw.startswith("==========================================\n【第二部分：Hacker News"))
+        self.assertIn("[HN #1]", hn_raw)
+        self.assertNotIn("[GitHub 新星 #1]", hn_raw)
+
+        us_ctx = (
+            "=== CONTEXT_BEGIN ===\n"
+            "【核心跨资产指数】\n"
+            "标普 500 7,297\n\n"
+            "----------------\n\n"
+            "[原始英文标题] Story A\n"
+            "[发布日期] 2026-12-04\n"
+            "=== CONTEXT_END ===\n"
+        )
+        us_raw = term.format_raw_context("us", us_ctx)
+        self.assertIn("【核心跨资产指数】", us_raw)
+        self.assertNotIn("[原始英文标题]", us_raw)
+
+        news_raw = term.format_raw_context("us-news", us_ctx)
+        self.assertTrue(news_raw.startswith("[原始英文标题] Story A"))
+        self.assertNotIn("【核心跨资产指数】", news_raw)

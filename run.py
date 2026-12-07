@@ -34,6 +34,7 @@ import re
 import subprocess
 import sys
 import time
+import warnings
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -50,6 +51,8 @@ if str(SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(SHARED_DIR))
 
 from _bot_core.runtime import atomic_write_text  # noqa: E402
+
+warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL")
 from _bot_core.terminal import (  # noqa: E402
     ALL_SHORTCUT_COMMANDS,
     SINGLE_VIEW_SPECS,
@@ -234,7 +237,8 @@ def run_prefetch(
             print(f"[prefetch] {bot_key} ({mode}): rc=1 (0.0s) | 脚本缺失")
             continue
         try:
-            out, err = proc.communicate(timeout=max(0, deadline - time.monotonic()))
+            remaining = min(float(timeout_seconds), max(0.0, deadline - time.monotonic()))
+            out, err = proc.communicate(timeout=remaining)
         except subprocess.TimeoutExpired:
             if proc.poll() is None:
                 proc.kill()
@@ -700,10 +704,11 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
             if need_fetch:
                 rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=ns.fresh)
                 if "=== SKIP_PROXY ===" in out:
-                    print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
-                    errors += 1
-                    continue
-                if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                    if ns.fresh or not ctx_file.is_file():
+                        print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
+                        errors += 1
+                        continue
+                elif "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
                     if not ctx_file.is_file():
                         print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
                         continue
@@ -716,9 +721,12 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 print(f"[{view}] 暂无可用原始上下文", file=sys.stderr)
                 errors += 1
                 continue
+            cache_date = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
             raw_txt = format_raw_context(view, ctx_file.read_text(encoding="utf-8", errors="replace"))
-            records.append({"view": view, "bot": bot_key, "date": today_str, "note": "raw", "raw_html": "", "text": raw_txt})
-            hdr = f"=== {spec['label']} · 原始快览 ==="
+            raw_note = "raw" if cache_date == today_str else f"最近缓存 ({cache_date})"
+            records.append({"view": view, "bot": bot_key, "date": cache_date, "note": raw_note, "raw_html": "", "text": raw_txt})
+            hdr_suffix = "" if cache_date == today_str else f"（最近缓存 {cache_date}）"
+            hdr = f"=== {spec['label']} · 原始快览{hdr_suffix} ==="
             rendered_blocks.append(f"{hdr}\n\n{raw_txt}")
             continue
 

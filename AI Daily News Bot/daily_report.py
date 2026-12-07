@@ -89,7 +89,8 @@ RSS_SOURCES = [
     # 2026-11-06：移除 SemiAnalysis（newsletter.semianalysis.com/feed）。
     # 原因：它是 Substack 周更深度长文，放入日更产业日报会导致发稿次日起连续 4-6 天零产并反复触发告警。
     ("https://the-decoder.com/feed/",                                        3),
-    ("https://arstechnica.com/ai/feed/",                                     4),
+    # 周末与美国长假停更；放宽至 48h 减少零产误报，跨天已播由 sent_urls.json 去重
+    ("https://arstechnica.com/ai/feed/",                                     4, 48),
     # 2026-08-06：移除全部厂商官方博客（openai.com/blog、blog.google/technology/ai，
     # 更早还有 deepmind.google）。这类源发文稀疏、软文占比高，长期零产；真正重要的
     # 官宣一定会被上面的垂直媒体源当天覆盖，留着只是白占抓取额度。不要再加回来。

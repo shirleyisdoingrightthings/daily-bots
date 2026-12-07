@@ -518,6 +518,20 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
         self.assertEqual(stalled.communicate.call_count, 2)
         self.assertLessEqual(success.communicate.call_args.kwargs["timeout"], 300)
 
+    def test_prefetch_clamps_timeout_against_float_rounding(self):
+        base = 256.7
+        self.assertGreater((base + 300) - base, 300)
+        ok_proc = MagicMock()
+        ok_proc.communicate.return_value = ("=== RAW_FETCH_OK ===", "")
+        ok_proc.returncode = 0
+        with patch.object(runner.time, "monotonic", return_value=base), \
+             patch.object(runner.subprocess, "Popen", return_value=ok_proc):
+            rc = runner.run_prefetch("morning-catchup")
+        self.assertEqual(rc, 0)
+        passed_timeout = ok_proc.communicate.call_args.kwargs["timeout"]
+        self.assertGreaterEqual(passed_timeout, 0)
+        self.assertLessEqual(passed_timeout, 300)
+
     def test_run_prefetch_morning_catchup_and_all_fail_and_send_log_echo(self):
         spawned_cmds: list[list[str]] = []
 

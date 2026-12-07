@@ -504,23 +504,28 @@ def format_raw_context(view: str, context_text: str) -> str:
     txt = re.sub(r"(?m)^#\s*fetch 生成于.*$", "", txt)
 
     cleaned = re.sub(r"\n{3,}", "\n\n", txt).strip()
+    hn_match = re.search(r"(?m)^(?:={6,}\n)?【(?:第二部分[：:]\s*)?Hacker News", cleaned)
     if view == "gh":
-        hn_pos = cleaned.find("【Hacker News")
-        if hn_pos == -1:
-            hn_pos = cleaned.find("===\n📰 Hacker News")
-        if hn_pos > 0:
-            return cleaned[:hn_pos].strip()
+        if hn_match and hn_match.start() > 0:
+            return cleaned[:hn_match.start()].strip()
     elif view == "hn":
-        hn_pos = cleaned.find("【Hacker News")
-        if hn_pos == -1:
-            hn_pos = cleaned.find("Hacker News")
-        if hn_pos >= 0:
-            return cleaned[hn_pos:].strip()
+        if hn_match:
+            return cleaned[hn_match.start():].strip()
+    elif view == "us":
+        m_news = re.search(r"(?m)^-{8,}\s*\n+\[原始英文标题\]", cleaned)
+        if m_news and m_news.start() > 0:
+            return cleaned[:m_news.start()].strip()
     elif view == "us-news":
         for marker in ("【美股/宏观新闻", "【财经要闻", "【新闻线索"):
             pos = cleaned.find(marker)
             if pos >= 0:
                 return cleaned[pos:].strip()
+        m_news = re.search(r"(?m)^-{8,}\s*\n+(?=\[原始英文标题\])", cleaned)
+        if m_news:
+            return cleaned[m_news.end():].strip()
+        pos_item = cleaned.find("[原始英文标题]")
+        if pos_item >= 0:
+            return cleaned[pos_item:].strip()
     return cleaned
 
 
