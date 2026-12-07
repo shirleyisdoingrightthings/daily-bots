@@ -232,34 +232,113 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
 
     def test_eastmoney_missing_counts_do_not_discard_independent_fields(self):
         def response(url, **kwargs):
-            if "ulist.np" in url:
-                data = {"diff": [
-                    {"f104": "2200", "f105": "800", "f106": "-"},
-                    {"f104": "-", "f105": 10, "f106": 3},
-                ]}
-            elif "getTopicZTPool" in url:
-                data = {"tc": "-", "pool": [{"lbc": "-"}, {"lbc": 4}]}
-            elif "getTopicDTPool" in url:
-                data = {"tc": 0}
-            else:
-                data = {"tc": 12}
-            return Mock(json=lambda: {"data": data})
+            if "stock/emotion" in url:
+                return Mock(json=lambda: {"data": {
+                    "market_degree": "26",
+                    "up_down_dis": {"rise_num": 2200, "fall_num": 800, "flat_num": "-"},
+                }})
+            if "getTopicZTPool" in url:
+                return Mock(json=lambda: {"data": {"tc": "-", "pool": [{"lbc": "-"}, {"lbc": 4}]}})
+            if "getTopicDTPool" in url:
+                return Mock(json=lambda: {"data": {"tc": 0}})
+            if "getTopicZBPool" in url:
+                return Mock(json=lambda: {"data": {"tc": 12}})
+            if "limit_up_pool" in url:
+                return Mock(json=lambda: {"status_code": 0, "data": {"page": {"total": 51}}})
+            return Mock(json=lambda: {})
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=response):
             result = asr.fetch_eastmoney_breadth_and_limits("20261126")
-        self.assertEqual(result, {"up": 2200, "down": 800, "breadth_exchanges": 1,
-                                  "max_lbc": 4, "dt": 0, "zb": 12})
+        self.assertEqual(result, {
+            "up": 2200, "down": 800, "breadth_exchanges": 3,
+            "breadth_source": "财联社全市场", "market_degree": 26,
+            "zt": 51, "max_lbc": 4, "dt": 0, "zb": 12,
+        })
+
+    def test_breadth_falls_back_to_cls_home_and_ths_limits_when_primary_fails(self):
+        def response(url, **kwargs):
+            if "stock/emotion" in url or "push2ex.eastmoney.com" in url:
+                raise RuntimeError("primary down")
+            if "index/home" in url:
+                return Mock(json=lambda: {"data": {"up_down_dis": {"rise_num": 1534, "fall_num": 3555, "flat_num": 135}}})
+            if "limit_up_pool" in url:
+                return Mock(json=lambda: {"status_code": 0, "data": {"page": {"total": 51}}})
+            if "lower_limit_pool" in url:
+                return Mock(json=lambda: {"status_code": 0, "data": {"page": {"total": 42}}})
+            if "open_limit_pool" in url:
+                return Mock(json=lambda: {"status_code": 0, "data": {"page": {"total": 23}}})
+            if "continuous_limit_up" in url:
+                return Mock(json=lambda: {"status_code": 0, "data": [{"height": 4}, {"height": 2}]})
+            return Mock(json=lambda: {})
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=response):
+            result = asr.fetch_eastmoney_breadth_and_limits("20261207")
+        self.assertEqual(result["up"], 1534)
+        self.assertEqual(result["down"], 3555)
+        self.assertEqual(result["flat"], 135)
+        self.assertEqual(result["breadth_exchanges"], 2)
+        self.assertEqual(result["breadth_source"], "财联社沪深A股")
+        self.assertEqual((result["zt"], result["dt"], result["zb"], result["max_lbc"]), (51, 42, 23, 4))
 
     def test_eastmoney_sector_missing_counts_skip_only_that_row(self):
         rows = [
-            {"f14": "缺失行业", "f104": "-", "f105": 10, "f6": 6e9, "f3": 1},
-            {"f14": "银行", "f104": "10", "f105": 0, "f6": 7e9, "f3": 2},
+            {"secu_name": "缺失行业", "limit_up": "-", "limit_down": 10, "change": 0.01},
+            {"secu_name": "迷你行业", "limit_up": 4, "limit_down": 1, "change": 0.03},
+            {
+                "secu_code": "cls82001", "secu_name": "银行", "limit_up": 10, "limit_down": 0,
+                "change": 0.02, "main_fund_diff": 5e8,
+                "first_stock": {"secu_name": "招商银行", "change": 0.035},
+            },
         ]
         with patch.object(asr.DIRECT_SESSION, "get",
-                          return_value=Mock(json=lambda: {"data": {"diff": rows}})):
+                          return_value=Mock(json=lambda: {"data": {"plate_data": rows}})):
             result = asr.fetch_eastmoney_sectors_top3()
+        self.assertEqual(result["source"], "财联社细分行业")
         self.assertEqual([item["name"] for item in result["gainers"]], ["银行"])
+        self.assertEqual(result["gainers"][0]["main_net_yi"], 5.0)
+        self.assertEqual(result["gainers"][0]["lead_stock"], {"name": "招商银行", "pct": 3.5})
         self.assertEqual(result["losers"], [])
+
+    def test_sector_fallback_to_tencent_sw_and_format_block(self):
+        tx_payload = {
+            "code": 0,
+            "data": {
+                "rank_list": [
+                    {
+                        "code": "pt01801120", "name": "食品饮料", "zdf": "2.73",
+                        "turnover": "4875108", "zgb": "85/122", "zljlr": "190787.43",
+                        "lzg": {"name": "古越龙山", "zdf": "10.06"},
+                    },
+                    {
+                        "code": "pt01801121", "name": "通信", "zdf": "-4.47",
+                        "turnover": "9000000", "zgb": "10/100", "zljlr": "-350000",
+                        "lzg": {"name": "中兴通讯", "zdf": "-3.10"},
+                    },
+                    {
+                        "code": "pt01809999", "name": "小行业", "zdf": "5.00",
+                        "turnover": "100000", "zgb": "3/5",
+                    },
+                ]
+            },
+        }
+        def fake_get(url, **kwargs):
+            if "x-quote.cls.cn" in url:
+                raise RuntimeError("cls down")
+            if "proxy.finance.qq.com" in url:
+                return Mock(json=lambda: tx_payload)
+            raise AssertionError(f"unexpected url: {url}")
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=fake_get):
+            res = asr.fetch_eastmoney_sectors_top3()
+        self.assertEqual(res["source"], "腾讯申万行业")
+        self.assertEqual([x["name"] for x in res["gainers"]], ["食品饮料"])
+        self.assertAlmostEqual(res["gainers"][0]["amount_yi"], 487.5, places=1)
+        self.assertEqual((res["gainers"][0]["up"], res["gainers"][0]["down"]), (85, 37))
+        self.assertEqual([x["name"] for x in res["losers"]], ["通信"])
+        formatted = "\n".join(asr._format_sector_block("盘外热点", res["gainers"], is_gainer=True))
+        self.assertIn("腾讯申万行业", formatted)
+        self.assertIn("主力净流入 +19.1 亿", formatted)
+        self.assertIn("领涨股 古越龙山 (+10.06%)", formatted)
 
     def test_us_holiday_vs_us_bot_failure_crosscheck(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -432,13 +511,20 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         self.assertEqual(asr._industry_family_key("半导体设备"), "半导体")
         self.assertEqual(asr._industry_family_key("集成电路制造"), "半导体")
 
-        # EastMoney 2-market RMB turnover aggregation
-        fake_sh = {"data": {"klines": ["2026-11-26,3490,3476,3497,3455,100,613330000000", "2026-11-27,3482,3606,3610,3467,200,929780000000"]}}
-        fake_sz = {"data": {"klines": ["2026-11-26,10184,10084,10235,9979,100,704040000000", "2026-11-27,10121,10814,10814,10075,200,1070020000000"]}}
+        # CLS 2-market RMB turnover aggregation (business_balance)
+        fake_sh = {"data": [
+            {"date": 20261126, "open_px": 3490, "close_px": 3476, "high_px": 3497, "low_px": 3455, "business_amount": 100, "business_balance": 613330000000},
+            {"date": 20261127, "open_px": 3482, "close_px": 3606, "high_px": 3610, "low_px": 3467, "business_amount": 200, "business_balance": 929780000000},
+        ]}
+        fake_sz = {"data": [
+            {"date": 20261126, "open_px": 10184, "close_px": 10084, "high_px": 10235, "low_px": 9979, "business_amount": 100, "business_balance": 704040000000},
+            {"date": 20261127, "open_px": 10121, "close_px": 10814, "high_px": 10814, "low_px": 10075, "business_amount": 200, "business_balance": 1070020000000},
+        ]}
         def get_market(url, **kwargs):
-            secid = parse_qs(urlsplit(url).query)["secid"][0]
+            secu = parse_qs(urlsplit(url).query)["secu_code"][0]
             resp = MagicMock()
-            resp.json.return_value = {"1.000001": fake_sh, "0.399001": fake_sz}[secid]
+            resp.status_code = 200
+            resp.json.return_value = {"sh000001": fake_sh, "sz399001": fake_sz}[secu]
             return resp
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=get_market):
@@ -495,13 +581,13 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
             '"new_small":"new_small,小行业,3,10,0.1,4.00,100,9000000000,sh600000"'
             '};'
         )
-        empty_em = MagicMock()
-        empty_em.json.return_value = {"data": {"diff": []}}
         sina_resp = MagicMock()
         sina_resp.text = sina_body
 
         def fake_get(url, **kwargs):
-            return sina_resp if "sina" in url else empty_em
+            if "sina" in url:
+                return sina_resp
+            raise RuntimeError("primary sector source down")
 
         with patch.object(asr.DIRECT_SESSION, "get", side_effect=fake_get):
             fb = asr.fetch_eastmoney_sectors_top3()
@@ -550,6 +636,38 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         self.assertTrue(sig_us.startswith("🔴 防守观察"))
         self.assertIn("电力基建回落", focus_us)
         self.assertNotEqual(focus_us, "未知")
+
+    def test_wscn_telegraph_fallback_and_cls_kline_fallback(self):
+        # 1) WSCN fallback when Sina telegraph returns empty
+        ts_ok = int(datetime(2026, 12, 7, 8, 30).timestamp())
+        ts_late = int(datetime(2026, 12, 7, 10, 30).timestamp())
+        wscn_resp = Mock(json=lambda: {"data": {"items": [
+            {"display_time": ts_ok, "content_text": "【央行开展逆回购操作维护银行体系流动性合理充裕，推动内需修复】"},
+            {"display_time": ts_late, "content_text": "【午间快讯：盘中不应混入盘前窗口的测试消息内容】"},
+        ]}})
+        def fake_tele_get(url, **kwargs):
+            if "zhibo.sina.com.cn" in url:
+                raise RuntimeError("sina down")
+            return wscn_resp
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=fake_tele_get):
+            teles = asr.fetch_sina_telegraph(
+                limit=5, session_mode="premarket", now_dt=datetime(2026, 12, 7, 9, 10)
+            )
+        self.assertEqual(len(teles), 1)
+        self.assertIn("华尔街见闻", teles[0])
+        self.assertIn("央行", teles[0])
+
+        # 2) CLS K-line fallback in fetch_ma_trend_detail when Tencent ifzq returns empty
+        cls_bars = [
+            [f"2026-01-{i+1:02d}", "3500", f"{3500 + i * 2}", f"{3510 + i * 2}", f"{3490 + i * 2}", "100000", "500000000000"]
+            for i in range(25)
+        ]
+        with patch.object(asr, "fetch_gtimg_kline_bars", return_value=[]), \
+             patch.object(asr, "fetch_cls_kline_bars", return_value=cls_bars) as mock_cls:
+            detail = asr.fetch_ma_trend_detail("sh000001")
+        mock_cls.assert_called_once()
+        self.assertIn("MA20=", detail["text"])
 
 
 if __name__ == "__main__":

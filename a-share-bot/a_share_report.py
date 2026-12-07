@@ -70,6 +70,7 @@ from quant_utils import (
     calc_wilder_rsi,
     classify_signal_color,
     compute_cn_regime_hint,
+    fetch_cls_kline_bars,
     fetch_gtimg_kline_bars,
     format_signal_calibration,
     format_vol_regime,
@@ -473,51 +474,112 @@ def _eastmoney_count(value: Any) -> int | None:
     return int(digits) if digits.isascii() and digits.isdecimal() else None
 
 
-def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
-    """通过东方财富免费接口拉取沪深北交易所零重叠真实涨跌平家数、自然涨停/跌停数、炸板数与最高连板高度（失败平滑回退空字典）。"""
-    hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
-    # 1) 交易所级精确涨跌平家数（上证 1.000001 + 深证 0.399001 + 北证 0.899050，零重复计数）
-    def breadth():
-        res = {}
+def _fetch_cls_breadth() -> dict[str, Any]:
+    """通过财联社公开行情接口拉取全市场涨跌平家数（主源 emotion 覆盖沪深北全市场，备源 index/home 覆盖沪深 A 股）。"""
+    hdrs = {"User-Agent": _UA, "Referer": "https://www.cls.cn/"}
+    sources = (
+        (
+            "https://x-quote.cls.cn/v2/quote/a/stock/emotion?app=CailianpressWeb&os=web&sv=7.7.5",
+            3,
+            "财联社全市场",
+        ),
+        (
+            "https://x-quote.cls.cn/quote/index/home?app=CailianpressWeb&os=web&sv=7.7.5",
+            2,
+            "财联社沪深A股",
+        ),
+    )
+    last_exc: Exception | None = None
+    for url, exchanges, src_label in sources:
         for attempt in range(2):
             try:
-                u_br = (
-                    "https://push2.eastmoney.com/api/qt/ulist.np/get"
-                    "?fltt=2&secids=1.000001,0.399001,0.899050&fields=f12,f14,f104,f105,f106"
-                )
-                r = _direct_session().get(u_br, headers=hdrs, timeout=8)
+                r = _direct_session().get(url, headers=hdrs, timeout=8)
                 r.raise_for_status()
-                diff = ((r.json() or {}).get("data") or {}).get("diff") or []
-                counts = [
-                    tuple(_eastmoney_count(row.get(field)) for field in ("f104", "f105", "f106"))
-                    for row in diff if isinstance(row, dict)
-                ]
-                valid = [(up, down, flat) for up, down, flat in counts if up is not None and down is not None]
-                up_sum = sum(up for up, _, _ in valid)
-                dn_sum = sum(down for _, down, _ in valid)
-                if up_sum + dn_sum >= 2000:
-                    res.update(up=up_sum, down=dn_sum, breadth_exchanges=len(valid))
-                    if all(flat is not None for _, _, flat in valid):
-                        res["flat"] = sum(flat for _, _, flat in valid)
-                    break
+                d = (r.json() or {}).get("data") or {}
+                ud = d.get("up_down_dis") or {}
+                up_n = _eastmoney_count(ud.get("rise_num"))
+                dn_n = _eastmoney_count(ud.get("fall_num"))
+                fl_n = _eastmoney_count(ud.get("flat_num"))
+                if up_n is not None and dn_n is not None and (up_n + dn_n) >= 2000:
+                    out: dict[str, Any] = {
+                        "up": up_n,
+                        "down": dn_n,
+                        "breadth_exchanges": exchanges,
+                        "breadth_source": src_label,
+                    }
+                    if fl_n is not None:
+                        out["flat"] = fl_n
+                    deg = _eastmoney_count(d.get("market_degree"))
+                    if deg is not None:
+                        out["market_degree"] = deg
+                    return out
             except Exception as exc:
-                if attempt == 1:
-                    print(f"[WARN] 东财全市场宽度抓取失败: {exc}", file=sys.stderr)
-                else:
-                    retry_sleep(0.5)
+                last_exc = exc
+                if attempt == 0:
+                    retry_sleep(0.4)
+    if last_exc is not None:
+        print(f"[WARN] 财联社全市场宽度抓取失败: {last_exc}", file=sys.stderr)
+    return {}
 
-        return res
 
-    # 2) 自然涨停池（含最高连板 lbc）、跌停池、炸板池
-    def limits(key, ep):
-        res = {}
+def _fetch_ths_limit_fallback(trade_date_compact: str, missing_keys: set[str]) -> dict[str, Any]:
+    """同花顺涨跌停/炸板/连板高度公开接口（与东财 push2ex 同口径热备，仅在主源缺失字段时触发）。"""
+    if not missing_keys:
+        return {}
+    hdrs = {"User-Agent": _UA, "Referer": "https://data.10jqka.com.cn/"}
+    ep_map = {
+        "zt": f"https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool?page=1&limit=1&filter=HS,GEM2STAR&date={trade_date_compact}",
+        "dt": f"https://data.10jqka.com.cn/dataapi/limit_up/lower_limit_pool?page=1&limit=1&filter=HS,GEM2STAR&date={trade_date_compact}",
+        "zb": f"https://data.10jqka.com.cn/dataapi/limit_up/open_limit_pool?page=1&limit=1&filter=HS,GEM2STAR&date={trade_date_compact}",
+        "max_lbc": f"https://data.10jqka.com.cn/dataapi/limit_up/continuous_limit_up?filter=HS,GEM2STAR&date={trade_date_compact}",
+    }
+
+    def _one(key: str) -> dict[str, Any]:
+        url = ep_map.get(key)
+        if not url:
+            return {}
+        try:
+            r = _direct_session().get(url, headers=hdrs, timeout=8)
+            r.raise_for_status()
+            payload = r.json() or {}
+            if payload.get("status_code") not in (0, None):
+                return {}
+            data = payload.get("data")
+            if key == "max_lbc":
+                if isinstance(data, list):
+                    heights = (_eastmoney_count(x.get("height")) for x in data if isinstance(x, dict))
+                    mx = max((h for h in heights if h is not None), default=0)
+                    return {"max_lbc": mx} if mx > 0 else {}
+                return {}
+            if isinstance(data, dict):
+                total = _eastmoney_count((data.get("page") or {}).get("total"))
+                if total is not None:
+                    return {key: total}
+        except Exception:
+            pass
+        return {}
+
+    keys_list = [k for k in ("zt", "dt", "zb", "max_lbc") if k in missing_keys]
+    out: dict[str, Any] = {}
+    for part in parallel_map(_one, keys_list, max_workers=len(keys_list), total_timeout=12, default={}):
+        out.update(part)
+    return out
+
+
+def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any]:
+    """拉取全市场真实涨跌平家数（财联社主源）与自然涨停/跌停/炸板/最高连板（东财 push2ex 主源 + 同花顺同口径热备）。"""
+    em_hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
+
+    # 1) 自然涨停池（含最高连板 lbc）、跌停池、炸板池（东财 push2ex 独立高稳集群）
+    def limits(key: str, ep: str) -> dict[str, Any]:
+        res: dict[str, Any] = {}
         try:
             u = (
                 f"https://push2ex.eastmoney.com/{ep}"
                 f"?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=30"
                 f"&sort=lbc:desc&date={trade_date_compact}"
             )
-            r = _direct_session().get(u, headers=hdrs, timeout=8)
+            r = _direct_session().get(u, headers=em_hdrs, timeout=8)
             r.raise_for_status()
             d = (r.json() or {}).get("data") or {}
             tc = _eastmoney_count(d.get("tc"))
@@ -534,56 +596,54 @@ def fetch_eastmoney_breadth_and_limits(trade_date_compact: str) -> dict[str, Any
         return res
 
     jobs = [
-        breadth,
+        _fetch_cls_breadth,
         partial(limits, "zt", "getTopicZTPool"),
         partial(limits, "dt", "getTopicDTPool"),
         partial(limits, "zb", "getTopicZBPool"),
     ]
-    res = {}
+    res: dict[str, Any] = {}
     for result in parallel_map(lambda job: job(), jobs, max_workers=4, total_timeout=20, default={}):
         res.update(result)
+
+    # 若东财 push2ex 任一情绪字段缺失，自动启用同花顺同口径热备补齐
+    missing_limits = {k for k in ("zt", "dt", "zb", "max_lbc") if res.get(k) is None}
+    if missing_limits:
+        ths_fill = _fetch_ths_limit_fallback(trade_date_compact, missing_limits)
+        for k, v in ths_fill.items():
+            if res.get(k) is None:
+                res[k] = v
     return res
 
 
 def fetch_eastmoney_turnover_history() -> dict[str, float]:
-    """通过东财 push2his 拉取最近 25 个交易日沪深两市（上证+深证）精确人民币成交额（亿元），用于计算真实前日环比与 20 日成交额均比。"""
-    hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
-    def market_history(secid):
-        u = (
-            f"https://push2his.eastmoney.com/api/qt/stock/kline/get"
-            f"?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56,f57"
-            "&klt=101&fqt=0&end=20500101&lmt=25"
+    """通过财联社 K 线（business_balance）拉取最近 25 个交易日沪深两市精确人民币成交额（亿元），用于计算前日环比与 20 日均额比。"""
+    def market_history(secu_code: str) -> dict[str, float]:
+        bars = fetch_cls_kline_bars(
+            secu_code,
+            days=25,
+            session=_direct_session(),
+            timeout=8,
+            user_agent=_UA,
+            log_label="A股两市成交额",
         )
-        for attempt in range(2):
-            try:
-                r = _direct_session().get(u, headers=hdrs, timeout=8)
-                r.raise_for_status()
-                kl = ((r.json() or {}).get("data") or {}).get("klines") or []
-                mp: dict[str, float] = {}
-                for row in kl:
-                    parts = str(row).split(",")
-                    if len(parts) >= 7:
-                        amt_yi = _safe_float(parts[6]) / 1e8
-                        if amt_yi > 0:
-                            mp[parts[0].strip()] = amt_yi
-                return mp
-            except Exception as exc:
-                if attempt == 1:
-                    print(f"[WARN] 东财两市历史成交额({secid})抓取失败: {exc}", file=sys.stderr)
-                else:
-                    retry_sleep(0.4)
-        return {}
+        mp: dict[str, float] = {}
+        for row in bars:
+            if len(row) >= 7:
+                amt_yi = _safe_float(row[6]) / 1e8
+                if amt_yi > 0:
+                    mp[str(row[0]).strip()] = amt_yi
+        return mp
 
     sh_mp, sz_mp = parallel_map(
-        market_history, ["1.000001", "0.399001"], max_workers=2, total_timeout=20, default={}
+        market_history, ["sh000001", "sz399001"], max_workers=2, total_timeout=20, default={}
     )
     common_dates = sorted(set(sh_mp.keys()) & set(sz_mp.keys()))
     return {d: round(sh_mp[d] + sz_mp[d], 1) for d in common_dates}
 
 
 def _industry_family_key(name: str) -> str:
-    """将东财细分行业归并至大类家族，避免 银行 / 银行Ⅱ / 股份制银行Ⅲ / 城商行Ⅲ 同屏刷榜。"""
-    clean = re.sub(r"[ⅠⅡⅢⅣⅤ1-3]+$", "", name.strip())
+    """将细分行业归并至大类家族，避免 银行 / 银行Ⅱ / 股份制银行Ⅲ 与 16 大主线同屏重复刷榜。"""
+    clean = re.sub(r"(?:行业|[ⅠⅡⅢⅣⅤ1-3]+)$", "", name.strip())
     for fam, kws in (
         ("银行", ("银行", "农商行", "城商行", "股份制银行", "国有大型银行")),
         ("半导体", ("半导体", "集成电路", "芯片", "分立器件")),
@@ -593,83 +653,184 @@ def _industry_family_key(name: str) -> str:
         ("保险", ("保险",)),
         ("电力", ("电力", "水电", "火电", "核电")),
         ("电池", ("电池", "能源金属", "光伏")),
-        ("白酒", ("白酒", "酿酒")),
+        ("白酒", ("白酒", "酿酒", "食品饮料")),
         ("汽车", ("乘用车", "商用车", "汽车")),
+        ("军工", ("军工", "航天", "航空装备")),
+        ("医药", ("医药", "医疗", "创新药", "生物制品")),
+        ("油气", ("油气", "石油", "石化", "航运")),
     ):
         if any(k in clean for k in kws):
             return fam
     return clean[:4]
 
 
-def fetch_eastmoney_sectors_top3(
+def _pick_sector_top3(
+    items: list[dict[str, Any]],
+    exclude_families: set[str],
+    *,
+    reverse: bool,
+) -> list[dict[str, Any]]:
+    ordered = sorted(items, key=lambda x: x["pct"], reverse=reverse)
+    non_overlap, overlap = [], []
+    seen_fams: set[str] = set()
+    for item in ordered:
+        fam = _industry_family_key(item["name"])
+        if fam in seen_fams:
+            continue
+        seen_fams.add(fam)
+        (overlap if fam in exclude_families else non_overlap).append(item)
+    return (non_overlap + overlap)[:3]
+
+
+def _fetch_cls_sectors_top3(
     exclude_families: set[str] | None = None,
-) -> dict[str, list[dict[str, Any]]] | None:
-    """抓取东方财富行业板块真实领涨(po=1)与领跌(po=0)排行：过滤成分<8与成交<50亿伪行业、按大类家族去重，并优先返回 16 大主线 Top 3 未覆盖的真盘外行业。"""
-    hdrs = {"User-Agent": _UA, "Referer": "https://quote.eastmoney.com/"}
+) -> dict[str, Any] | None:
+    """财联社二级细分行业领涨/领跌榜（主源）：含板块内涨跌家数、主力净流入与领涨股，剔除成分 < 8 的迷你行业。"""
+    hdrs = {"User-Agent": _UA, "Referer": "https://www.cls.cn/"}
     excl = exclude_families or set()
 
-    def _query_side(po: int, want_negative: bool) -> list[dict[str, Any]]:
+    def _query_side(rever: int, want_negative: bool) -> list[dict[str, Any]]:
         u = (
-            "https://push2.eastmoney.com/api/qt/clist/get"
-            f"?pn=1&pz=60&po={po}&np=1&fltt=2&invt=2&fid=f3&fs=m:90+t:2+f:!50"
-            "&fields=f12,f14,f3,f6,f104,f105"
+            "https://x-quote.cls.cn/web_quote/plate/plate_list"
+            f"?app=CailianpressWeb&os=web&sv=7.7.5&type=industry&way=change&page=1&rever={rever}"
         )
         for attempt in range(2):
             try:
                 r = _direct_session().get(u, headers=hdrs, timeout=8)
                 r.raise_for_status()
-                diff = ((r.json() or {}).get("data") or {}).get("diff") or []
-                non_overlap, overlap = [], []
-                seen_fams: set[str] = set()
-                for row in diff:
+                rows = ((r.json() or {}).get("data") or {}).get("plate_data") or []
+                parsed: list[dict[str, Any]] = []
+                for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    name = str(row.get("f14") or "").strip()
+                    name = str(row.get("secu_name") or "").strip()
                     if not name or name in _PSEUDO_INDUSTRY_BLACKLIST:
                         continue
-                    up_n = _eastmoney_count(row.get("f104"))
-                    dn_n = _eastmoney_count(row.get("f105"))
-                    if up_n is None or dn_n is None:
+                    up_n = _eastmoney_count(row.get("limit_up"))
+                    dn_n = _eastmoney_count(row.get("limit_down"))
+                    if up_n is None or dn_n is None or (up_n + dn_n) < 8:
                         continue
-                    cnt = up_n + dn_n
-                    amt_yi = _safe_float(row.get("f6")) / 1e8
-                    pct = _safe_float(row.get("f3"))
-                    if cnt < 8 or amt_yi < 50.0:
-                        continue
+                    pct = _safe_float(row.get("change")) * 100.0
                     if want_negative and pct >= 0:
                         continue
-                    fam = _industry_family_key(name)
-                    if fam in seen_fams:
+                    if not want_negative and pct <= 0:
                         continue
-                    seen_fams.add(fam)
-                    item = {
-                        "code": row.get("f12", ""),
+                    main_diff = row.get("main_fund_diff")
+                    main_net_yi = round(_safe_float(main_diff) / 1e8, 1) if main_diff is not None else None
+                    first_st = row.get("first_stock")
+                    lead_stock = None
+                    if isinstance(first_st, dict) and first_st.get("secu_name"):
+                        lead_stock = {
+                            "name": str(first_st["secu_name"]).strip(),
+                            "pct": round(_safe_float(first_st.get("change")) * 100.0, 2),
+                        }
+                    parsed.append({
+                        "code": str(row.get("secu_code") or ""),
                         "name": name,
                         "pct": pct,
-                        "amount_yi": amt_yi,
+                        "amount_yi": 0.0,
+                        "main_net_yi": main_net_yi,
                         "up": up_n,
                         "down": dn_n,
+                        "lead_stock": lead_stock,
                         "stocks": [],
-                    }
-                    if fam in excl:
-                        overlap.append(item)
-                    else:
-                        non_overlap.append(item)
-                return (non_overlap + overlap)[:3]
+                        "source": "财联社细分行业",
+                    })
+                return _pick_sector_top3(parsed, excl, reverse=(not want_negative))
             except Exception as exc:
                 if attempt == 1:
-                    print(f"[WARN] 东财行业榜(po={po})抓取失败: {exc}", file=sys.stderr)
+                    print(f"[WARN] 财联社细分行业榜(rever={rever})抓取失败: {exc}", file=sys.stderr)
                 else:
-                    retry_sleep(0.5)
+                    retry_sleep(0.4)
         return []
 
     gainers, losers = parallel_map(
-        lambda po: _query_side(po, want_negative=(po == 0)), [1, 0],
+        lambda rev: _query_side(rev, want_negative=(rev == 0)), [1, 0],
         max_workers=2, total_timeout=20, default=[],
     )
     if not gainers and not losers:
-        return _fetch_sina_sectors_top3(excl)
-    return {"gainers": gainers, "losers": losers}
+        return None
+    return {"gainers": gainers, "losers": losers, "source": "财联社细分行业"}
+
+
+def _fetch_tencent_sectors_top3(
+    exclude_families: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """腾讯申万一级 31 行业榜（高质备源）：零伪行业污染，同时带精确成交额、涨跌家数比(zgb)、主力净流入与领涨股。"""
+    excl = exclude_families or set()
+    try:
+        r = _direct_session().get(
+            "https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank"
+            "?board_type=hy&sort_type=priceRatio&direct=down&offset=0&count=50",
+            headers={"User-Agent": _UA, "Referer": "https://gu.qq.com/"},
+            timeout=8,
+        )
+        r.raise_for_status()
+        rank_list = ((r.json() or {}).get("data") or {}).get("rank_list") or []
+    except Exception as exc:
+        print(f"[WARN] 腾讯申万行业榜抓取失败: {exc}", file=sys.stderr)
+        return None
+
+    rows: list[dict[str, Any]] = []
+    for row in rank_list:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name or name in _PSEUDO_INDUSTRY_BLACKLIST:
+            continue
+        zgb = str(row.get("zgb") or "").strip()
+        up_n, dn_n, cnt = None, None, 0
+        if "/" in zgb:
+            parts = zgb.split("/", 1)
+            u_val = _eastmoney_count(parts[0])
+            tot_val = _eastmoney_count(parts[1])
+            if u_val is not None and tot_val is not None and tot_val >= u_val:
+                up_n, dn_n, cnt = u_val, tot_val - u_val, tot_val
+        amt_yi = _safe_float(row.get("turnover")) / 1e4
+        if cnt < 8 or amt_yi < 50.0:
+            continue
+        pct = _safe_float(row.get("zdf"))
+        zljlr = row.get("zljlr")
+        main_net_yi = round(_safe_float(zljlr) / 1e4, 1) if zljlr not in (None, "") else None
+        lzg = row.get("lzg")
+        lead_stock = None
+        if isinstance(lzg, dict) and lzg.get("name"):
+            lead_stock = {
+                "name": str(lzg["name"]).strip(),
+                "pct": round(_safe_float(lzg.get("zdf")), 2),
+            }
+        rows.append({
+            "code": str(row.get("code") or ""),
+            "name": name,
+            "pct": pct,
+            "amount_yi": round(amt_yi, 1),
+            "main_net_yi": main_net_yi,
+            "up": up_n,
+            "down": dn_n,
+            "lead_stock": lead_stock,
+            "stocks": [],
+            "source": "腾讯申万行业",
+        })
+
+    gainers = _pick_sector_top3([x for x in rows if x["pct"] > 0], excl, reverse=True)
+    losers = _pick_sector_top3([x for x in rows if x["pct"] < 0], excl, reverse=False)
+    if not gainers and not losers:
+        return None
+    return {"gainers": gainers, "losers": losers, "source": "腾讯申万行业"}
+
+
+def fetch_eastmoney_sectors_top3(
+    exclude_families: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """抓取全市场盘外行业领涨/领跌 Top 3：财联社二级细分主源 → 腾讯申万一级备源 → 新浪行业保底。"""
+    excl = exclude_families or set()
+    res = _fetch_cls_sectors_top3(excl)
+    if res:
+        return res
+    res = _fetch_tencent_sectors_top3(excl)
+    if res:
+        return res
+    return _fetch_sina_sectors_top3(excl)
 
 
 def _fetch_sina_sectors_top3(
@@ -880,6 +1041,15 @@ def fetch_ma_trend_detail(
             user_agent=_UA,
             log_label="A股",
         )
+        if not klines and code.startswith(("sh", "sz")):
+            klines = fetch_cls_kline_bars(
+                code,
+                days=255,
+                session=_direct_session(),
+                timeout=10,
+                user_agent=_UA,
+                log_label="A股",
+            )
         if not klines:
             return {"text": "", "bar": None}
 
@@ -1210,6 +1380,56 @@ def fetch_sina_telegraph(
             max_len = 500 if is_tier0 else 280
             tier_tag = " · ★政策/宏观" if is_tier0 else ""
             collected.append((tier, sort_dt, ctime, f"[{ctime} · {tag_label}{win_tag}{tier_tag}] {txt[:max_len]}"))
+
+    if not collected:
+        try:
+            wscn_r = _direct_session().get(
+                "https://api-one-wscn.awtmt.com/apiv1/content/lives"
+                "?channel=a-stock-channel&client=pc&limit=35",
+                headers={"User-Agent": _UA, "Referer": "https://wallstreetcn.com/"},
+                timeout=10,
+            )
+            wscn_r.raise_for_status()
+            wscn_items = ((wscn_r.json() or {}).get("data") or {}).get("items") or []
+            for item in wscn_items:
+                if not isinstance(item, dict):
+                    continue
+                raw_txt = item.get("content_text") or item.get("content") or ""
+                txt = re.sub(r"<[^>]+>", "", html.unescape(str(raw_txt))).strip()
+                txt = re.sub(r"\s+", " ", txt)
+                if len(txt) < 20:
+                    continue
+                ts_val = item.get("display_time")
+                dt = datetime.fromtimestamp(int(ts_val)) if ts_val else None
+                if dt is not None and dt < cutoff:
+                    continue
+                if session_mode == "premarket" and dt is not None and dt >= premarket_upper:
+                    continue
+                hits_core = any(nm in txt for nm in core_names)
+                if _SINA_NOISE_RE.search(txt) and not hits_core:
+                    continue
+                if _SINA_MINOR_COUNTRY_NOISE_RE.search(txt) and not hits_core:
+                    continue
+                key = re.sub(r"[【】\[\]\s，。,:：]", "", txt)[:32]
+                if key in seen:
+                    continue
+                seen.add(key)
+                ctime = dt.strftime("%Y-%m-%d %H:%M:%S") if dt else ""
+                sort_dt = dt or datetime.min
+                in_overnight = bool(
+                    session_mode == "premarket"
+                    and dt is not None
+                    and post_close_start <= dt < premarket_upper
+                )
+                win_tag = " · 盘后-盘前" if in_overnight else ""
+                is_tier0 = bool(_SINA_TIER0_POLICY_RE.search(txt))
+                is_high = is_tier0 or bool(_SINA_HIGH_SIGNAL_RE.search(txt) or hits_core)
+                tier = 2 if is_tier0 else (1 if is_high else 0)
+                max_len = 500 if is_tier0 else 280
+                tier_tag = " · ★政策/宏观" if is_tier0 else ""
+                collected.append((tier, sort_dt, ctime, f"[{ctime} · 华尔街见闻{win_tag}{tier_tag}] {txt[:max_len]}"))
+        except Exception as exc:
+            print(f"[WARN] 华尔街见闻 7x24 备用电报抓取异常: {exc}", file=sys.stderr)
 
     # 先保底 Tier-0 政策重磅（最多 10 条），再按高优与时间倒序补齐
     tier0 = sorted([c for c in collected if c[0] == 2], key=lambda x: (x[1], x[2]), reverse=True)[:12]
@@ -1980,7 +2200,12 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
     br_parts = []
     if em_breadth.get("up") is not None:
         exchanges = em_breadth.get("breadth_exchanges", 3)
-        label = "全市场真实宽度" if exchanges == 3 else f"部分市场宽度（{exchanges}/3 家交易所）"
+        if exchanges == 3:
+            label = "全市场真实宽度"
+        elif em_breadth.get("breadth_source"):
+            label = f"沪深A股真实宽度（{em_breadth['breadth_source']}）"
+        else:
+            label = f"部分市场宽度（{exchanges}/3 家交易所）"
         br_parts.append(f"{label} {em_breadth['up']} 涨 / {em_breadth['down']} 跌")
     if em_breadth.get("zt") is not None:
         lbc_s = f"（最高 {em_breadth['max_lbc']} 连板）" if em_breadth.get("max_lbc") else ""
@@ -2104,8 +2329,8 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
     out.extend(_format_sector_block("🔥 A股 16 大机构主线领涨 Top 3（主榜，含样本总成交额）：", cn_pool_sectors["gainers"], is_gainer=True))
     out.extend(_format_sector_block("❄️ A股 16 大机构主线领跌 Top 3（主榜，严禁混入收涨股）：", cn_pool_sectors["losers"], is_gainer=False))
     if em_sectors:
-        sec_src = em_sectors.get("source") or "东财全市场行业榜"
-        out.extend(_format_sector_block(f"⚡ 盘外热点行业参考（{sec_src}，已剔除成分<8或成交<50亿伪行业）：", em_sectors["gainers"], is_gainer=True))
+        sec_src = em_sectors.get("source") or "全市场行业榜"
+        out.extend(_format_sector_block(f"⚡ 盘外热点行业参考（{sec_src}，已过滤迷你伪行业）：", em_sectors["gainers"], is_gainer=True))
         out.extend(_format_sector_block(f"⚡ 盘外承压行业参考（{sec_src}）：", em_sectors["losers"], is_gainer=False))
 
     # 国内宏观日程窗口提示

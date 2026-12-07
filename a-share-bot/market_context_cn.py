@@ -47,7 +47,15 @@ def _format_sector_block(title: str, sec_list: list[dict[str, Any]], is_gainer: 
                     f"   · {st['name']} ({st['code']})：{st['last']:.2f} ({st['pct']:+.2f}%) | 成交 {st['amount_yi']:.1f} 亿{extra}"
                 )
         elif sec.get("up") is not None:
-            lines.append(f"   · 板块内上涨 {sec['up']} 只 / 下跌 {sec['down']} 只（东财全行业参考）")
+            src_lbl = sec.get("source") or "全行业参考"
+            extra_bits = []
+            if sec.get("main_net_yi") is not None:
+                extra_bits.append(f"主力净流入 {sec['main_net_yi']:+.1f} 亿")
+            lead = sec.get("lead_stock")
+            if isinstance(lead, dict) and lead.get("name"):
+                extra_bits.append(f"领涨股 {lead['name']} ({lead.get('pct', 0.0):+.2f}%)")
+            extra_s = (" | " + " | ".join(extra_bits)) if extra_bits else ""
+            lines.append(f"   · 板块内上涨 {sec['up']} 只 / 下跌 {sec['down']} 只{extra_s}（{src_lbl}）")
         else:
             lines.append("   · （注：核心成分股中无符合该方向的标的）")
     return lines

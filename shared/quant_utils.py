@@ -351,6 +351,69 @@ def fetch_gtimg_kline_bars(
     return []
 
 
+def fetch_cls_kline_bars(
+    secu_code: str,
+    *,
+    days: int = 255,
+    session: Any = None,
+    timeout: int = 8,
+    user_agent: str = DEFAULT_BROWSER_UA,
+    log_label: str = "",
+) -> list[list[str]]:
+    """拉取财联社日 K 线（返回 [date, open, close, high, low, volume, amount_rmb]），同时提供精确人民币成交额。"""
+    sess = session or get_thread_session(direct=True)
+    url = (
+        "https://x-quote.cls.cn/quote/stock/kline"
+        f"?secu_code={secu_code}&app=CailianpressWeb&os=web&sv=7.7.5&type=fd1&limit={int(days)}"
+    )
+    try:
+        resp = sess.get(
+            url,
+            headers={"User-Agent": user_agent, "Referer": "https://www.cls.cn/"},
+            timeout=timeout,
+        )
+        status = getattr(resp, "status_code", None)
+        if isinstance(status, int) and status != 200:
+            raise RuntimeError(f"HTTP {status}")
+        if hasattr(resp, "raise_for_status"):
+            resp.raise_for_status()
+        payload = resp.json() or {}
+        rows = payload.get("data") or []
+        bars: list[list[str]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            raw_dt = str(row.get("date") or "").strip()
+            if len(raw_dt) == 8 and raw_dt.isdigit():
+                dt_iso = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+            elif len(raw_dt) == 10 and raw_dt[4] == "-":
+                dt_iso = raw_dt
+            else:
+                continue
+            open_px = row.get("open_px")
+            close_px = row.get("close_px")
+            high_px = row.get("high_px")
+            low_px = row.get("low_px")
+            if close_px is None or float(close_px) <= 0:
+                continue
+            vol = row.get("business_amount") or 0
+            bal = row.get("business_balance") or 0
+            bars.append([
+                dt_iso,
+                str(open_px if open_px is not None else close_px),
+                str(close_px),
+                str(high_px if high_px is not None else close_px),
+                str(low_px if low_px is not None else close_px),
+                str(vol),
+                str(bal),
+            ])
+        return bars
+    except Exception as exc:
+        if log_label:
+            print(f"[WARN] {log_label}({secu_code}) 财联社日K抓取失败: {exc}", file=sys.stderr)
+        return []
+
+
 def load_market_memory(path: Path | str, *, key: str | None = None) -> list[dict[str, Any]]:
     """读取跨日盘面状态记忆库（支持顶级 list 或 dict[key] 两种结构）。"""
     p = Path(path)
