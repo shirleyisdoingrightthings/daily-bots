@@ -356,7 +356,7 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
 
     def test_format_context_caps_tweets_and_excerpts(self):
         rows = []
-        for idx in range(35):
+        for idx in range(45):
             rows.append({
                 "id": str(1000 + idx),
                 "handle": f"builder{idx}",
@@ -382,12 +382,14 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
         stats = {
             "backend": "twitterapi.io",
             "list_id": 123,
-            "builders": 35,
-            "scanned": 50,
+            "builders": 45,
+            "scanned": 60,
             "dropped_rt": 5,
             "dropped_reply": 5,
             "dropped_old": 5,
             "dropped_dup": 0,
+            "dropped_low_signal": 0,
+            "dropped_cluster": 0,
             "dropped_cap": 0,
             "enriched_replies": 0,
             "enriched_articles": 1,
@@ -395,13 +397,156 @@ class TestAIBuilderHNStyleUpgrades(unittest.TestCase):
             "fetched_at": datetime(2026, 12, 2, 1, 0, tzinfo=timezone.utc),
         }
         ctx = br._format_context(rows, stats)
-        self.assertIn("--- 30. @builder29", ctx)
-        self.assertNotIn("--- 31. @builder30", ctx)
+        self.assertIn("--- 40. @builder39", ctx)
+        self.assertNotIn("--- 41. @builder40", ctx)
         self.assertIn("其余 5 条低热度推文已省略", ctx)
         self.assertIn("A" * 3500, ctx)
         self.assertNotIn("A" * 3501, ctx)
         self.assertIn("B" * 1500, ctx)
         self.assertNotIn("B" * 1501, ctx)
+
+    def test_quality_funnel_filters_low_signal_and_exempts_links_articles_cjk(self):
+        raw = [
+            {
+                "id": "1", "handle": "alice", "url": "https://x.com/alice/status/1",
+                "text": "Agree\n[引用 @bob (https://x.com/bob/status/9)]: Original insight",
+                "isQuote": True, "has_article": False, "ext_urls": [], "likes": 19, "replies": 2, "heat_score": 43,
+            },
+            {
+                "id": "2", "handle": "bob", "url": "https://x.com/bob/status/2",
+                "text": "this is incredible\n[引用 @carol (https://x.com/carol/status/8)]: Something",
+                "isQuote": True, "has_article": False, "ext_urls": [], "likes": 0, "replies": 0, "heat_score": 0,
+            },
+            {
+                "id": "3", "handle": "carol", "url": "https://x.com/carol/status/3",
+                "text": "Great Bay Area sunset!",
+                "isQuote": False, "has_article": False, "ext_urls": [], "likes": 18, "replies": 1, "heat_score": 36,
+            },
+            {
+                "id": "4", "handle": "dave", "url": "https://x.com/dave/status/4",
+                "text": "Read https://dave.dev/notes/agent-harness",
+                "isQuote": False, "has_article": False, "ext_urls": ["https://dave.dev/notes/agent-harness"], "likes": 5, "replies": 1, "heat_score": 17,
+            },
+            {
+                "id": "5", "handle": "eve", "url": "https://x.com/eve/status/5",
+                "text": "Article",
+                "isQuote": False, "has_article": True, "ext_urls": [], "likes": 8, "replies": 0, "heat_score": 188,
+            },
+            {
+                "id": "6", "handle": "frank", "url": "https://x.com/frank/status/6",
+                "text": "Agents are shipping!",
+                "isQuote": False, "has_article": False, "ext_urls": [], "likes": 2000, "replies": 120, "heat_score": 3440,
+            },
+            {
+                "id": "7", "handle": "grace", "url": "https://x.com/grace/status/7",
+                "text": "实测新版推理缓存命中率提升明显但并发长尾延迟仍然偏高",
+                "isQuote": False, "has_article": False, "ext_urls": [], "likes": 45, "replies": 6, "heat_score": 117,
+            },
+        ]
+        kept, drops = br._apply_quality_funnel(raw, per_builder_cap=2)
+        kept_ids = {r["id"] for r in kept}
+        self.assertEqual(kept_ids, {"4", "5", "6", "7"})
+        self.assertEqual(drops, {"dropped_low_signal": 3, "dropped_cluster": 0, "dropped_cap": 0})
+
+    def test_quality_funnel_collapses_same_author_self_quotes_and_cross_author_spam(self):
+        raw = [
+            # a16z episode 1 main + 2 promo tweets with same specific ext_url -> collapse to highest heat
+            {
+                "id": "10", "handle": "podhost", "url": "https://x.com/podhost/status/10",
+                "text": "Full podcast episode with founder discussing reasoning scaling laws",
+                "isQuote": False, "has_article": False, "ext_urls": ["https://example.com/podcasts/ep42"],
+                "qt_url": "", "likes": 500, "replies": 40, "heat_score": 980,
+            },
+            {
+                "id": "11", "handle": "podhost", "url": "https://x.com/podhost/status/11",
+                "text": "Clip 1 quoting our main announcement thread with timestamps\n[引用 @podhost (https://x.com/podhost/status/10)]: ...",
+                "isQuote": True, "has_article": False, "ext_urls": ["https://example.com/podcasts/ep42"],
+                "qt_url": "https://x.com/podhost/status/10", "likes": 200, "replies": 20, "heat_score": 440,
+            },
+            {
+                "id": "12", "handle": "podhost", "url": "https://x.com/podhost/status/12",
+                "text": "Clip 2 another snippet from the same episode talking about chips",
+                "isQuote": False, "has_article": False, "ext_urls": ["https://example.com/podcasts/ep42"],
+                "qt_url": "", "likes": 120, "replies": 10, "heat_score": 240,
+            },
+            # Exempt X Article even if referencing an earlier URL
+            {
+                "id": "13", "handle": "podhost", "url": "https://x.com/podhost/status/13",
+                "text": "Deep written companion essay for the episode",
+                "isQuote": False, "has_article": True, "ext_urls": ["https://example.com/podcasts/ep42"],
+                "qt_url": "", "likes": 100, "replies": 8, "heat_score": 376,
+            },
+            # Third independent post from podhost -> dropped by per_builder_cap=2
+            {
+                "id": "14", "handle": "podhost", "url": "https://x.com/podhost/status/14",
+                "text": "Separate benchmark breakdown on open weights latency and cost curves",
+                "isQuote": False, "has_article": False, "ext_urls": ["https://example.com/notes/open-weights"],
+                "qt_url": "", "likes": 80, "replies": 5, "heat_score": 140,
+            },
+            # Bare homepage links must NOT falsely collapse
+            {
+                "id": "20", "handle": "shipper", "url": "https://x.com/shipper/status/20",
+                "text": "Released edge caching upgrade today on the main platform homepage",
+                "isQuote": False, "has_article": False, "ext_urls": ["https://vercel.com"],
+                "qt_url": "", "likes": 400, "replies": 20, "heat_score": 640,
+            },
+            {
+                "id": "21", "handle": "shipper", "url": "https://x.com/shipper/status/21",
+                "text": "Launching runtime sandbox verifier with 20k integration tests",
+                "isQuote": False, "has_article": False, "ext_urls": ["https://vercel.com/"],
+                "qt_url": "", "likes": 300, "replies": 15, "heat_score": 480,
+            },
+            # 3 distinct authors quoting the exact same qt_url -> cross_author_target_cap=2 drops lowest heat
+            {
+                "id": "30", "handle": "builderA", "url": "https://x.com/builderA/status/30",
+                "text": "Detailed architecture breakdown of the new kernel release\n[引用 @target (https://x.com/target/status/999)]: ...",
+                "isQuote": True, "has_article": False, "ext_urls": [], "qt_url": "https://x.com/target/status/999",
+                "likes": 600, "replies": 30, "heat_score": 960,
+            },
+            {
+                "id": "31", "handle": "builderB", "url": "https://x.com/builderB/status/31",
+                "text": "Measured actual throughput gains on our internal training cluster\n[引用 @target (https://x.com/target/status/999)]: ...",
+                "isQuote": True, "has_article": False, "ext_urls": [], "qt_url": "https://x.com/target/status/999",
+                "likes": 450, "replies": 25, "heat_score": 750,
+            },
+            {
+                "id": "32", "handle": "builderC", "url": "https://x.com/builderC/status/32",
+                "text": "Sharing additional benchmarks on memory usage for this release\n[引用 @target (https://x.com/target/status/999)]: ...",
+                "isQuote": True, "has_article": False, "ext_urls": [], "qt_url": "https://x.com/target/status/999",
+                "likes": 150, "replies": 10, "heat_score": 270,
+            },
+        ]
+        kept, drops = br._apply_quality_funnel(raw, per_builder_cap=2, cross_author_target_cap=2)
+        kept_ids = {r["id"] for r in kept}
+        self.assertEqual(kept_ids, {"10", "13", "20", "21", "30", "31"})
+        self.assertEqual(drops, {"dropped_low_signal": 0, "dropped_cluster": 3, "dropped_cap": 1})
+
+    def test_select_diverse_context_rows_guarantees_one_per_builder_before_second_slot(self):
+        rows = [
+            {"id": "a1", "handle": "alice", "heat_score": 5000, "likes": 3000, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "a2", "handle": "alice", "heat_score": 4000, "likes": 2500, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "b1", "handle": "bob", "heat_score": 3000, "likes": 1500, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "b2", "handle": "bob", "heat_score": 2500, "likes": 1200, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "c_icymi", "handle": "carol", "heat_score": 2000, "likes": 900, "is_icymi": True, "is_repeat_ext": False},
+            {"id": "c_fresh", "handle": "carol", "heat_score": 600, "likes": 200, "is_icymi": False, "is_repeat_ext": False},
+        ]
+        picked = br._select_diverse_context_rows(rows, limit=3)
+        self.assertEqual([r["id"] for r in picked], ["a1", "b1", "c_fresh"])
+        self.assertGreaterEqual(picked[0]["heat_score"], picked[1]["heat_score"])
+        self.assertGreaterEqual(picked[1]["heat_score"], picked[2]["heat_score"])
+
+    def test_pick_diverse_reply_candidates_prefers_distinct_authors_before_second_slot(self):
+        rows = [
+            {"id": "a1", "handle": "alice", "replies": 90, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "a2", "handle": "alice", "replies": 80, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "b1", "handle": "bob", "replies": 40, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "c_low", "handle": "carol", "replies": 2, "is_icymi": False, "is_repeat_ext": False},
+            {"id": "d1", "handle": "dave", "replies": 20, "is_icymi": False, "is_repeat_ext": False},
+        ]
+        picked_3 = br._pick_diverse_reply_candidates(rows, limit=3, min_replies=5)
+        self.assertEqual([r["id"] for r in picked_3], ["a1", "b1", "d1"])
+        picked_4 = br._pick_diverse_reply_candidates(rows, limit=4, min_replies=5)
+        self.assertEqual([r["id"] for r in picked_4], ["a1", "b1", "d1", "a2"])
 
 
 class TestSecurityDeliveryAndProxyHardening(unittest.TestCase):

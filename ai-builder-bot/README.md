@@ -12,7 +12,7 @@
 flowchart TD
     A["Trigger: Daily 09:00 CST<br/>(Stage 2/3 · After AI Daily News)"] --> B["python3 run.py ai-builder fetch<br/>builder_report.py --mode fetch"]
     B --> C["Load Stage 1 daily_topic_ledger.json<br/>+ 7-day sent_urls.json + 5-day self headlines"]
-    C --> D["twitterapi.io /twitter/list/tweets<br/>24h window · HN-Style Discussion Heat Score<br/>Cap per builder: PER_BUILDER_CAP=4"]
+    C --> D["twitterapi.io /twitter/list/tweets<br/>24h window · 4-Stage Low-Noise Diversity Funnel<br/>Cap per builder: PER_BUILDER_CAP=2 · Top-40 Pool"]
     D --> E["Deep Content Enrichment<br/>1. Ad-filtered /twitter/tweet/replies/v2 (author self-reply <= 1)<br/>2. /twitter/article + concurrent fetch_article_text"]
     E --> F{"Kept tweets &gt; 0?"}
     F -- "No" --> Y["Emit === NO_TWEETS ==="]
@@ -27,10 +27,10 @@ flowchart TD
 ## Data Pipeline & Enrichment
 
 - **Primary Source**: `https://api.twitterapi.io/twitter/list/tweets` querying your public `X_LIST_ID` (no X cookies or headless browsers).
-- **HN-Style Discussion Scoring & Noise Controls**:
+- **4-Stage Low-Noise Diversity Funnel & Scoring**:
   - Ranks posts by `likes + replies×12 + retweets×3 + quotes×8` (+180 for X Articles; 0.25x penalty on `ICYMI`/reposted external URLs).
+  - Applies a 4-stage funnel before context formatting: (1) drops empty quote-tweets/short cheerleading chatter while exempting links, X Articles, and dense CJK posts; (2) collapses same-author self-quotes / duplicate episode links and caps cross-author quotes of the same target URL at 2; (3) caps each builder at `BUILDER_PER_ACCOUNT_CAP=2` tweets per run; (4) selects up to `BUILDER_MAX_CONTEXT_TWEETS=40` context entries and 12 reply-fetch candidates breadth-first (guaranteeing 1 non-stale post per active builder before allocating 2nd slots), deduplicated against `daily_topic_ledger.json` + 7-day `logs/sent_urls.json`.
   - Concurrently fetches ad-filtered Relevance top replies via `/twitter/tweet/replies/v2` (requires `isReply` & matching `conversationId`, caps author self-replies at 1 so external community voices always surface).
-  - Caps each builder at `BUILDER_PER_ACCOUNT_CAP=4` tweets per run and deduplicates against `daily_topic_ledger.json` + 7-day `logs/sent_urls.json`.
 - **Full-Text Enrichment**:
   - Automatically detects X Articles and fetches complete article bodies via `/twitter/article`.
   - Concurrently fetches external engineering blog posts / docs referenced in tweets via `shared/bot_utils.fetch_article_text`.
@@ -82,4 +82,4 @@ python3 run.py health ai-builder
 - `builder_report.py` — `twitterapi.io` client, HN-style heat ranking, ad-filtered replies, X Article & external blog enrichment, CLI (`fetch` / `send` / `test-list` / `archive-only`)
 - `prompt.md` — Editorial spec (HN-style high-like/high-reply threads, title links directly to primary tweet, comment debates + optional `⚡ 短讯雷达`)
 - **Required Env Vars**: `TWITTERAPI_IO_KEY`, `X_LIST_ID`, `FEISHU_WEBHOOK`
-- **Optional Env Vars**: `BUILDER_WINDOW_H` (`24`), `BUILDER_PER_ACCOUNT_CAP` (`4`), `BUILDER_LIST_SCAN_LIMIT` (`300`), `BUILDER_INCLUDE_REPLIES` (`0`), `FEISHU_SECRET`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.
+- **Optional Env Vars**: `BUILDER_WINDOW_H` (`24`), `BUILDER_PER_ACCOUNT_CAP` (`2`), `BUILDER_MAX_CONTEXT_TWEETS` (`40`), `BUILDER_LIST_SCAN_LIMIT` (`300`), `BUILDER_INCLUDE_REPLIES` (`0`), `FEISHU_SECRET`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.

@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -70,11 +71,11 @@ SENT_URLS = BASE / "logs" / "sent_urls.json"
 
 
 # 每位 builder 最多进多少条，避免高频账号刷屏挤掉其他人
-PER_BUILDER_CAP = int(os.getenv("BUILDER_PER_ACCOUNT_CAP", "4"))
+PER_BUILDER_CAP = int(os.getenv("BUILDER_PER_ACCOUNT_CAP", "2"))
 WINDOW_H = int(os.getenv("BUILDER_WINDOW_H", "24"))
 LIST_SCAN_LIMIT = int(os.getenv("BUILDER_LIST_SCAN_LIMIT", "300"))
 INCLUDE_REPLIES = os.getenv("BUILDER_INCLUDE_REPLIES", "0") == "1"
-MAX_CONTEXT_TWEETS = 30
+MAX_CONTEXT_TWEETS = int(os.getenv("BUILDER_MAX_CONTEXT_TWEETS", "40"))
 _ARTICLE_EXCERPT_CHARS = 3500
 _EXT_BLOG_EXCERPT_CHARS = 1500
 
@@ -98,7 +99,7 @@ def _proxy_ok() -> bool:
 def _load_plist_env_if_needed() -> None:
     """直接运行 test-list / archive-only 时补全环境变量，优先级与 env_loader 严格一致：
     shell env > bot/.env > plist > shared/.env > repo/.env。"""
-    global _PROXY, FEISHU_WEBHOOK, PER_BUILDER_CAP, WINDOW_H, LIST_SCAN_LIMIT, INCLUDE_REPLIES
+    global _PROXY, FEISHU_WEBHOOK, PER_BUILDER_CAP, WINDOW_H, LIST_SCAN_LIMIT, INCLUDE_REPLIES, MAX_CONTEXT_TWEETS
     merged = build_bot_env(BASE, "ai-builder-bot", repo_root=BASE.parent)
     for k, v in merged.items():
         if k not in os.environ:
@@ -109,6 +110,7 @@ def _load_plist_env_if_needed() -> None:
     WINDOW_H = int(os.getenv("BUILDER_WINDOW_H", str(WINDOW_H)))
     LIST_SCAN_LIMIT = int(os.getenv("BUILDER_LIST_SCAN_LIMIT", str(LIST_SCAN_LIMIT)))
     INCLUDE_REPLIES = os.getenv("BUILDER_INCLUDE_REPLIES", "0") == "1"
+    MAX_CONTEXT_TWEETS = int(os.getenv("BUILDER_MAX_CONTEXT_TWEETS", str(MAX_CONTEXT_TWEETS)))
 
 
 def _iso(s: str):
@@ -225,6 +227,228 @@ def _calc_discussion_heat(row: dict) -> int:
     if row.get("is_repeat_ext") or row.get("is_icymi"):
         score = int(score * 0.25)
     return score
+
+
+_CROSS_AUTHOR_TARGET_CAP = 2
+_QUOTE_BLOCK_SPLIT_RE = re.compile(r"\s*\[引用\s+")
+_URL_STRIP_RE = re.compile(r"https?://\S+")
+_MENTION_STRIP_RE = re.compile(r"(?:^|\s)\.?@[A-Za-z0-9_]+")
+_ALNUM_CJK_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]+")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
+_REACTION_QT_RE = re.compile(
+    r"^(?:agree|agreed|this is (?:incredible|amazing|huge|wild|insane|great|awesome|cool|true|so good)|"
+    r"cool|nice|wow|wild|huge|true|exactly|indeed|based|interesting|congrats|congratulations|"
+    r"100%|same|yep|yes|lol|lmao|great thread|must read|worth reading|check this out|"
+    r"very cool|love this|so true|big if true|spot on|well said)[!.,\s:)\U00010000-\U0010ffff]*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_own_tweet_text(text: str) -> str:
+    """剥除末尾拼接的 `[引用 ...]`、URL 与 @mention，提取作者自身有效表达。"""
+    own = _QUOTE_BLOCK_SPLIT_RE.split(text or "", maxsplit=1)[0]
+    own = _URL_STRIP_RE.sub(" ", own)
+    own = _MENTION_STRIP_RE.sub(" ", own)
+    return re.sub(r"\s+", " ", own).strip()
+
+
+def _is_low_signal_tweet(row: dict) -> bool:
+    """第一道漏斗：识别并过滤低质/纯情绪水帖，为后续硬核一手帖腾出名额。"""
+    if row.get("has_article") or row.get("ext_urls"):
+        return False
+    own = _strip_own_tweet_text(str(row.get("text") or ""))
+    cjk_cnt = len(_CJK_RE.findall(own))
+    alnum_cjk_len = sum(len(m) for m in _ALNUM_CJK_RE.findall(own))
+    wc = cjk_cnt + len(_WORD_RE.findall(own))
+    likes = int(row.get("likes") or 0)
+    replies = int(row.get("replies") or 0)
+
+    if row.get("isQuote"):
+        if cjk_cnt < 6 and alnum_cjk_len < 12 and likes < 500 and replies < 40:
+            return True
+        if _REACTION_QT_RE.match(own) and likes < 300 and replies < 30:
+            return True
+        return False
+
+    if cjk_cnt >= 12:
+        return False
+    return (alnum_cjk_len < 30 or wc < 6) and likes < 1500 and replies < 100
+
+
+def _is_specific_ext_url(url: str) -> bool:
+    """判断外链是否指向具体文章/播客单页，避免仅共享域名首页（如 https://vercel.com）误折叠。"""
+    try:
+        parts = urlsplit((url or "").strip())
+    except Exception:
+        return False
+    return len((parts.path or "").strip("/")) >= 4 or bool(parts.query)
+
+
+def _apply_quality_funnel(
+    raw_rows: list[dict],
+    *,
+    per_builder_cap: int | None = None,
+    cross_author_target_cap: int = _CROSS_AUTHOR_TARGET_CAP,
+) -> tuple[list[dict], dict[str, int]]:
+    """四阶段低噪与多样性漏斗：低质水帖过滤 → 同作者/跨作者同源刷屏折叠 → 单作者配额限制。"""
+    cap = PER_BUILDER_CAP if per_builder_cap is None else max(1, int(per_builder_cap))
+
+    stage1: list[dict] = []
+    dropped_low_signal = 0
+    for r in raw_rows:
+        if _is_low_signal_tweet(r):
+            dropped_low_signal += 1
+        else:
+            stage1.append(r)
+
+    stage1.sort(key=_discussion_rank)
+
+    author_seen: dict[str, set[str]] = {}
+    global_target_authors: dict[str, set[str]] = {}
+    stage2: list[dict] = []
+    dropped_cluster = 0
+    for r in stage1:
+        handle_l = (r.get("handle") or "").strip().lower()
+        my_uk = url_key(r.get("url") or "")
+        qt_uk = url_key(r.get("qt_url") or "")
+        a_keys: set[str] = set()
+        shared_keys: set[str] = set()
+        if my_uk:
+            a_keys.add(f"self:{my_uk}")
+        if qt_uk:
+            a_keys.add(f"qt:{qt_uk}")
+            shared_keys.add(f"qt:{qt_uk}")
+            if handle_l and f"/{handle_l}/status/" in qt_uk.lower():
+                a_keys.add(f"self:{qt_uk}")
+        for eu in (r.get("ext_urls") or []):
+            if _is_specific_ext_url(eu):
+                e_uk = url_key(eu)
+                if e_uk:
+                    a_keys.add(f"ext:{e_uk}")
+                    shared_keys.add(f"ext:{e_uk}")
+
+        seen_a = author_seen.setdefault(handle_l, set())
+        if not r.get("has_article"):
+            if a_keys & seen_a:
+                dropped_cluster += 1
+                continue
+            if cross_author_target_cap > 0 and any(
+                len(global_target_authors.get(tk, set()) - {handle_l}) >= cross_author_target_cap
+                for tk in shared_keys
+            ):
+                dropped_cluster += 1
+                continue
+
+        seen_a.update(a_keys)
+        for tk in shared_keys:
+            global_target_authors.setdefault(tk, set()).add(handle_l)
+        stage2.append(r)
+
+    by_author_cnt: dict[str, int] = {}
+    kept: list[dict] = []
+    dropped_cap = 0
+    for r in stage2:
+        handle_l = (r.get("handle") or "").strip().lower()
+        cnt = by_author_cnt.get(handle_l, 0)
+        if cnt >= cap:
+            dropped_cap += 1
+            continue
+        by_author_cnt[handle_l] = cnt + 1
+        kept.append(r)
+
+    return kept, {
+        "dropped_low_signal": dropped_low_signal,
+        "dropped_cluster": dropped_cluster,
+        "dropped_cap": dropped_cap,
+    }
+
+
+def _select_diverse_context_rows(rows: list[dict], *, limit: int | None = None) -> list[dict]:
+    """二波次广度优先入围：先保障每位活跃 builder 至少 1 条非冷饭高热帖，再补第 2 条与冷饭帖。"""
+    max_n = MAX_CONTEXT_TWEETS if limit is None else max(0, int(limit))
+    if max_n <= 0:
+        return []
+    if len(rows) <= max_n:
+        return list(rows)
+
+    ranked = sorted(enumerate(rows), key=lambda pair: _discussion_rank(pair[1]))
+    picked_indices: set[int] = set()
+    picked: list[dict] = []
+    seen_handles: set[str] = set()
+
+    for idx, r in ranked:
+        if r.get("is_repeat_ext") or r.get("is_icymi"):
+            continue
+        hl = (r.get("handle") or "").strip().lower()
+        if hl and hl in seen_handles:
+            continue
+        if hl:
+            seen_handles.add(hl)
+        picked.append(r)
+        picked_indices.add(idx)
+        if len(picked) >= max_n:
+            break
+
+    if len(picked) < max_n:
+        for idx, r in ranked:
+            if idx in picked_indices or r.get("is_repeat_ext") or r.get("is_icymi"):
+                continue
+            picked.append(r)
+            picked_indices.add(idx)
+            if len(picked) >= max_n:
+                break
+
+    if len(picked) < max_n:
+        for idx, r in ranked:
+            if idx in picked_indices:
+                continue
+            picked.append(r)
+            picked_indices.add(idx)
+            if len(picked) >= max_n:
+                break
+
+    picked.sort(key=_discussion_rank)
+    return picked
+
+
+def _pick_diverse_reply_candidates(
+    rows: list[dict],
+    *,
+    limit: int = _TOP_REPLY_FETCH_LIMIT,
+    min_replies: int = _TOP_REPLY_MIN_REPLIES,
+) -> list[dict]:
+    """广度优先挑选深抓评论区的高讨论帖：第 1 轮每人至多 1 槽，余量在第 2 轮补第 2 槽。"""
+    eligible = [
+        r for r in rows
+        if r.get("replies", 0) >= min_replies and not r.get("is_repeat_ext") and not r.get("is_icymi")
+    ]
+    picked: list[dict] = []
+    picked_ids: set[int] = set()
+    author_cnt: dict[str, int] = {}
+
+    for idx, r in enumerate(eligible):
+        ah = (r.get("handle") or "").lower()
+        if author_cnt.get(ah, 0) >= 1:
+            continue
+        author_cnt[ah] = 1
+        picked.append(r)
+        picked_ids.add(idx)
+        if len(picked) >= limit:
+            return picked
+
+    for idx, r in enumerate(eligible):
+        if idx in picked_ids:
+            continue
+        ah = (r.get("handle") or "").lower()
+        if author_cnt.get(ah, 0) >= 2:
+            continue
+        author_cnt[ah] = author_cnt.get(ah, 0) + 1
+        picked.append(r)
+        if len(picked) >= limit:
+            break
+
+    return picked
 
 
 def _fetch_tweet_top_replies(
@@ -479,14 +703,13 @@ def _fetch_x_list_twitterapi(
         seen_cursors.add(next_cursor)
         cursor = next_cursor
 
-    rows: list[dict] = []
-    dropped_cap = 0
+    candidates: list[dict] = []
     for handle_rows in by_author.values():
-        handle_rows.sort(key=_discussion_rank)
-        rows.extend(handle_rows[:PER_BUILDER_CAP])
-        if len(handle_rows) > PER_BUILDER_CAP:
-            dropped_cap += len(handle_rows) - PER_BUILDER_CAP
-    rows.sort(key=_discussion_rank)
+        candidates.extend(handle_rows)
+    rows, funnel_drops = _apply_quality_funnel(candidates, per_builder_cap=PER_BUILDER_CAP)
+    dropped_low_signal = funnel_drops["dropped_low_signal"]
+    dropped_cluster = funnel_drops["dropped_cluster"]
+    dropped_cap = funnel_drops["dropped_cap"]
 
     enriched_articles = 0
     enriched_blogs = 0
@@ -494,22 +717,12 @@ def _fetch_x_list_twitterapi(
     if enrich_details and rows:
         article_rows = [r for r in rows if r.get("has_article") and not r.get("article_full_text")][:6]
 
-        # 参照 HN 抓取评论区高赞回复：对讨论热度最高、且非冷饭的前 N 条高互动帖并发抓 Relevance 顶层回复
-        # 同时限制单作者最多占 2 个评论抓槽，防止单个高频账号挤出其他高讨论帖
-        reply_candidates: list[dict] = []
-        reply_author_cnt: dict[str, int] = {}
-        for r in rows:
-            if r.get("replies", 0) < _TOP_REPLY_MIN_REPLIES:
-                continue
-            if r.get("is_repeat_ext") or r.get("is_icymi"):
-                continue
-            ah = (r.get("handle") or "").lower()
-            if reply_author_cnt.get(ah, 0) >= 2:
-                continue
-            reply_author_cnt[ah] = reply_author_cnt.get(ah, 0) + 1
-            reply_candidates.append(r)
-            if len(reply_candidates) >= _TOP_REPLY_FETCH_LIMIT:
-                break
+        # 参照 HN 抓取评论区高赞回复：广度优先保障每位活跃 builder 先占 1 槽，余量再补第 2 槽
+        reply_candidates = _pick_diverse_reply_candidates(
+            rows,
+            limit=_TOP_REPLY_FETCH_LIMIT,
+            min_replies=_TOP_REPLY_MIN_REPLIES,
+        )
 
         ext_tasks: list[tuple[dict, str]] = []
         seen_ext: set[str] = set()
@@ -593,11 +806,13 @@ def _fetch_x_list_twitterapi(
         "backend": "twitterapi.io",
         "list_id": list_id,
         "scanned": scanned,
-        "builders": len(by_author),
+        "builders": len({(r.get("handle") or "").lower() for r in rows if r.get("handle")}),
         "dropped_rt": dropped_rt,
         "dropped_reply": dropped_reply,
         "dropped_old": dropped_old,
         "dropped_dup": dropped_dup,
+        "dropped_low_signal": dropped_low_signal,
+        "dropped_cluster": dropped_cluster,
         "dropped_cap": dropped_cap,
         "enriched_articles": enriched_articles,
         "enriched_blogs": enriched_blogs,
@@ -640,17 +855,18 @@ def _format_context(rows: list[dict], stats: dict) -> str:
 
     fetched_at = stats["fetched_at"]
     backend_label = stats.get("backend") or "x_list"
-    shown_rows = rows[:MAX_CONTEXT_TWEETS]
+    shown_rows = _select_diverse_context_rows(rows, limit=MAX_CONTEXT_TWEETS)
     omitted = len(rows) - len(shown_rows)
     lines = [
         f"【抓取模式】X List 直连 / {backend_label}（List ID: {stats['list_id']}，回看窗口 {WINDOW_H}h，抓取时间 {fetched_at.strftime('%Y-%m-%d %H:%M')} UTC）",
         f"【推文实际时间区间】{span}",
         f"【本次可用推文】{len(rows)} 条（活跃 {stats['builders']} 位 builder｜"
         f"共扫描 {stats['scanned']} 条，过滤转推 {stats['dropped_rt']}、回复 {stats['dropped_reply']}、"
-        f"超窗 {stats['dropped_old']}、已播/前序去重 {stats['dropped_dup']}、单人上限 {stats['dropped_cap']}｜"
+        f"超窗 {stats['dropped_old']}、已播/前序去重 {stats['dropped_dup']}、"
+        f"低质水帖 {stats.get('dropped_low_signal', 0)}、同源刷屏 {stats.get('dropped_cluster', 0)}、单人上限 {stats.get('dropped_cap', 0)}｜"
         f"深抓评论区 {stats.get('enriched_replies', 0)} 帖、X 长文 {stats.get('enriched_articles', 0)} 篇、外链正文 {stats.get('enriched_blogs', 0)} 篇）",
         "",
-        "排序规则：按综合讨论热度分（赞 + 评×12 + 转×3 + 引×8，参照 HN 高赞高讨论逻辑）由高到低排列；互动量仅用于选题与排序，正文按写稿规范默认省略赞、评、转、引数字。",
+        "排序规则：按综合讨论热度分（赞 + 评×12 + 转×3 + 引×8，参照 HN 高赞高讨论逻辑）由高到低排列（超额时优先保障每位活跃 builder 至少 1 条非冷饭帖入围）；互动量仅用于选题与排序，正文按写稿规范默认省略赞、评、转、引数字。",
     ]
     if omitted > 0:
         lines.append(f"（已按热度分截取前 {len(shown_rows)} 条输出，其余 {omitted} 条低热度推文已省略）")
@@ -727,6 +943,8 @@ def _assemble_context_and_metrics(rows: list[dict], stats: dict) -> tuple[str, d
         "dropped_reply": stats_norm["dropped_reply"],
         "dropped_old": stats_norm["dropped_old"],
         "dropped_dup": stats_norm["dropped_dup"],
+        "dropped_low_signal": stats_norm.get("dropped_low_signal", 0),
+        "dropped_cluster": stats_norm.get("dropped_cluster", 0),
         "dropped_cap": stats_norm["dropped_cap"],
         "enriched_articles": stats_norm.get("enriched_articles", 0),
         "enriched_blogs": stats_norm.get("enriched_blogs", 0),
