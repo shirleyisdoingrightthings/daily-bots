@@ -111,7 +111,7 @@ _ANY_TAG_RE = re.compile(r"<[^>]+>")
 _STANDALONE_BOLD_RE = re.compile(r"^\s*<\s*(?:b|strong)\s*>(.+?)</\s*(?:b|strong)\s*>\s*$", re.I)
 _TITLE_SPLIT_RE = re.compile(r"(?m)^\s*---\s*$")
 _NEWS_HEADING_RE = re.compile(r"(?m)^\s*<b>\s*📋\s*美股要闻")
-_TOP_HEADING_PREFIXES = ("🔭", "🎯", "🔥", "❄️", "⚡", "🍰", "🚀", "🔁", "📰", "📋", "📊", "🌅", "🇨🇳", "🐙")
+_TOP_HEADING_PREFIXES = ("🔭", "🎯", "🚦", "🔥", "❄️", "⚡", "🍰", "🚀", "🔁", "📰", "📋", "📊", "🌅", "🇨🇳", "🐙")
 
 _REQUIRED_NOTION_SCHEMA: dict[str, str] = {
     "标题": "title",
@@ -224,7 +224,7 @@ def filter_report_sections(
             raw,
             keep_header=True,
             predicate=lambda h: not (
-                h.startswith("🎯") or "交易台风控" in h or "T+1 执行框架" in h
+                h.startswith(("🎯", "🚦")) or "交易台风控" in h or "T+1 执行框架" in h or "状态定档" in h
             ),
         )
 

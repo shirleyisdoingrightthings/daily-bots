@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -55,21 +56,265 @@ def calc_bollinger_20(
     return mid, upper, lower, pct_b
 
 
-def calc_hv20(closes: list[float]) -> float | None:
-    """计算 20 日年化对数收益已实现波动率 HV20（单位：%）。"""
-    if len(closes) < 21:
+def calc_hv(
+    closes: list[float],
+    window: int = 20,
+    *,
+    min_points: int | None = None,
+) -> float | None:
+    """计算指定窗口期的年化对数收益已实现波动率（单位：%）。"""
+    if window < 2 or len(closes) < window + 1:
         return None
-    win = closes[-21:]
+    win = closes[-(window + 1):]
     rets = [
         math.log(win[i] / win[i - 1])
         for i in range(1, len(win))
         if win[i - 1] > 0 and win[i] > 0
     ]
-    if len(rets) < 15:
+    need = min_points if min_points is not None else max(5, int(window * 0.75))
+    if len(rets) < need:
         return None
     mean_r = sum(rets) / len(rets)
     var = sum((r - mean_r) ** 2 for r in rets) / max(1, len(rets) - 1)
     return math.sqrt(max(var, 0.0) * 252.0) * 100.0
+
+
+def calc_hv20(closes: list[float]) -> float | None:
+    """计算 20 日年化对数收益已实现波动率 HV20（单位：%）。"""
+    return calc_hv(closes, 20, min_points=15)
+
+
+def calc_hv60(closes: list[float]) -> float | None:
+    """计算 60 日年化对数收益已实现波动率 HV60（单位：%）。"""
+    return calc_hv(closes, 60, min_points=45)
+
+
+def format_vol_regime(hv20: float | None, hv60: float | None) -> str:
+    """基于 HV20/HV60 比值判断波动率扩张或收敛，消除单一 20 日窗口悬崖效应。"""
+    if hv20 is None or hv60 is None or hv60 <= 0:
+        return ""
+    ratio = hv20 / hv60
+    lbl = "扩张" if ratio >= 1.20 else ("收敛" if ratio <= 0.80 else "平稳")
+    return f"HV60={hv60:.1f}% · HV20/60={ratio:.2f}({lbl})"
+
+
+def classify_signal_color(signal_text: str) -> str:
+    """将状态灯文本归类为 green / yellow / red。"""
+    s = str(signal_text or "")
+    if "🟢" in s:
+        return "green"
+    if "🔴" in s:
+        return "red"
+    if "🟡" in s:
+        return "yellow"
+    if any(k in s for k in ("顺风", "偏多", "进攻")):
+        return "green"
+    if any(k in s for k in ("防守", "控仓", "承压")):
+        return "red"
+    if any(k in s for k in ("震荡", "分化", "平开")):
+        return "yellow"
+    return ""
+
+
+def _resolve_memory_close(row: dict[str, Any], close_field: str) -> float | None:
+    val = row.get(close_field)
+    if val is not None:
+        try:
+            f = float(val)
+            if math.isfinite(f) and f > 0:
+                return f
+        except (TypeError, ValueError):
+            pass
+    idx_text = str(row.get("indices") or "")
+    m = re.search(r"(?:标普|上证)\s*([\d,]+(?:\.\d+)?)", idx_text)
+    if not m:
+        return None
+    try:
+        f = float(m.group(1).replace(",", ""))
+        return f if (math.isfinite(f) and f > 0) else None
+    except ValueError:
+        return None
+
+
+def compute_signal_calibration(
+    rows: list[dict[str, Any]],
+    *,
+    close_field: str = "bench_close",
+    id_field: str = "date",
+) -> dict[str, Any]:
+    """基于本地记忆序列统计各色状态灯发出后的 T+1 / T+5 基准指数表现。"""
+    ordered = sorted(
+        [r for r in (rows or []) if isinstance(r, dict)],
+        key=lambda r: str(r.get(id_field) or ""),
+    )
+    t1: dict[str, list[float]] = {"green": [], "yellow": [], "red": []}
+    t5: dict[str, list[float]] = {"green": [], "yellow": [], "red": []}
+    closes = [_resolve_memory_close(r, close_field) for r in ordered]
+    for i, row in enumerate(ordered):
+        c0 = closes[i]
+        if c0 is None or c0 <= 0:
+            continue
+        color = str(row.get("signal_color") or "").strip().lower()
+        if color not in t1:
+            color = classify_signal_color(row.get("signal", ""))
+        if color not in t1:
+            continue
+        if i + 1 < len(ordered):
+            c1 = closes[i + 1]
+            if c1 is not None and c1 > 0:
+                t1[color].append((c1 / c0 - 1.0) * 100.0)
+        if i + 5 < len(ordered):
+            c5 = closes[i + 5]
+            if c5 is not None and c5 > 0:
+                t5[color].append((c5 / c0 - 1.0) * 100.0)
+    return {
+        "t1": t1,
+        "t5": t5,
+        "t1_total": sum(len(v) for v in t1.values()),
+        "t5_total": sum(len(v) for v in t5.values()),
+    }
+
+
+def _summarize_bucket(bucket: dict[str, list[float]]) -> list[str]:
+    parts: list[str] = []
+    for color, emoji in (("green", "🟢"), ("yellow", "🟡"), ("red", "🔴")):
+        vals = bucket.get(color) or []
+        if not vals:
+            continue
+        mean_r = sum(vals) / len(vals)
+        if color == "green":
+            hit = round(sum(1 for v in vals if v > 0) / len(vals) * 100)
+            parts.append(f"{emoji} n={len(vals)} 胜率{hit}% 均幅{mean_r:+.1f}%")
+        elif color == "red":
+            hit = round(sum(1 for v in vals if v <= 0) / len(vals) * 100)
+            parts.append(f"{emoji} n={len(vals)} 命中{hit}% 均幅{mean_r:+.1f}%")
+        else:
+            amp = sum(abs(v) for v in vals) / len(vals)
+            parts.append(f"{emoji} n={len(vals)} 均幅{mean_r:+.1f}%(均振幅{amp:.1f}%)")
+    return parts
+
+
+def format_signal_calibration(
+    rows: list[dict[str, Any]],
+    *,
+    close_field: str = "bench_close",
+    id_field: str = "date",
+) -> str:
+    """格式化状态灯 T+1 / T+5 后验校准摘要，样本不足 3 笔时显示累计进度。"""
+    stats = compute_signal_calibration(rows, close_field=close_field, id_field=id_field)
+    t1_n = stats["t1_total"]
+    t5_n = stats["t5_total"]
+    if t1_n < 3:
+        return f"信号灯后验校准：样本积累中（已结算 T+1: {t1_n}/3 · T+5: {t5_n}/3）"
+    t1_parts = _summarize_bucket(stats["t1"])
+    out = f"信号灯后验校准（近 {t1_n} 笔 T+1）：" + " | ".join(t1_parts)
+    if t5_n >= 3:
+        t5_parts = _summarize_bucket(stats["t5"])
+        if t5_parts:
+            out += f"；T+5({t5_n} 笔)：" + " | ".join(t5_parts)
+    return out
+
+
+def compute_us_regime_hint(
+    *,
+    spx_above_ma200: bool | None,
+    ixic_above_ma200: bool | None,
+    vix_ratio: float | None,
+    vix_val: float | None,
+    hyg_iei: float | None,
+    sec_up: int,
+    sec_total: int,
+) -> str:
+    """确定性预计算美股市场状态灯锚点，消除主观漂移。"""
+    score = 0
+    reasons: list[str] = []
+    if spx_above_ma200 is True:
+        score += 2
+        reasons.append("SPX>MA200")
+    elif spx_above_ma200 is False:
+        score -= 2
+        reasons.append("SPX<MA200")
+    if ixic_above_ma200 is True:
+        score += 1
+        reasons.append("IXIC>MA200")
+    elif ixic_above_ma200 is False:
+        score -= 1
+        reasons.append("IXIC<MA200")
+    if vix_ratio is not None:
+        if vix_ratio >= 1.00:
+            score -= 2
+            reasons.append("VIX期限倒挂")
+        elif vix_ratio >= 0.95 and (vix_val or 0.0) >= 20.0:
+            score -= 1
+            reasons.append("VIX高位升水收窄")
+        elif vix_ratio < 0.90 and (vix_val or 99.0) < 18.0:
+            score += 1
+            reasons.append("VIX低位升水")
+    if hyg_iei is not None:
+        if hyg_iei > 0.10:
+            score += 1
+            reasons.append("信用收窄")
+        elif hyg_iei < -0.10:
+            score -= 1
+            reasons.append("信用走阔")
+    if sec_total > 0:
+        ratio = sec_up / float(sec_total)
+        if ratio >= 0.65:
+            score += 1
+            reasons.append("板块广度强")
+        elif ratio <= 0.35:
+            score -= 1
+            reasons.append("板块广度弱")
+    label = "🟢 顺风偏多" if score >= 2 else ("🔴 防守观察" if score <= -2 else "🟡 震荡分化")
+    return f"{label}（得分 {score:+d}：{' / '.join(reasons) or '中性'}）"
+
+
+def compute_cn_regime_hint(
+    *,
+    above_ma200_count: int,
+    ma200_total: int,
+    up_count: int | None,
+    down_count: int | None,
+    sec_up: int,
+    sec_total: int,
+    im_basis_pct: float | None,
+    limit_up: int | None = None,
+    limit_down: int | None = None,
+) -> str:
+    """确定性预计算 A 股市场状态灯锚点，消除主观漂移。"""
+    score = 0
+    reasons: list[str] = []
+    if ma200_total > 0:
+        if above_ma200_count == ma200_total:
+            score += 2
+            reasons.append("宽基全在年线上")
+        elif above_ma200_count == 0:
+            score -= 2
+            reasons.append("宽基均在年线下")
+    if up_count is not None and down_count is not None and (up_count + down_count) > 0:
+        ratio = up_count / float(up_count + down_count)
+        if ratio >= 0.60:
+            score += 1
+            reasons.append("普涨")
+        elif ratio <= 0.35:
+            score -= 1
+            reasons.append("普跌")
+    if sec_total > 0:
+        s_ratio = sec_up / float(sec_total)
+        if s_ratio >= 0.65:
+            score += 1
+            reasons.append("主线广度强")
+        elif s_ratio <= 0.35:
+            score -= 1
+            reasons.append("主线广度弱")
+    if limit_up is not None and limit_down is not None and limit_down > limit_up and limit_down >= 20:
+        score -= 1
+        reasons.append("跌停多于涨停")
+    if im_basis_pct is not None and im_basis_pct <= -0.80:
+        score -= 1
+        reasons.append("IM深贴水")
+    label = "🟢 顺风偏多" if score >= 2 else ("🔴 防守观察" if score <= -2 else "🟡 震荡分化")
+    return f"{label}（得分 {score:+d}：{' / '.join(reasons) or '中性'}）"
 
 
 def fetch_gtimg_kline_bars(

@@ -47,7 +47,7 @@ def extract_market_signal(text: str, source: str = "") -> str | None:
         plain = re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(raw_line)).lstrip("·•-* ").strip()
         if not plain:
             continue
-        if plain.startswith("🎯"):
+        if plain.startswith(("🎯", "🚦")):
             in_target = True
             continue
         if plain.startswith(("💡", "👀", "🚨")):
@@ -244,7 +244,7 @@ def _extract_us_market_brief(market_text: str) -> str:
 def _extract_summary_bullets(section_text: str) -> list[str]:
     """抽取 30秒速览 区块中的要点列表"""
     m = re.search(
-        r"(?:⚡\s*30秒速览|30秒速览)[\s\S]*?(?=\n\s*(?:<(?:b|strong)\b[^>]*>\s*)*(?:[#🚀🔥❄️⚡🔭🎯📰📎📈🗽🤖🐦🛠️⭐]|<a\s+[^>]*href=|\*\*(?!\s)|---|\d+\.\s*(?:</(?:b|strong)>\s*)?(?:<a\s+[^>]*href=|<(?:b|strong)\b|\*\*))|\Z)",
+        r"(?:⚡\s*30秒速览|30秒速览)[\s\S]*?(?=\n\s*(?:<(?:b|strong)\b[^>]*>\s*)*(?:[#🚀🔥❄️⚡🔭🎯🚦📰📎📈🗽🤖🐦🛠️⭐]|<a\s+[^>]*href=|\*\*(?!\s)|---|\d+\.\s*(?:</(?:b|strong)>\s*)?(?:<a\s+[^>]*href=|<(?:b|strong)\b|\*\*))|\Z)",
         section_text,
         re.IGNORECASE,
     )
@@ -292,7 +292,7 @@ def extract_summary(text: str, source: str = "", report_type: str = "") -> str:
                 mode_sec = "gain"
             elif line.startswith("❄️"):
                 mode_sec = "loss"
-            elif line.startswith("🎯"):
+            elif line.startswith(("🎯", "🚦")):
                 mode_sec = ""
             elif mode_sec == "narrative" and re.match(r"^\d+\.\s+", line) and len(core_points) < 2:
                 sent = re.split(r"[。；;]", re.sub(r"^\d+\.\s+", "", line).strip(), maxsplit=1)[0].strip()

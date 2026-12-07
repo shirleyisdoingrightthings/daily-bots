@@ -15,6 +15,7 @@ sys.path.insert(0, str(REPO_ROOT / "a-share-bot"))
 import a_share_report as asr
 import bot_utils as bu
 import notion_archive as na
+import quant_utils as qu
 
 
 class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
@@ -453,6 +454,102 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         self.assertEqual(spec["script"], "a_share_report.py")
         self.assertEqual(runner._normalize_bot_extra_args("a-share", "fetch", ["premarket"]), ["--session", "premarket"])
         self.assertEqual(runner._normalize_bot_extra_args("a-share", "fetch", []), ["--session", "close"])
+
+    def test_quant_utils_hv60_regime_hints_and_signal_calibration(self):
+        closes = [100.0 * (1.005 if i % 2 == 0 else 0.996) for i in range(70)]
+        hv60 = qu.calc_hv60(closes)
+        self.assertIsNotNone(hv60)
+        self.assertIn("HV20/60=", qu.format_vol_regime(hv60 * 1.3, hv60))
+        self.assertIn("扩张", qu.format_vol_regime(hv60 * 1.3, hv60))
+        self.assertIn("收敛", qu.format_vol_regime(hv60 * 0.7, hv60))
+        self.assertIn("平稳", qu.format_vol_regime(hv60, hv60))
+
+        us_red = qu.compute_us_regime_hint(
+            spx_above_ma200=False, ixic_above_ma200=False,
+            vix_ratio=1.02, vix_val=24.0, hyg_iei=-0.3, sec_up=2, sec_total=11,
+        )
+        self.assertTrue(us_red.startswith("🔴 防守观察"))
+        cn_green = qu.compute_cn_regime_hint(
+            above_ma200_count=3, ma200_total=3,
+            up_count=4000, down_count=1000, sec_up=12, sec_total=16, im_basis_pct=-0.1,
+        )
+        self.assertTrue(cn_green.startswith("🟢 顺风偏多"))
+
+        rows = [
+            {"date": "2026-12-01", "indices": "上证 3650 (+0.5%)", "signal": "🟡 震荡分化"},
+            {"date": "2026-12-02", "indices": "上证 3680 (+0.8%)", "signal": "🟢 顺风偏多"},
+            {"date": "2026-12-03", "indices": "上证 3700 (+0.5%)", "signal": "🔴 防守观察"},
+            {"date": "2026-12-04", "sh_close": 3620.0, "signal": "🔴 防守观察"},
+        ]
+        self.assertIn("样本积累中", qu.format_signal_calibration(rows[:2], close_field="sh_close"))
+        cal_str = qu.format_signal_calibration(rows, close_field="sh_close")
+        self.assertIn("近 3 笔 T+1", cal_str)
+        self.assertIn("🟢 n=1 胜率100%", cal_str)
+        self.assertIn("🔴 n=1 命中100%", cal_str)
+
+    def test_sina_sector_fallback_margin_balance_and_status_ruler_extract(self):
+        sina_body = (
+            'var S_Finance_bankuai_sinaindustry = {'
+            '"new_ys":"new_ys,有色金属,20,10,0.3,2.50,100,9000000000,sh601899",'
+            '"new_qc":"new_qc,汽车整车,15,10,-0.2,-1.80,100,8000000000,sh600104",'
+            '"new_small":"new_small,小行业,3,10,0.1,4.00,100,9000000000,sh600000"'
+            '};'
+        )
+        empty_em = MagicMock()
+        empty_em.json.return_value = {"data": {"diff": []}}
+        sina_resp = MagicMock()
+        sina_resp.text = sina_body
+
+        def fake_get(url, **kwargs):
+            return sina_resp if "sina" in url else empty_em
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=fake_get):
+            fb = asr.fetch_eastmoney_sectors_top3()
+        self.assertIsNotNone(fb)
+        self.assertEqual(fb["source"], "新浪行业")
+        self.assertEqual([x["name"] for x in fb["gainers"]], ["有色金属"])
+        self.assertEqual([x["name"] for x in fb["losers"]], ["汽车整车"])
+
+        margin_resp = MagicMock()
+        margin_resp.json.return_value = {
+            "result": {
+                "data": [
+                    {"DIM_DATE": "2026-12-04 00:00:00", "RZYE": 2.1e12, "RQYE": 3e10, "RZRQYE": 2.13e12, "RZJME": -1.4e10},
+                    {"DIM_DATE": "2026-12-03 00:00:00", "RZYE": 2.12e12, "RQYE": 3e10, "RZRQYE": 2.15e12, "RZJME": 5e9},
+                ]
+            }
+        }
+        with patch.object(asr.DIRECT_SESSION, "get", return_value=margin_resp):
+            mg = asr.fetch_cn_margin_balance()
+        self.assertEqual(mg["date"], "2026-12-04")
+        self.assertAlmostEqual(mg["rzrqye_yi"], 21300.0, places=1)
+        self.assertAlmostEqual(mg["delta_yi"], -200.0, places=1)
+
+        report_cn = (
+            "<b>🇨🇳 A股收盘复盘 · 2026-12-07</b>\n\n"
+            "<b>🚦 状态定档与观察标尺（周二 12-08）</b>\n"
+            "· <b>信号灯与 Regime</b>：🔴 防守观察 — 跌破年线\n"
+            "· <b>📏 客观价位标尺</b>：上证 3481 → 3605\n"
+            "· <b>👀 前日关注验证 &amp; 🚨 风险观察清单</b>：医械逆势守涨，回避高波光模块\n"
+        )
+        sig_cn, focus_cn = asr._extract_signal_and_focus(report_cn)
+        self.assertTrue(sig_cn.startswith("🔴 防守观察"))
+        self.assertIn("医械逆势守涨", focus_cn)
+
+        us_bot_dir = str(REPO_ROOT / "us stock bot")
+        if us_bot_dir not in sys.path:
+            sys.path.insert(0, us_bot_dir)
+        import stock_report as sr
+        report_us = (
+            "<b>📊 美股收盘 &amp; 加密行情 · 2026-12-04</b>\n\n"
+            "<b>🚦 状态定档与观察标尺</b>\n"
+            "· <b>信号灯与 Regime</b>：🔴 防守观察 — 失守年线\n"
+            "· <b>👀 前日关注验证 &amp; 🚨 风险观察清单</b>：电力基建回落，关注 FOMC 风险\n"
+        )
+        sig_us, focus_us = sr._extract_us_signal_and_focus(report_us)
+        self.assertTrue(sig_us.startswith("🔴 防守观察"))
+        self.assertIn("电力基建回落", focus_us)
+        self.assertNotEqual(focus_us, "未知")
 
 
 if __name__ == "__main__":

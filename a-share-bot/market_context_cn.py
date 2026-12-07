@@ -13,7 +13,7 @@ def _extract_signal_and_focus(report_text: str) -> tuple[str, str]:
     in_dashboard = False
     for raw_line in clean.splitlines():
         line = raw_line.strip().lstrip("·•- ")
-        if line.startswith("🎯"):
+        if line.startswith(("🎯", "🚦")):
             in_dashboard = True
             continue
         if in_dashboard and line.startswith(("🔥", "❄️", "⚡", "🔭")):
@@ -24,8 +24,9 @@ def _extract_signal_and_focus(report_text: str) -> tuple[str, str]:
         if sig == "未知" and line_no_em.startswith(("信号灯与", "信号灯状态", "大盘信号灯", "早盘信号灯")):
             sig = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:90]
         elif (in_dashboard or focus == "未知") and (
-            line_no_em.startswith(("相对强弱关注", "早盘重点关注", "重点关注", "关注方向"))
+            line_no_em.startswith(("相对强弱关注", "前日关注验证", "早盘关注方向", "早盘重点关注", "重点关注", "关注方向", "风险观察清单"))
             or ("重点关注" in line_no_em[:16])
+            or ("前日关注" in line_no_em[:16])
         ):
             focus = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:110]
     return sig, focus

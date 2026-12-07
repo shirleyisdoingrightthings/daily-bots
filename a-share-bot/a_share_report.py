@@ -66,8 +66,13 @@ from bot_utils import (
 from quant_utils import (
     calc_bollinger_20,
     calc_hv20,
+    calc_hv60,
     calc_wilder_rsi,
+    classify_signal_color,
+    compute_cn_regime_hint,
     fetch_gtimg_kline_bars,
+    format_signal_calibration,
+    format_vol_regime,
     load_market_memory,
     save_market_memory,
 )
@@ -82,6 +87,7 @@ LAST_CONTEXT = BASE / "logs" / "last_context.txt"
 MARKET_MEMORY = BASE / "logs" / "market_memory.json"
 ARCHIVE_DIR = BASE / "logs" / "archive"
 MAX_MEMORY_DAYS = 5
+MAX_MEMORY_STORAGE = 60
 
 DRAFT_CN = BASE / "logs" / "report_cn.txt"
 US_BOT_DIR = REPO_ROOT / "us stock bot"
@@ -662,8 +668,116 @@ def fetch_eastmoney_sectors_top3(
         max_workers=2, total_timeout=20, default=[],
     )
     if not gainers and not losers:
-        return None
+        return _fetch_sina_sectors_top3(excl)
     return {"gainers": gainers, "losers": losers}
+
+
+def _fetch_sina_sectors_top3(
+    exclude_families: set[str] | None = None,
+) -> dict[str, list[dict[str, Any]]] | None:
+    """新浪财经行业板块免费备用榜单（当东财 push2 行业接口超时或断连时启用）。"""
+    excl = exclude_families or set()
+    try:
+        r = _direct_session().get(
+            "https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php",
+            headers={"User-Agent": _UA, "Referer": "https://finance.sina.com.cn/"},
+            timeout=8,
+        )
+        r.raise_for_status()
+        raw = r.text or ""
+        s_idx, e_idx = raw.find("{"), raw.rfind("}")
+        if s_idx < 0 or e_idx <= s_idx:
+            return None
+        payload = json.loads(raw[s_idx:e_idx + 1])
+    except Exception as exc:
+        print(f"[WARN] 新浪备用行业榜抓取失败: {exc}", file=sys.stderr)
+        return None
+
+    rows: list[dict[str, Any]] = []
+    for _k, val in (payload.items() if isinstance(payload, dict) else ()):
+        cols = [c.strip() for c in str(val or "").split(",")]
+        if len(cols) < 8:
+            continue
+        code, name = cols[0], cols[1]
+        if not name or name in _PSEUDO_INDUSTRY_BLACKLIST:
+            continue
+        cnt = int(_safe_float(cols[2]))
+        pct = _safe_float(cols[5])
+        amt_yi = _safe_float(cols[7]) / 1e8
+        if cnt < 8 or amt_yi < 50.0:
+            continue
+        rows.append({
+            "code": code,
+            "name": name,
+            "pct": pct,
+            "amount_yi": amt_yi,
+            "up": None,
+            "down": None,
+            "stocks": [],
+            "source": "新浪行业",
+        })
+
+    def _pick(side_rows: list[dict[str, Any]], reverse: bool) -> list[dict[str, Any]]:
+        ordered = sorted(side_rows, key=lambda x: x["pct"], reverse=reverse)
+        non_overlap, overlap = [], []
+        seen_fams: set[str] = set()
+        for item in ordered:
+            fam = _industry_family_key(item["name"])
+            if fam in seen_fams:
+                continue
+            seen_fams.add(fam)
+            (overlap if fam in excl else non_overlap).append(item)
+        return (non_overlap + overlap)[:3]
+
+    gainers = _pick([x for x in rows if x["pct"] > 0], reverse=True)
+    losers = _pick([x for x in rows if x["pct"] < 0], reverse=False)
+    if not gainers and not losers:
+        return None
+    return {"gainers": gainers, "losers": losers, "source": "新浪行业"}
+
+
+def fetch_cn_margin_balance() -> dict[str, Any]:
+    """抓取东财数据中心 T-1 两融余额及融资净买入（免费公开 JSON）。"""
+    try:
+        r = _direct_session().get(
+            "https://datacenter-web.eastmoney.com/api/data/v1/get",
+            params={
+                "reportName": "RPTA_RZRQ_LSHJ",
+                "columns": "DIM_DATE,RZYE,RQYE,RZRQYE,RZJME",
+                "pageSize": "3",
+                "sortColumns": "DIM_DATE",
+                "sortTypes": "-1",
+            },
+            headers={"User-Agent": _UA, "Referer": "https://data.eastmoney.com/"},
+            timeout=8,
+        )
+        r.raise_for_status()
+        rows = ((r.json() or {}).get("result") or {}).get("data") or []
+        if not rows:
+            return {}
+        row = rows[0]
+        rzrqye_yi = _safe_float(row.get("RZRQYE")) / 1e8
+        if rzrqye_yi <= 0:
+            return {}
+        rzye_yi = _safe_float(row.get("RZYE")) / 1e8
+        rqye_yi = _safe_float(row.get("RQYE")) / 1e8
+        rzjme_yi = _safe_float(row.get("RZJME")) / 1e8
+        delta_yi = None
+        if len(rows) >= 2:
+            prev_total = _safe_float(rows[1].get("RZRQYE")) / 1e8
+            if prev_total > 0:
+                delta_yi = rzrqye_yi - prev_total
+        return {
+            "date": str(row.get("DIM_DATE") or "")[:10],
+            "rzye_yi": round(rzye_yi, 1),
+            "rqye_yi": round(rqye_yi, 1),
+            "rzrqye_yi": round(rzrqye_yi, 1),
+            "rzjme_yi": round(rzjme_yi, 1),
+            "delta_yi": round(delta_yi, 1) if delta_yi is not None else None,
+        }
+    except Exception as exc:
+        print(f"[WARN] 东财两融余额抓取失败: {exc}", file=sys.stderr)
+        return {}
 
 
 def compute_pool_sectors_top3(
@@ -813,6 +927,7 @@ def fetch_ma_trend_detail(
         bias20 = (cur - ma20) / ma20 * 100.0 if ma20 > 0 else 0.0
 
         hv20 = _calc_hv20(closes)
+        hv60 = calc_hv60(closes)
         # 真实 HV20 波动率标准化 20 日偏离 Z_vol（与布林 %B 互补，不再共线冗余）
         z_str = ""
         if hv20 and hv20 > 0 and ma20 > 0 and cur > 0:
@@ -843,6 +958,9 @@ def fetch_ma_trend_detail(
         if hv20 is not None:
             sigma_1d = cur * (hv20 / 100.0) / math.sqrt(252.0)
             parts.append(f"HV20={hv20:.1f}%(1σ日波±{sigma_1d:.0f}点/0.5σ±{sigma_1d * 0.5:.0f})")
+        vr_str = format_vol_regime(hv20, hv60)
+        if vr_str:
+            parts.append(vr_str)
 
         # 当日阳/阴线实体半柱位 (open+close)/2，作为长阳次日防洗盘结构防守锚
         live_open = _safe_float((live_quote or {}).get("open"))
@@ -925,6 +1043,7 @@ def fetch_ma_trend_detail(
         bar_amp = ((bar_hi - bar_lo) / prev_c * 100.0) if prev_c > 0 and bar_hi > bar_lo else 0.0
         return {
             "text": " | ".join(parts),
+            "above_ma200": (cur >= ma200) if ma200 is not None else None,
             "bar": {
                 "date": last_bar_date,
                 "close": bar_close,
@@ -1384,6 +1503,7 @@ def _format_memory_block(cn_list: list[dict[str, Any]]) -> list[str]:
             f"  · 领涨Top3：{g_str} | 领跌Top3：{l_str}\n"
             f"  · 当日信号灯：{row.get('signal', '未知')} | 当日重点关注：{row.get('focus', '未知')}"
         )
+    lines.append(f"- {format_signal_calibration(cn_list, close_field='sh_close', id_field='date')}")
     return lines
 
 
@@ -1502,6 +1622,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
         fut_em_br = pool.submit(fetch_eastmoney_breadth_and_limits, trade_date_for_em)
         fut_em_sec = pool.submit(fetch_eastmoney_sectors_top3, top_pool_fams)
         fut_em_turn = pool.submit(fetch_eastmoney_turnover_history)
+        fut_margin = pool.submit(fetch_cn_margin_balance)
         fut_tele = pool.submit(fetch_sina_telegraph, limit=35, session_mode=session_mode, now_dt=now)
         ma_futs = {
             c: pool.submit(
@@ -1521,6 +1642,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
             fut_em_br,
             fut_em_sec,
             fut_em_turn,
+            fut_margin,
             fut_tele,
             *ma_futs.values(),
         ]
@@ -1546,6 +1668,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
         em_breadth = _collect_fut(fut_em_br, {}, "东财市场宽度")
         em_sectors = _collect_fut(fut_em_sec, None, "东财行业榜", allow_none=True)
         em_turnover_hist = _collect_fut(fut_em_turn, {}, "东财25日成交额")
+        cn_margin = _collect_fut(fut_margin, {}, "两融余额")
         telegraph = _collect_fut(fut_tele, [], "新浪7x24电报")
         for c, fut in ma_futs.items():
             ma_detail_map[c] = _collect_fut(fut, {}, f"255日技术({c})")
@@ -1592,6 +1715,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
         "em_breadth": em_breadth,
         "em_sectors": em_sectors,
         "em_turnover_hist": em_turnover_hist,
+        "cn_margin": cn_margin,
         "telegraph": telegraph,
         "ma_detail_map": ma_detail_map,
         "exa_catalyst_block": exa_catalyst_block,
@@ -1620,6 +1744,7 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
     em_breadth: dict[str, Any] = payload.get("em_breadth") or {}
     em_sectors: dict[str, Any] | None = payload.get("em_sectors")
     em_turnover_hist: dict[str, float] = payload.get("em_turnover_hist") or {}
+    cn_margin: dict[str, Any] = payload.get("cn_margin") or {}
     telegraph: list[str] = payload.get("telegraph") or []
     ma_detail_map: dict[str, dict[str, Any]] = payload.get("ma_detail_map") or {}
     exa_catalyst_block = str(payload.get("exa_catalyst_block") or "")
@@ -1641,17 +1766,37 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
         else (f"{sh_date[:4]}-{sh_date[4:6]}-{sh_date[6:8]}" if len(sh_date) == 8 else today_str)
     ) or today_str
 
-    # 优先使用东财 25 日精确人民币成交额计算前日环比 + 20 日均额比（首日无 memory 也能精准输出，彻底杜绝拿成交量 RVOL 拼凑）
+    # 优先使用东财 25 日精确人民币成交额，并以本地 60 日 market_memory 补齐缺口（消除单接口抖动导致的暂缺）
+    merged_turn: dict[str, float] = {}
+    for row in mem_cn:
+        rdate = str(row.get("date") or "").strip()
+        ramt = _safe_float(row.get("turnover_yi"))
+        if ramt <= 0 and row.get("turnover"):
+            m_amt = re.search(r"([\d,.]+)", str(row.get("turnover") or ""))
+            if m_amt:
+                ramt = _safe_float(m_amt.group(1).replace(",", ""))
+        if rdate and ramt > 0:
+            merged_turn[rdate] = ramt
+    for d, v in (em_turnover_hist or {}).items():
+        if v and v > 0:
+            merged_turn[d] = float(v)
+
     prev_amt_yi = 0.0
     turnover_20d_rvol_str = ""
-    hist_prior_dates = [d for d in sorted(em_turnover_hist.keys()) if d < effective_trade_date]
+    hist_prior_dates = [d for d in sorted(merged_turn.keys()) if d < effective_trade_date]
+    em_prior_count = sum(1 for d in (em_turnover_hist or {}) if d < effective_trade_date and (em_turnover_hist.get(d) or 0) > 0)
     if hist_prior_dates:
-        prev_amt_yi = em_turnover_hist[hist_prior_dates[-1]]
-        recent_20 = [em_turnover_hist[d] for d in hist_prior_dates[-20:] if em_turnover_hist[d] > 0]
+        prev_amt_yi = merged_turn[hist_prior_dates[-1]]
+        recent_20 = [merged_turn[d] for d in hist_prior_dates[-20:] if merged_turn[d] > 0]
         if len(recent_20) >= 10 and cn_total_amt > 0 and not is_premarket_intraday and not is_close_intraday:
             avg20_amt = sum(recent_20) / len(recent_20)
             if avg20_amt > 0:
-                turnover_20d_rvol_str = f" · 较20日均额({avg20_amt:,.0f}亿) {cn_total_amt / avg20_amt:.2f}x"
+                src_note = "·含本地记忆" if em_prior_count < 10 else ""
+                turnover_20d_rvol_str = f" · 较20日均额({avg20_amt:,.0f}亿) {cn_total_amt / avg20_amt:.2f}x{src_note}"
+        elif len(recent_20) >= 3 and cn_total_amt > 0 and not is_premarket_intraday and not is_close_intraday:
+            avg_amt = sum(recent_20) / len(recent_20)
+            if avg_amt > 0:
+                turnover_20d_rvol_str = f" · 较近{len(recent_20)}日均额({avg_amt:,.0f}亿) {cn_total_amt / avg_amt:.2f}x（本地记忆自算）"
 
     if prev_amt_yi <= 0:
         for row in reversed(mem_cn):
@@ -1699,19 +1844,33 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
     style_cy_div = pct_cy - pct_div
     style_str = f"小大盘差(中证1000-沪深300) {style_1000_300:+.2f}% | 成长红利差(创业板-中证红利) {style_cy_div:+.2f}%"
 
+    prev_basis: dict[str, float] = {}
+    for row in reversed(mem_cn):
+        if row.get("date") and row["date"] < effective_trade_date and isinstance(row.get("futures_basis"), dict):
+            prev_basis = row["futures_basis"]
+            break
+
     basis_parts = []
-    for fut_code, spot_code, lbl in (
-        ("nf_IF0", "sh000300", "IF主力"),
-        ("nf_IC0", "sh000905", "IC主力"),
-        ("nf_IM0", "sh000852", "IM主力"),
+    current_basis: dict[str, float] = {}
+    im_basis_pct: float | None = None
+    for fut_code, spot_code, lbl, bkey in (
+        ("nf_IF0", "sh000300", "IF主力", "IF"),
+        ("nf_IC0", "sh000905", "IC主力", "IC"),
+        ("nf_IM0", "sh000852", "IM主力", "IM"),
     ):
         fq = sina_macro.get(fut_code)
         sq = quotes.get(spot_code)
         if fq and sq and sq.get("last", 0) > 0:
             diff_pt = fq["last"] - sq["last"]
             diff_pct = diff_pt / sq["last"] * 100.0
+            current_basis[bkey] = round(diff_pt, 1)
+            if bkey == "IM":
+                im_basis_pct = diff_pct
             tag = "升水" if diff_pt >= 0 else "贴水"
-            basis_parts.append(f"{lbl} {fq['last']:.1f} ({tag} {diff_pt:+.1f}点/{diff_pct:+.2f}%)")
+            delta_tag = ""
+            if bkey in prev_basis:
+                delta_tag = f" · 较前日 {diff_pt - float(prev_basis[bkey]):+.1f}点"
+            basis_parts.append(f"{lbl} {fq['last']:.1f} ({tag} {diff_pt:+.1f}点/{diff_pct:+.2f}%{delta_tag})")
 
     now_hhmm = cur.strftime("%H:%M BJT")
     next_td = _next_cn_trading_day(cur)
@@ -1882,6 +2041,12 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
         out.append("- 股指期货主力基差：" + " | ".join(basis_parts))
     if broad_etf_str:
         out.append(f"- 宽基 ETF 成交额代理（含国家队核心标的）：{broad_etf_str}")
+    if cn_margin and cn_margin.get("rzrqye_yi", 0) > 0:
+        d_part = f"较前日 {cn_margin['delta_yi']:+.1f} 亿 | " if cn_margin.get("delta_yi") is not None else ""
+        out.append(
+            f"- 两融杠杆资金（T-1，{cn_margin.get('date', '?')}）：两融余额 {cn_margin['rzrqye_yi']:,.1f} 亿"
+            f"（{d_part}融资余额 {cn_margin.get('rzye_yi', 0.0):,.1f} 亿 · 融资净买入 {cn_margin.get('rzjme_yi', 0.0):+.1f} 亿）"
+        )
     if etf_arb_alerts:
         out.append("- 宽基 ETF 场内折溢价异动监测：" + " | ".join(etf_arb_alerts))
 
@@ -1896,6 +2061,33 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
             out.append(f"- {label} ({code}) [前收 {b['date']}]：{b['close']:.2f} ({b['pct']:+.2f}%) | 振幅 {b['amplitude']:.2f}%{ma_info}")
         else:
             out.append(f"- {label} ({code})：{q['last']:.2f} ({q['pct_str']}) | 振幅 {q['amplitude']:.2f}%{ma_info}")
+
+    above_cnt = 0
+    tot_cnt = 0
+    for mcode in ("sh000001", "sz399006", "sh000688"):
+        md = ma_detail_map.get(mcode) or {}
+        ab = md.get("above_ma200")
+        if ab is None and md.get("text"):
+            if "年线上方" in md["text"]:
+                ab = True
+            elif "跌破年线" in md["text"]:
+                ab = False
+        if ab is not None:
+            tot_cnt += 1
+            if ab:
+                above_cnt += 1
+    cn_regime_hint = compute_cn_regime_hint(
+        above_ma200_count=above_cnt,
+        ma200_total=tot_cnt,
+        up_count=em_breadth.get("up"),
+        down_count=em_breadth.get("down"),
+        sec_up=cn_sec_up,
+        sec_total=len(cn_sec_all),
+        im_basis_pct=im_basis_pct,
+        limit_up=em_breadth.get("zt"),
+        limit_down=em_breadth.get("dt"),
+    )
+    out.append(f"- 客观状态灯锚点（脚本预计算）：{cn_regime_hint}")
 
     # 板块排行：16 大高纯度机构主线作为唯一主榜 + 东财行业榜作为盘外补充
     sec_title = (
@@ -1912,8 +2104,9 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
     out.extend(_format_sector_block("🔥 A股 16 大机构主线领涨 Top 3（主榜，含样本总成交额）：", cn_pool_sectors["gainers"], is_gainer=True))
     out.extend(_format_sector_block("❄️ A股 16 大机构主线领跌 Top 3（主榜，严禁混入收涨股）：", cn_pool_sectors["losers"], is_gainer=False))
     if em_sectors:
-        out.extend(_format_sector_block("⚡ 盘外热点行业参考（东财全市场行业榜，已剔除成分<8或成交<50亿伪行业）：", em_sectors["gainers"], is_gainer=True))
-        out.extend(_format_sector_block("⚡ 盘外承压行业参考（东财全市场行业榜）：", em_sectors["losers"], is_gainer=False))
+        sec_src = em_sectors.get("source") or "东财全市场行业榜"
+        out.extend(_format_sector_block(f"⚡ 盘外热点行业参考（{sec_src}，已剔除成分<8或成交<50亿伪行业）：", em_sectors["gainers"], is_gainer=True))
+        out.extend(_format_sector_block(f"⚡ 盘外承压行业参考（{sec_src}）：", em_sectors["losers"], is_gainer=False))
 
     # 国内宏观日程窗口提示
     cn_cal_hints = _build_cn_macro_calendar_hints(cur)
@@ -1970,6 +2163,9 @@ def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None
                 ),
                 "turnover": f"{cn_total_amt:,.1f}亿",
                 "turnover_yi": round(cn_total_amt, 1),
+                "sh_close": round(sh_q.get("last", 0.0), 2),
+                "csi300_close": round(quotes.get("sh000300", {}).get("last", 0.0), 2),
+                "futures_basis": current_basis,
                 "breadth_str": breadth_real_str or f"{cn_stk_up}涨/{cn_stk_down}跌(样本)",
                 "style_str": f"1000-300 {style_1000_300:+.2f}%",
                 "style_1000_300": round(style_1000_300, 2),
@@ -2153,12 +2349,12 @@ def run_send(session_override: str | None = None) -> int:
     try:
         if sess_mode == "close" and snap and snap.get("cn") and not (meta.get("metrics") or {}).get("intraday_snapshot"):
             cn_sig, cn_focus = _extract_signal_and_focus(text_cn)
-            cn_entry = {**snap["cn"], "signal": cn_sig, "focus": cn_focus}
+            cn_entry = {**snap["cn"], "signal": cn_sig, "signal_color": classify_signal_color(cn_sig), "focus": cn_focus}
             saved = save_market_memory(
                 MARKET_MEMORY,
                 cn_entry,
                 id_field="date",
-                max_days=MAX_MEMORY_DAYS,
+                max_days=MAX_MEMORY_STORAGE,
                 key="cn",
                 sort_by_id=True,
             )

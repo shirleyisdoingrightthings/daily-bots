@@ -66,9 +66,11 @@ from bot_utils import (DEFAULT_BROWSER_UA, sanitize_html, with_retry, fetch_rss,
                        exa_enrich_enabled, exa_fetch_contents,
                        exa_search_fallback, exa_agent_verify_catalysts,
                        format_exa_catalyst_block)
-from quant_utils import (calc_bollinger_20, calc_hv20, calc_wilder_rsi,
-                         fetch_gtimg_kline_bars, load_market_memory,
-                         save_market_memory)
+from quant_utils import (calc_bollinger_20, calc_hv20, calc_hv60,
+                         calc_wilder_rsi, classify_signal_color,
+                         compute_us_regime_hint, fetch_gtimg_kline_bars,
+                         format_signal_calibration, format_vol_regime,
+                         load_market_memory, save_market_memory)
 
 LOG_FILE   = Path(__file__).parent / "logs" / "run.log"
 JSONL_FILE = Path(__file__).parent / "logs" / "run.jsonl"
@@ -93,6 +95,7 @@ LAST_SESSION = Path(__file__).parent / "logs" / ".last_session"
 # 跨日盘面状态记忆库（保留最近 5 个交易日的板块轮动、信号灯与关注方向，借鉴 claude-quickstarts State Store 设计）
 MARKET_MEMORY = Path(__file__).parent / "logs" / "market_memory.json"
 MAX_MEMORY_DAYS = 5
+MAX_MEMORY_STORAGE = 60
 # 个人分层自选股配置（本地私有，默认读取同目录 watchlist.json，已在 .gitignore 忽略；支持 WATCHLIST_FILE 覆盖）
 WATCHLIST_FILE = Path(os.getenv("WATCHLIST_FILE") or (Path(__file__).parent / "watchlist.json"))
 
@@ -137,9 +140,11 @@ CNBC_QUOTE_URL = (
 
 INDICES = [(".SPX", "标普500"), (".IXIC", "纳斯达克"),
            (".DJI", "道琼斯"), (".RUT", "罗素2000")]
-# 跨资产宏观与大宗指标（含 2Y/10Y 利率曲线与 VIX/VIX3M 波动率期限结构；XAU= 伦敦金与 @LCO.1 布油为 24h 实时报价）
-MACRO   = [("US2Y", "2年期美债"), ("US10Y", "10年期美债"), (".VIX", "VIX"), (".VIX3M", "VIX3M"),
-           (".DXY", "美元指数"), ("XAU=", "伦敦金(24h实时)"), ("@LCO.1", "布伦特原油(24h实时)")]
+# 跨资产宏观与大宗指标（含 2Y/10Y 利率曲线、10Y TIPS 实际利率、债市波动 MOVE、VIX/VIX3M 波动率期限结构；XAU= 伦敦金与 @LCO.1 布油/JPY= 美元兑日元为 24h 实时报价）
+MACRO   = [("US2Y", "2年期美债"), ("US10Y", "10年期美债"), ("US10YTIP", "10年期TIPS实际利率"),
+           (".MOVE", "债市波动MOVE"), (".VIX", "VIX"), (".VIX3M", "VIX3M"),
+           (".DXY", "美元指数"), ("JPY=", "美元/日元(24h实时)"),
+           ("XAU=", "伦敦金(24h实时)"), ("@LCO.1", "布伦特原油(24h实时)")]
 # 行业景气与久期中性信用风向标（SOXX 规避休市日 .SOX 归零 UNCH；IEI 为 3-7 年美债 ETF，HYG-IEI 剔除利率干扰）
 RISK_GAUGES = [("SOXX", "半导体ETF(SOXX)"), ("HYG", "高收益债(HYG)"), ("IEI", "中期美债(IEI)")]
 # 11 个 GICS 板块，用 SPDR 行业 ETF 代理
@@ -1158,6 +1163,7 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                     z_str = f" · Z={z_val:+.2f}σ"
 
             hv20 = _compute_hv20(closes)
+            hv60 = calc_hv60(closes)
             hv_str = ""
             if hv20 is not None and hv20 > 0:
                 if cnbc_sym == ".SPX" and vix_val is not None:
@@ -1165,6 +1171,9 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                     hv_str = f"HV20={hv20:.1f}% / VRP={vrp:+.1f}pt"
                 else:
                     hv_str = f"HV20={hv20:.1f}%"
+                vr_str = format_vol_regime(hv20, hv60)
+                if vr_str:
+                    hv_str = f"{hv_str} · {vr_str}"
 
             # 相对量比 RVOL：严格校验末根 K 线本身有有效成交量，杜绝零值前移错位
             rvol_str = ""
@@ -1476,10 +1485,11 @@ def _load_us_memory() -> list:
 
 
 def _format_us_memory_block() -> str:
-    rows = _load_us_memory()[-MAX_MEMORY_DAYS:]
+    all_rows = _load_us_memory()
+    rows = all_rows[-MAX_MEMORY_DAYS:]
     if not rows:
         return "暂无历史盘面记忆（今日为首日建档）"
-    lines = ["（写稿提示：请对比下方前几日盘面记忆，在板块轮动与核心叙事中点出某板块是“连续多日领涨/领跌”还是“单日高低切换反转”，并在信号灯与分析师观点中复盘前日关注方向与信号灯变化。）"]
+    lines = ["（写稿提示：请对比下方前几日盘面记忆，在板块轮动与核心叙事中点出某板块是“连续多日领涨/领跌”还是“单日高低切换反转”，并在信号灯与前日关注验证中复盘。）"]
     for r in rows:
         g_str = "、".join(r.get("top3_gainers", []))
         l_str = "、".join(r.get("top3_losers", []))
@@ -1488,6 +1498,7 @@ def _format_us_memory_block() -> str:
             f"  · 领涨Top3：{g_str} | 领跌Top3：{l_str}\n"
             f"  · 当日信号灯：{r.get('signal', '未知')} | 当日重点关注：{r.get('focus', '未知')}"
         )
+    lines.append(f"- {format_signal_calibration(all_rows, close_field='spx_close', id_field='session')}")
     return "\n".join(lines)
 
 
@@ -1496,10 +1507,15 @@ def _extract_us_signal_and_focus(report_text: str) -> tuple:
     sig, focus = "未知", "未知"
     for raw_line in clean.splitlines():
         line = raw_line.strip().lstrip("·•- ")
-        if line.startswith(("信号灯状态", "美股信号灯", "信号灯与")):
-            sig = re.sub(r"^[^：:]+[：:]\s*", "", line)[:90]
-        elif "重点关注" in line[:16] or "相对强弱关注" in line[:16] or line.startswith("关注方向"):
-            focus = re.sub(r"^[^：:]+[：:]\s*", "", line)[:110]
+        line_no_em = re.sub(r"^(?:[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F\s])+", "", line).strip()
+        if line_no_em.startswith(("信号灯状态", "美股信号灯", "信号灯与")):
+            sig = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:90]
+        elif (
+            line_no_em.startswith(("相对强弱关注", "前日关注验证", "观察清单", "风险观察", "重点关注", "关注方向"))
+            or "重点关注" in line_no_em[:16]
+            or "前日关注" in line_no_em[:16]
+        ):
+            focus = re.sub(r"^[^：:]+[：:]\s*", "", line_no_em)[:110]
     return sig, focus
 
 
@@ -1860,18 +1876,20 @@ def build_context(data: dict) -> str:
     sess_str = data.get("session") or ""
     y2 = _num((q.get("US2Y") or {}).get("last"))
     y10 = _num((q.get("US10Y") or {}).get("last"))
+    y10_tip = _num((q.get("US10YTIP") or {}).get("last"))
     spread_2s10s = f" | 2s10s利差 {(y10 - y2) * 100:+.1f}bp" if (y2 is not None and y10 is not None) else ""
+    bei_str = f" | 10Y盈亏平衡通胀(BEI) {y10 - y10_tip:.2f}%" if (y10 is not None and y10_tip is not None) else ""
     vix_l, vix_disp = _resolve_session_vix(q, sess_str)
     vix3m_q = q.get(".VIX3M") or {}
     vix3m_date = str(vix3m_q.get("last_time") or "")[:10]
     vix3m_l = _num(vix3m_q.get("last"))
     if sess_str and vix3m_date and vix3m_date > sess_str:
         vix3m_l = _num(vix3m_q.get("previous_day_closing")) or vix3m_l
+    vix_ratio_val = (vix_l / vix3m_l) if (vix_l and vix3m_l and vix3m_l > 0) else None
     vix_term = ""
-    if vix_l and vix3m_l and vix3m_l > 0:
-        ratio = vix_l / vix3m_l
-        t_lbl = "倒挂/Backwardation(短期恐慌极值)" if ratio >= 1.0 else "升水/Contango(常态)"
-        vix_term = f" | VIX/VIX3M={ratio:.2f}({t_lbl})"
+    if vix_ratio_val is not None:
+        t_lbl = "倒挂/Backwardation(短期恐慌极值)" if vix_ratio_val >= 1.0 else "升水/Contango(常态)"
+        vix_term = f" | VIX/VIX3M={vix_ratio_val:.2f}({t_lbl})"
 
     bjt_ts = datetime.now().strftime("%H:%M BJT")
     mac_parts = []
@@ -1881,7 +1899,7 @@ def build_context(data: dict) -> str:
         else:
             mac_parts.append(f"{name} {fmt_quote(q.get(sym))}")
     mac = " | ".join(mac_parts)
-    core_cross = f"{mac}{spread_2s10s}{vix_term} | 比特币(24h实时) {cp.get('BTC', '未知')}（24h资产抓取于 {bjt_ts}）"
+    core_cross = f"{mac}{spread_2s10s}{bei_str}{vix_term} | 比特币(24h实时) {cp.get('BTC', '未知')}（24h资产抓取于 {bjt_ts}）"
 
     # 板块按涨跌幅排序，让写稿时一眼看出轮动方向
     sec_rows = []
@@ -1971,10 +1989,11 @@ def build_context(data: dict) -> str:
     hyg_pct = _pct(q.get("HYG") or {})
     iei_pct = _pct(q.get("IEI") or {})
     credit_dn_str = ""
+    hyg_iei_diff: float | None = None
     if hyg_pct is not None and iei_pct is not None:
-        ex_c = hyg_pct - iei_pct
-        c_lbl = "信用利差收窄" if ex_c > 0.05 else ("信用利差走阔" if ex_c < -0.05 else "信用利差走平")
-        credit_dn_str = f" | 久期中性信用代理(HYG-IEI) {ex_c:+.2f}% ({c_lbl})"
+        hyg_iei_diff = hyg_pct - iei_pct
+        c_lbl = "信用利差收窄" if hyg_iei_diff > 0.05 else ("信用利差走阔" if hyg_iei_diff < -0.05 else "信用利差走平")
+        credit_dn_str = f" | 久期中性信用代理(HYG-IEI) {hyg_iei_diff:+.2f}% ({c_lbl})"
     risk_str = " | ".join(f"{name}: {fmt_quote(q.get(sym))}" for sym, name in RISK_GAUGES) + credit_dn_str
 
     ma_trends = data.get("ma_trends") or {}
@@ -1983,9 +2002,25 @@ def build_context(data: dict) -> str:
         for sym, _ in INDICES if ma_trends.get(sym) and sym in _US_MA_MAP
     ) or "均线与波动率数据暂缺"
 
+    def _above_ma200_flag(ma_text: str) -> bool | None:
+        if "年线上方" in ma_text:
+            return True
+        if "跌破年线" in ma_text:
+            return False
+        return None
+
     # 均衡全行业市场宽度（11大板块 + 30只跨全行业核心权重 + RSP-SPX + RUT-SPX + 久期中性信用）
     sec_up = sum(1 for _, _, _, v in sec_rows if v is not None and v > 0)
     sec_down = sum(1 for _, _, _, v in sec_rows if v is not None and v < 0)
+    us_regime_hint = compute_us_regime_hint(
+        spx_above_ma200=_above_ma200_flag(ma_trends.get(".SPX", "")),
+        ixic_above_ma200=_above_ma200_flag(ma_trends.get(".IXIC", "")),
+        vix_ratio=vix_ratio_val,
+        vix_val=vix_l,
+        hyg_iei=hyg_iei_diff,
+        sec_up=sec_up,
+        sec_total=len(valid_secs),
+    )
     b30_vals = [_pct(q.get(sym) or {}) for sym in CORE_BREADTH_30]
     b30_up = sum(1 for v in b30_vals if v is not None and v > 0)
     b30_down = sum(1 for v in b30_vals if v is not None and v < 0)
@@ -1993,7 +2028,8 @@ def build_context(data: dict) -> str:
         f"11大GICS板块：{sec_up} 涨 {sec_down} 跌 | "
         f"30只全行业均衡权重：{b30_up} 涨 {b30_down} 跌 | "
         f"等权标普(RSP)：{fmt_quote(rsp)}{spread_str}{rut_spread_str}\n"
-        f"行业与久期中性信用风向标：{risk_str}"
+        f"行业与久期中性信用风向标：{risk_str}\n"
+        f"客观状态灯锚点（脚本预计算）：{us_regime_hint}"
     )
 
     perp_parts = []
@@ -2119,6 +2155,7 @@ def run_fetch() -> int:
     spx_q, ixic_q, dji_q = q.get(".SPX", {}), q.get(".IXIC", {}), q.get(".DJI", {})
     snapshot = {
         "session": sess,
+        "spx_close": _num(spx_q.get("last")),
         "indices": (
             f"标普 {spx_q.get('last','?')}({spx_q.get('change_pct','?')}) | "
             f"纳指 {ixic_q.get('last','?')}({ixic_q.get('change_pct','?')}) | "
@@ -2260,9 +2297,9 @@ def run_send() -> int:
         snap = meta.get("snapshot") or {}
         if snap.get("session"):
             sig, focus = _extract_us_signal_and_focus(market)
-            entry = {**snap, "signal": sig, "focus": focus}
+            entry = {**snap, "signal": sig, "signal_color": classify_signal_color(sig), "focus": focus}
             saved = save_market_memory(
-                MARKET_MEMORY, entry, id_field="session", max_days=MAX_MEMORY_DAYS
+                MARKET_MEMORY, entry, id_field="session", max_days=MAX_MEMORY_STORAGE
             )
             print(f"  ✓ 已更新美股跨日盘面状态记忆库（保留最近 {len(saved)} 个交易日）",
                   file=sys.stderr)

@@ -412,6 +412,7 @@ class TestAShareFetchCharacterization(unittest.TestCase):
                 patch.object(asr, "fetch_eastmoney_breadth_and_limits", return_value=fake_breadth),
                 patch.object(asr, "fetch_eastmoney_sectors_top3", return_value=None),
                 patch.object(asr, "fetch_eastmoney_turnover_history", return_value=fake_turn),
+                patch.object(asr, "fetch_cn_margin_balance", return_value={}),
                 patch.object(asr, "fetch_ma_trend_detail", return_value=fake_ma),
                 patch.object(asr, "fetch_sina_telegraph", return_value=fake_tele),
                 patch.object(asr, "exa_enrich_enabled", return_value=False),

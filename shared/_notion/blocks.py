@@ -29,7 +29,7 @@ from _notion.tables import (
     _split_watchlist_row,
 )
 
-_H2_PREFIXES = ("🚀", "🔥", "❄️", "⚡", "🔭", "🎯", "📰", "🔧", "一、", "二、", "三、", "四、")
+_H2_PREFIXES = ("🚀", "🔥", "❄️", "⚡", "🔭", "🎯", "🚦", "📰", "🔧", "一、", "二、", "三、", "四、")
 
 
 def _is_standalone_headline_link(line: str) -> bool:
@@ -57,7 +57,7 @@ def _is_news_headline_line(line: str) -> bool:
     plain = re.sub(r"^#{1,3}\s*", "", _strip_tags_plain(s)).strip()
     if not plain or len(plain) > 160:
         return False
-    if plain.startswith(("⭐", "📄", "⚡", "📋", "📊", "🌅", "🇨🇳", "🐙", "🔥", "❄️", "🔭", "🎯", "📎", "🚀", "📰", "🧭", "📐", "📈", "💰", "🌡", "🪙", "🇺🇸", "🌍", "·", "•", "-", "30秒速览")):
+    if plain.startswith(("⭐", "📄", "⚡", "📋", "📊", "🌅", "🇨🇳", "🐙", "🔥", "❄️", "🔭", "🎯", "🚦", "📎", "🚀", "📰", "🧭", "📐", "📈", "💰", "🌡", "🪙", "🇺🇸", "🌍", "·", "•", "-", "30秒速览")):
         return False
     if s.startswith("## "):
         return True
@@ -420,7 +420,7 @@ def convert_to_blocks(
             blocks.extend(wl_blocks)
             continue
 
-        if (is_a_share or (is_us and not in_us_news)) and plain_clean.startswith("🎯") and not re.match(r"^(?:-\s+|[·•●▪]\s*)", line):
+        if (is_a_share or (is_us and not in_us_news)) and plain_clean.startswith(("🎯", "🚦")) and not re.match(r"^(?:-\s+|[·•●▪]\s*)", line):
             in_sector_section = False
             h2_txt = plain_no_b if (line.startswith("<b>") and line.endswith("</b>") and line.count("<b>") == 1) else re.sub(r"^#{1,3}\s*", "", line).strip()
             blocks.append(_h_block(2, h2_txt))
@@ -459,7 +459,7 @@ def convert_to_blocks(
             if is_a_share or (is_us and not in_us_news):
                 if h2_plain.startswith(("🔥", "❄️")):
                     in_sector_section = True
-                elif h2_plain.startswith(("🔭", "🎯", "⚡")):
+                elif h2_plain.startswith(("🔭", "🎯", "🚦", "⚡")):
                     in_sector_section = False
             blocks.append(_h_block(2, h2_txt))
             i += 1
@@ -494,7 +494,7 @@ def convert_to_blocks(
             if is_a_share or (is_us and not in_us_news):
                 if plain_no_b.startswith(("🔥", "❄️")) or (is_a_share and plain_no_b.startswith("⚡") and "看点" in plain_no_b):
                     in_sector_section = True
-                elif plain_no_b.startswith(("🔭", "🎯", "⚡")):
+                elif plain_no_b.startswith(("🔭", "🎯", "🚦", "⚡")):
                     in_sector_section = False
             blocks.append(_h_block(2, plain_no_b))
             i += 1

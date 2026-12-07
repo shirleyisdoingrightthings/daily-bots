@@ -390,3 +390,41 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
         news_raw = term.format_raw_context("us-news", us_ctx)
         self.assertTrue(news_raw.startswith("[原始英文标题] Story A"))
         self.assertNotIn("【核心跨资产指数】", news_raw)
+
+    def test_status_ruler_heading_filters_and_notion_compatibility(self):
+        import notion_archive as na
+
+        us_ruler = (
+            "<b>📊 美股收盘 &amp; 加密行情 · 2026-12-04</b>\n\n"
+            "📈 <b>核心指数</b>：标普 500 7,297 (-1.47%)\n\n"
+            "<b>🔭 盘面核心定性与主线</b>\n1. 主线。\n\n"
+            "<b>🚦 状态定档与观察标尺</b>\n"
+            "· <b>信号灯与 Regime</b>：🔴 防守观察 — 失守年线\n"
+            "· <b>👀 前日关注验证 &amp; 🚨 风险观察清单</b>：电力回落\n\n"
+            "<b>🔥 领涨/抗跌 Top 3 板块 &amp; ❄️ 领跌 Top 3 板块</b>\n"
+            "<b>1. 医疗 (XLV) (+1.57%)</b>\n· <b>领涨 Top 3</b>：LLY\n· <b>驱动催化</b>：创新日\n"
+        )
+        us_short = term.filter_report_sections(us_ruler, "us", full=False)
+        self.assertNotIn("状态定档与观察标尺", us_short)
+        self.assertIn("状态定档与观察标尺", term.filter_report_sections(us_ruler, "us", full=True))
+        self.assertEqual(na.extract_market_signal(us_ruler, source="🗽 美股与加密"), "🔴 防守承压")
+
+        cn_ruler = (
+            "<b>🇨🇳 A股收盘复盘 · 2026-12-07</b>\n\n"
+            "📊 <b>核心指数</b>：上证 3618\n\n"
+            "<b>🔭 盘面核心定性与主线</b>\n1. 主线。\n\n"
+            "<b>🚦 状态定档与观察标尺（周二 12-08）</b>\n"
+            "· <b>信号灯与 Regime</b>：🟡 震荡分化 — 缩量回踩\n\n"
+            "<b>🔥 领涨 Top 3 主线 &amp; ❄️ 领跌 Top 3 主线</b>\n"
+            "<b>1. 银行 (+1.0%)</b>\n· <b>领涨 Top 3</b>：建行\n· <b>催化分层</b>：护盘\n"
+        )
+        cn_short = term.filter_report_sections(cn_ruler, "cn-close", full=False)
+        self.assertNotIn("状态定档与观察标尺", cn_short)
+        self.assertIn("状态定档与观察标尺", term.filter_report_sections(cn_ruler, "cn-close", full=True))
+        self.assertEqual(na.extract_market_signal(cn_ruler, source="🇨🇳 A股"), "🟡 震荡分化")
+        blks = na.convert_to_blocks(cn_ruler, source="🇨🇳 A股")
+        h2_texts = [
+            "".join(rt["text"]["content"] for rt in b["heading_2"]["rich_text"])
+            for b in blks if b.get("type") == "heading_2"
+        ]
+        self.assertTrue(any("🚦 状态定档与观察标尺" in h for h in h2_texts))

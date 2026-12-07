@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -387,26 +387,32 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             )
 
             buf = io.StringIO()
-            with patch.object(asr, "BASE", tdir), \
-                 patch.object(asr, "LOG_FILE", logs / "run.log"), \
-                 patch.object(asr, "JSONL_FILE", logs / "run.jsonl"), \
-                 patch.object(asr, "FETCH_META", logs / "fetch_meta.json"), \
-                 patch.object(asr, "LAST_CONTEXT", logs / "last_context.txt"), \
-                 patch.object(asr, "MARKET_MEMORY", logs / "market_memory.json"), \
-                 patch.object(asr, "ARCHIVE_DIR", logs / "archive"), \
-                 patch.object(asr, "US_BOT_DIR", tdir / "us_bot"), \
-                 patch.object(asr, "write_log", MagicMock()), \
-                 patch.object(asr, "fetch_gtimg_quotes", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_sina_macro_and_futures", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_btc_realtime", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_eastmoney_breadth_and_limits", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_eastmoney_sectors_top3", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_eastmoney_turnover_history", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_ma_trend_detail", side_effect=AssertionError("network must not be called")), \
-                 patch.object(asr, "fetch_sina_telegraph", side_effect=AssertionError("network must not be called")), \
-                 patch.dict(os.environ, {"FORCE_RUN": "1"}), \
-                 redirect_stdout(buf):
-                rc = asr.run_render("premarket")
+            patches = [
+                patch.object(asr, "BASE", tdir),
+                patch.object(asr, "LOG_FILE", logs / "run.log"),
+                patch.object(asr, "JSONL_FILE", logs / "run.jsonl"),
+                patch.object(asr, "FETCH_META", logs / "fetch_meta.json"),
+                patch.object(asr, "LAST_CONTEXT", logs / "last_context.txt"),
+                patch.object(asr, "MARKET_MEMORY", logs / "market_memory.json"),
+                patch.object(asr, "ARCHIVE_DIR", logs / "archive"),
+                patch.object(asr, "US_BOT_DIR", tdir / "us_bot"),
+                patch.object(asr, "write_log", MagicMock()),
+                patch.object(asr, "fetch_gtimg_quotes", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_sina_macro_and_futures", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_btc_realtime", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_eastmoney_breadth_and_limits", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_eastmoney_sectors_top3", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_eastmoney_turnover_history", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_cn_margin_balance", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_ma_trend_detail", side_effect=AssertionError("network must not be called")),
+                patch.object(asr, "fetch_sina_telegraph", side_effect=AssertionError("network must not be called")),
+                patch.dict(os.environ, {"FORCE_RUN": "1"}),
+            ]
+            with ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                with redirect_stdout(buf):
+                    rc = asr.run_render("premarket")
 
             self.assertEqual(rc, 0)
             self.assertIn("=== FETCH_PREMARKET_OK ===", buf.getvalue())
