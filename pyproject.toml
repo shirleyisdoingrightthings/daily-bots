@@ -1,7 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "daily-bots"
 version = "1.0.0"
 requires-python = ">=3.9"
+dependencies = [
+    "requests>=2.32.4",
+    "feedparser>=6.0.11",
+]
+
+[project.scripts]
+dbot = "run:main"
+
+[tool.setuptools]
+py-modules = ["run"]
 
 [tool.ruff]
 target-version = "py39"

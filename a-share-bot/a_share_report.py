@@ -2078,8 +2078,9 @@ def run_send(session_override: str | None = None) -> int:
         print(f"今天 A 股 {sess_mode} 场次已成功运行过，跳过发送。如需强制请设置 FORCE_RUN=1。", file=sys.stderr)
         return 0
 
+    local_only = os.getenv("BOT_LOCAL_ONLY", "").strip() == "1"
     webhook = os.getenv("FEISHU_WEBHOOK_CN", "") or FEISHU_WEBHOOK_CN
-    if not webhook:
+    if not local_only and not webhook:
         write_log("FAIL", f"缺少 FEISHU_WEBHOOK_CN 环境变量（{sess_mode}），拒绝回退至其他群", metrics={"session": sess_mode})
         return 1
 
@@ -2132,19 +2133,22 @@ def run_send(session_override: str | None = None) -> int:
         return 1
 
     clean_cn = sanitize_html(text_cn)
-    print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
-    secret_cn = os.getenv("FEISHU_SECRET_CN", "")
-    with delivery_part(sess_mode):
-        sent_cn = send_with_pending(
-            clean_cn,
-            save_pending=save_pending,
-            send=lambda report: send_feishu(report, webhook, secret=secret_cn),
-            cache_file=CACHE_FILE,
-            on_error=lambda err: write_log("FAIL", f"{err} ({sess_mode})", metrics={"session": sess_mode}),
-        )
-    if sent_cn is None:
-        return 1
-    print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
+    if local_only:
+        print("📄 本地归档模式（--local-only），跳过飞书推送...", file=sys.stderr)
+    else:
+        print("📨 正在推送《🇨🇳 A股报告》至 A 股飞书机器人...", file=sys.stderr)
+        secret_cn = os.getenv("FEISHU_SECRET_CN", "")
+        with delivery_part(sess_mode):
+            sent_cn = send_with_pending(
+                clean_cn,
+                save_pending=save_pending,
+                send=lambda report: send_feishu(report, webhook, secret=secret_cn),
+                cache_file=CACHE_FILE,
+                on_error=lambda err: write_log("FAIL", f"{err} ({sess_mode})", metrics={"session": sess_mode}),
+            )
+        if sent_cn is None:
+            return 1
+        print(f"  ✓ A股推送成功（{sent_cn} 条）", file=sys.stderr)
 
     try:
         if sess_mode == "close" and snap and snap.get("cn") and not (meta.get("metrics") or {}).get("intraday_snapshot"):
@@ -2169,14 +2173,25 @@ def run_send(session_override: str | None = None) -> int:
         archive_dir=ARCHIVE_DIR,
         archive_filename=f"{doc_date}_{sess_mode}.txt",
         report_type=rtype,
+        skip_notion_if_unconfigured=local_only,
     )
     notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time.time() - t0, 1)
+    log_status_label = "本地归档成功（--local-only，跳过飞书）" if local_only else "飞书推送成功"
+    final_metrics = {
+        **(meta.get("metrics") or {}),
+        "session": sess_mode,
+        **notion_meta,
+        "duration_s": duration,
+        "cn_chars": len(text_cn),
+    }
+    if local_only:
+        final_metrics["local_only"] = True
     write_log(
         "OK",
-        f"A股({len(text_cn)}字) 飞书推送成功 ({sess_mode}){notion_tag}",
-        metrics={**(meta.get("metrics") or {}), "session": sess_mode, **notion_meta, "duration_s": duration, "cn_chars": len(text_cn)},
+        f"A股({len(text_cn)}字) {log_status_label} ({sess_mode}){notion_tag}",
+        metrics=final_metrics,
     )
     return 0
 

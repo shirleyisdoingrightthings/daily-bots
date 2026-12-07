@@ -56,6 +56,7 @@ def archive_and_sync_notion(
     report_type: str = "日报",
     title_override: str | None = None,
     async_notion: bool | None = None,
+    skip_notion_if_unconfigured: bool = False,
 ) -> dict:
     """落盘本地归档并同步至 Notion 数据库，返回可合入 run.jsonl 的状态指标。"""
     os_mod = bu_attr("os", os)
@@ -81,6 +82,20 @@ def archive_and_sync_notion(
                 print(f"  [WARN] 过期日志/归档清理失败（不影响发稿）: {e}", file=sys.stderr)
         except Exception as e:
             print(f"  [WARN] 本地归档写入失败: {e}", file=sys.stderr)
+
+    if skip_notion_if_unconfigured:
+        try:
+            from notion_archive import get_notion_api_key, get_notion_database_id
+            has_notion_cfg = bool(get_notion_api_key() and get_notion_database_id())
+        except Exception:
+            has_notion_cfg = False
+        if not has_notion_cfg:
+            return {
+                "archive_path": str(archive_path) if archive_path else "",
+                "notion_ok": None,
+                "notion_skipped": True,
+                "notion_date": date_str,
+            }
 
     attempt = uuid.uuid4().hex
     if archive_path is not None:
@@ -164,6 +179,8 @@ def archive_and_sync_notion(
 
 
 def notion_log_tag(meta: dict) -> str:
+    if meta.get("notion_skipped"):
+        return " | 本地归档"
     if meta.get("notion_attempt"):
         return " | Notion ⏳"
     return " | Notion ✓" if meta.get("notion_ok") else " | Notion ⚠️"
@@ -178,13 +195,15 @@ def validate_draft_freshness_and_identity(
     expected_title_markers: tuple[str, ...] = (),
     expected_date: str | None = None,
     require_hrefs: bool = True,
+    require_webhook: bool = True,
 ) -> tuple[bool, str]:
     """发稿前硬闸门：校验 webhook 非空、草稿新鲜度（mtime >= fetch_meta 且日期匹配）、标题身份与基础链接。"""
     os_mod = bu_attr("os", os)
     dt_cls = bu_attr("datetime", datetime)
-    hook = (webhook or os_mod.getenv(FEISHU_WEBHOOK_ENV, "")).strip()
-    if not hook.startswith("http"):
-        return False, f"未配置飞书 webhook（环境变量 {FEISHU_WEBHOOK_ENV}），拒绝发送"
+    if require_webhook:
+        hook = (webhook or os_mod.getenv(FEISHU_WEBHOOK_ENV, "")).strip()
+        if not hook.startswith("http"):
+            return False, f"未配置飞书 webhook（环境变量 {FEISHU_WEBHOOK_ENV}），拒绝发送"
 
     if expected_title_markers:
         first_chunk = "\n".join((report_text or "").splitlines()[:5])
@@ -314,6 +333,7 @@ def deliver_report(
     now_fn=None,
 ) -> int:
     """单份稿件统一发稿流水线：幂等检查 → 新鲜度与链接闸门 → 推飞书 → 去重/账本/钩子 → 归档 Notion → 写日志。"""
+    os_mod = bu_attr("os", os)
     time_mod = bu_attr("time", time)
     dt_cls = bu_attr("datetime", datetime)
     t0 = time_mod.time()
@@ -334,16 +354,23 @@ def deliver_report(
 
     report = bu_attr("sanitize_html", sanitize_html)(report)
 
+    local_only = os_mod.getenv("BOT_LOCAL_ONLY", "").strip() == "1"
+
     _validate = validate_draft_fn or bu_attr(
         "validate_draft_freshness_and_identity", validate_draft_freshness_and_identity
     )
+    validate_kwargs = {
+        "fetch_meta_path": Path(fetch_meta),
+        "webhook": webhook,
+        "expected_title_markers": expected_title_markers,
+        "require_hrefs": require_hrefs,
+    }
+    if local_only and validate_draft_fn is None:
+        validate_kwargs["require_webhook"] = False
     ok_gate, gate_err = _validate(
         draft_path,
         report,
-        fetch_meta_path=Path(fetch_meta),
-        webhook=webhook,
-        expected_title_markers=expected_title_markers,
-        require_hrefs=require_hrefs,
+        **validate_kwargs,
     )
     if not ok_gate:
         write_log("FAIL", gate_err)
@@ -359,20 +386,24 @@ def deliver_report(
         )
         return 1
 
-    print("📨 推送到飞书...", file=sys.stderr)
-    _send_feishu = bu_attr("send_feishu", send_feishu)
-    _send = send_feishu_fn or (lambda txt: _send_feishu(txt, webhook))
+    if local_only:
+        print("📄 本地归档模式（--local-only），跳过飞书推送...", file=sys.stderr)
+        sent = 0
+    else:
+        print("📨 推送到飞书...", file=sys.stderr)
+        _send_feishu = bu_attr("send_feishu", send_feishu)
+        _send = send_feishu_fn or (lambda txt: _send_feishu(txt, webhook))
 
-    def log_send_error(err: str) -> None:
-        write_log("FAIL", err)
-        print(f"  ✗ {err}", file=sys.stderr)
+        def log_send_error(err: str) -> None:
+            write_log("FAIL", err)
+            print(f"  ✗ {err}", file=sys.stderr)
 
-    sent = send_with_pending(
-        report, save_pending=save_pending, send=_send, cache_file=cache_file, on_error=log_send_error,
-    )
-    if sent is None:
-        return 1
-    print(f"  ✓ 推送成功（{sent} 条）", file=sys.stderr)
+        sent = send_with_pending(
+            report, save_pending=save_pending, send=_send, cache_file=cache_file, on_error=log_send_error,
+        )
+        if sent is None:
+            return 1
+        print(f"  ✓ 推送成功（{sent} 条）", file=sys.stderr)
 
     try:
         meta = json.loads(Path(fetch_meta).read_text(encoding="utf-8"))
@@ -413,13 +444,18 @@ def deliver_report(
 
     resolved_type = report_type(meta) if callable(report_type) else report_type
     _archive = archive_and_sync_notion_fn or bu_attr("archive_and_sync_notion", archive_and_sync_notion)
+    archive_kwargs = {
+        "date_str": doc_date,
+        "archive_dir": archive_dir or (draft_path.parent / "archive"),
+        "archive_filename": f"{doc_date}.txt",
+        "report_type": resolved_type,
+    }
+    if local_only and archive_and_sync_notion_fn is None:
+        archive_kwargs["skip_notion_if_unconfigured"] = True
     notion_meta = _archive(
         report,
         source_name,
-        date_str=doc_date,
-        archive_dir=archive_dir or (draft_path.parent / "archive"),
-        archive_filename=f"{doc_date}.txt",
-        report_type=resolved_type,
+        **archive_kwargs,
     )
     notion_tag = notion_log_tag(notion_meta)
 
@@ -438,14 +474,17 @@ def deliver_report(
         "duration_s": duration,
         "report_chars": len(report),
     }
+    if local_only:
+        final_metrics["local_only"] = True
     if require_x_links:
         final_metrics["x_links"] = len(x_links)
 
     x_part = f" / {len(x_links)} 条{link_label}" if require_x_links else ""
+    delivery_status = "本地归档成功（--local-only，跳过飞书" if local_only else f"飞书推送成功（{sent} 条"
     write_log(
         "OK",
-        f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功"
-        f"（{sent} 条 / {len(report)}字{x_part}）{notion_tag}",
+        f"AI写稿 → {meta.get('log_summary', '')} → {delivery_status}"
+        f" / {len(report)}字{x_part}）{notion_tag}",
         metrics=final_metrics,
     )
     return 0

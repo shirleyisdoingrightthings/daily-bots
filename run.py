@@ -1,35 +1,35 @@
 #!/usr/bin/env python3
 """
-run.py — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容）。
+run.py / dbot — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容）。
 
-取代零散的 *.sh 包装脚本，统一负责：
-1. 按优先级加载凭据（Shell 环境变量 > Bot 局部 .env > 可选 macOS LaunchAgent plist > shared/.env > 根目录 .env）
-2. 执行各 Bot 的 fetch / raw-fetch / render / send / archive-only / test-list 及链式并行 prefetch
-3. 跨平台健康检查与 Level 1 瞬时故障重发兜底（health / chain-health）
-4. Notion 漏归档补同步（reconcile）与滚动日志清理（prune-logs）
+既支持原有定时调度接口（fetch / raw-fetch / render / send / health / reconcile / prune-logs），
+也支持零飞书/零 Notion 的 `dbot` 终端快捷指令与 `doctor` 环境自检：
+  dbot us [--fresh|--raw|--full]     美股核心数据、定性与主线、领涨/领跌 Top 3
+  dbot us-news | fin                美股要闻（4–5 星精选）
+  dbot cn [-pre|-close]             A 股开盘前瞻 / 收盘复盘（默认隐藏交易台风控）
+  dbot ai                           AI 产业日报
+  dbot x | builder                  X 热点 & AI Builder
+  dbot gh                           GitHub 今日新星榜（--all 附熟面孔）
+  dbot hn                           Hacker News 热榜 Top 8
+  dbot gh-hn                        GitHub & HN 完整合刊
+  dbot market | today               市场联播 / 今日全览
+  dbot status                       5 个 Bot 今日运行与归档状态总览
+  dbot doctor [--online]            分层检查抓取、写稿、飞书与 Notion 配置
 
-常用示例：
+原有定时调度用法：
   python3 run.py list
-  python3 run.py prefetch ai-daily
-  python3 run.py prefetch morning-catchup
-  python3 run.py render ai-builder
-  python3 run.py render github-hn
-  python3 run.py render a-share premarket
-  python3 run.py ai-news fetch
-  python3 run.py ai-news send [--async-notion]
-  python3 run.py ai-builder fetch
-  python3 run.py github-hn fetch --since daily
-  python3 run.py us-stock fetch
-  python3 run.py a-share fetch --session premarket
-  python3 run.py health ai-news
-  python3 run.py chain-health
-  python3 run.py reconcile --dry-run
-  python3 run.py prune-logs --dry-run
+  python3 run.py prefetch <ai-daily|morning-catchup>
+  python3 run.py render <bot>
+  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [--async-notion] [--local-only] [--stdout]
+  python3 run.py health <bot> | chain-health
+  python3 run.py reconcile [--dry-run] | prune-logs [--dry-run]
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import subprocess
 import sys
@@ -44,11 +44,25 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(os.getenv("DAILY_BOTS_HOME") or Path(__file__).resolve().parent).expanduser().resolve()
 SHARED_DIR = REPO_ROOT / "shared"
 if str(SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(SHARED_DIR))
 
+from _bot_core.runtime import atomic_write_text  # noqa: E402
+from _bot_core.terminal import (  # noqa: E402
+    ALL_SHORTCUT_COMMANDS,
+    SINGLE_VIEW_SPECS,
+    draft_with_backend,
+    filter_report_sections,
+    find_report_text,
+    format_raw_context,
+    format_status_table,
+    render_html_for_terminal,
+    resolve_view,
+    run_doctor,
+    should_use_color,
+)
 from bot_registry import (  # noqa: E402
     AI_CHAIN_ORDER,
     BOTS,
@@ -117,25 +131,44 @@ def _prepare_bot_invocation(
     env.setdefault("PYTHONUTF8", "1")
     raw_extra = list(extra_args or [])
     async_notion = False
+    local_only = False
     cleaned_extra: list[str] = []
     for tok in raw_extra:
         if tok == "--async-notion":
             async_notion = True
+        elif tok == "--local-only":
+            local_only = True
+        elif tok == "--stdout":
+            continue
         else:
             cleaned_extra.append(tok)
     if async_notion:
         env["BOT_ASYNC_NOTION"] = "1"
+    if local_only:
+        env["BOT_LOCAL_ONLY"] = "1"
     py_exe = _resolve_python_exe(env)
     forwarded = _normalize_bot_extra_args(canon_key, mode, cleaned_extra)
     cmd = [py_exe, str(script_path), "--mode", mode, *forwarded]
     return canon_key, bot_dir, cmd, env
 
 
+def _draft_path_for_run(canon_key: str, bot_dir: Path, extra_args: list[str]) -> Path:
+    if canon_key == "a-share":
+        sess = "premarket" if "premarket" in extra_args else "close"
+        cand = bot_dir / "logs" / f"report_cn_{sess}.txt"
+        return cand if cand.is_file() else (bot_dir / "logs" / "report_cn.txt")
+    if canon_key == "us-stock":
+        return bot_dir / "logs" / "report_market.txt"
+    return bot_dir / "logs" / "report_draft.txt"
+
+
 def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
-    prepared = _prepare_bot_invocation(bot_key, mode, extra_args, repo_root=repo_root)
+    raw_extra = list(extra_args or [])
+    print_stdout = "--stdout" in raw_extra
+    prepared = _prepare_bot_invocation(bot_key, mode, raw_extra, repo_root=repo_root)
     if prepared is None:
         return 1
-    _, bot_dir, cmd, env = prepared
+    canon_key, bot_dir, cmd, env = prepared
     proc = subprocess.run(cmd, cwd=str(bot_dir), env=env)
     if mode == "send" and proc.returncode == 0:
         log_file = bot_dir / "logs" / "run.log"
@@ -146,6 +179,11 @@ def run_bot_mode(bot_key: str, mode: str, extra_args: list[str] | None = None, *
             ]
             if non_empty:
                 print(non_empty[-1])
+        if print_stdout:
+            draft_p = _draft_path_for_run(canon_key, bot_dir, raw_extra)
+            if draft_p.is_file():
+                use_color = should_use_color(False)
+                print(render_html_for_terminal(draft_p.read_text(encoding="utf-8"), color=use_color, hyperlinks=use_color))
     return proc.returncode
 
 
@@ -558,6 +596,210 @@ def run_prune_logs(
     return 0
 
 
+def _run_fetch_captured(
+    bot_key: str,
+    extra_args: list[str] | None = None,
+    *,
+    force_run: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> tuple[int, str, str]:
+    prepared = _prepare_bot_invocation(bot_key, "fetch", extra_args, repo_root=repo_root)
+    if prepared is None:
+        return 1, "", "找不到对应脚本"
+    _, bot_dir, cmd, env = prepared
+    if force_run:
+        env["FORCE_RUN"] = "1"
+    proc = subprocess.run(
+        cmd,
+        cwd=str(bot_dir),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return int(proc.returncode or 0), (proc.stdout or ""), (proc.stderr or "")
+
+
+def _draft_target_for_view(bot_dir: Path, view: str) -> Path:
+    if view == "us":
+        return bot_dir / "logs" / "report_market.txt"
+    if view == "us-news":
+        return bot_dir / "logs" / "report_news.txt"
+    if view == "cn-pre":
+        return bot_dir / "logs" / "report_cn_premarket.txt"
+    if view == "cn-close":
+        return bot_dir / "logs" / "report_cn_close.txt"
+    return bot_dir / "logs" / "report_draft.txt"
+
+
+def _normalize_view_flags(tokens: list[str]) -> list[str]:
+    out: list[str] = []
+    for tok in tokens:
+        if tok == "-pre":
+            out.append("--pre")
+        elif tok == "-close":
+            out.append("--close")
+        else:
+            out.append(tok)
+    return out
+
+
+def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_ROOT) -> int:
+    """执行 dbot 终端视图命令（支持已有归档秒看、--raw 零 LLM 实时快览与 --fresh 现场中文写稿）。"""
+    normalized = _normalize_view_flags(raw_flags)
+    p = argparse.ArgumentParser(prog=f"dbot {cmd}")
+    p.add_argument("--pre", action="store_true", help="查看或生成 A 股开盘前瞻")
+    p.add_argument("--close", action="store_true", help="查看或生成 A 股收盘复盘")
+    p.add_argument("--fresh", action="store_true", help="强制重新抓取并生成今日最新内容")
+    p.add_argument("--raw", action="store_true", help="零 LLM 直接输出实时原始行情、新闻标题或热榜")
+    p.add_argument("--full", action="store_true", help="显示完整版（含风控、焦点个股与自选明细）")
+    p.add_argument("--all", action="store_true", help="在 dbot gh 下额外包含持续霸榜熟面孔")
+    p.add_argument("--date", default=None, help="查看指定日期归档 (YYYY-MM-DD)")
+    p.add_argument("--plain", action="store_true", help="关闭 ANSI 配色与 OSC 8 链接，输出纯文本")
+    p.add_argument("--json", action="store_true", dest="as_json", help="输出结构化 JSON")
+    ns = p.parse_args(normalized)
+
+    if ns.pre and ns.close:
+        print("ERROR: --pre (-pre) 与 --close (-close) 不能同时指定", file=sys.stderr)
+        return 2
+
+    session_pref = "premarket" if ns.pre else ("close" if ns.close else "")
+    _, views = resolve_view(cmd, session=session_pref)
+    use_color = should_use_color(ns.plain)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+
+    records: list[dict] = []
+    rendered_blocks: list[str] = []
+    errors = 0
+
+    for view in views:
+        spec = SINGLE_VIEW_SPECS[view]
+        bot_key = spec["bot"]
+        bot_dir = repo_root / BOTS[bot_key]["dir"]
+        fetch_extra = ["--session", spec["session"]] if "session" in spec else []
+        ctx_file = bot_dir / "logs" / "last_context.txt"
+
+        if ns.raw:
+            need_fetch = ns.fresh or not ctx_file.is_file()
+            if not need_fetch:
+                try:
+                    mdate = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
+                    need_fetch = mdate != today_str
+                except OSError:
+                    need_fetch = True
+            if need_fetch:
+                rc, out, err = _run_fetch_captured(bot_key, fetch_extra, force_run=ns.fresh, repo_root=repo_root)
+                if "=== SKIP_PROXY ===" in out:
+                    print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
+                    errors += 1
+                    continue
+                if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                    if not ctx_file.is_file():
+                        print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
+                        continue
+                elif rc != 0 and not ctx_file.is_file():
+                    msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
+                    print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
+                    errors += 1
+                    continue
+            if not ctx_file.is_file():
+                print(f"[{view}] 暂无可用原始上下文", file=sys.stderr)
+                errors += 1
+                continue
+            raw_txt = format_raw_context(view, ctx_file.read_text(encoding="utf-8", errors="replace"))
+            records.append({"view": view, "bot": bot_key, "date": today_str, "note": "raw", "raw_html": "", "text": raw_txt})
+            hdr = f"=== {spec['label']} · 原始快览 ==="
+            rendered_blocks.append(f"{hdr}\n\n{raw_txt}")
+            continue
+
+        raw_html: str | None = None
+        info: dict[str, str] = {"bot": bot_key, "view": view, "date": ns.date or today_str, "note": ""}
+
+        if not ns.fresh:
+            raw_html, info = find_report_text(repo_root, view, date_str=ns.date)
+
+        env = _env_for_bot(BOTS[bot_key], repo_root)
+        has_drafter = bool((env.get("BOT_AGENT_CMD") or "").strip() or (env.get("BOT_LLM_API_KEY") or "").strip())
+
+        if (ns.fresh or (raw_html is None and ns.date is None and has_drafter)):
+            if not has_drafter:
+                print(
+                    f"[{view}] 现场生成中文稿件需要配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY；"
+                    f"若需零 API Key 看原始行情与热榜，请运行 `dbot {view} --raw`。",
+                    file=sys.stderr,
+                )
+                errors += 1
+                continue
+            rc, out, err = _run_fetch_captured(bot_key, fetch_extra, force_run=True, repo_root=repo_root)
+            if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
+                print(f"[{view}] 今日休市或无新交易日场次，跳过生成", file=sys.stderr)
+                continue
+            if "=== SKIP_PROXY ===" in out:
+                print(f"[{view}] 代理不可用，无法抓取", file=sys.stderr)
+                errors += 1
+                continue
+            if rc != 0 or not ctx_file.is_file():
+                msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
+                print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
+                errors += 1
+                continue
+            prompt_p = bot_dir / spec["prompt"]
+            prompt_text = prompt_p.read_text(encoding="utf-8") if prompt_p.is_file() else ""
+            ctx_text = ctx_file.read_text(encoding="utf-8", errors="replace")
+            try:
+                drafted = draft_with_backend(prompt_text, ctx_text, env)
+            except Exception as exc:
+                print(f"[{view}] {exc}", file=sys.stderr)
+                errors += 1
+                continue
+            draft_target = _draft_target_for_view(bot_dir, view)
+            atomic_write_text(draft_target, drafted + "\n")
+            raw_html = drafted
+            info = {"bot": bot_key, "view": view, "date": today_str, "source_file": str(draft_target), "note": "现场生成"}
+
+        if raw_html is None:
+            hint = f"日期 {ns.date}" if ns.date else "今日"
+            print(
+                f"[{view}] 未找到{hint}已生成稿件；可运行 `dbot {view} --raw` 秒看原始数据，"
+                f"或配置 BOT_AGENT_CMD / BOT_LLM_API_KEY 后运行 `dbot {view} --fresh`。",
+                file=sys.stderr,
+            )
+            errors += 1
+            continue
+
+        filtered = filter_report_sections(
+            raw_html,
+            view,
+            full=ns.full,
+            include_familiar=ns.all,
+        )
+        rendered = render_html_for_terminal(filtered, color=use_color, hyperlinks=use_color)
+        records.append({
+            "view": view,
+            "bot": bot_key,
+            "date": info.get("date", today_str),
+            "note": info.get("note", ""),
+            "raw_html": filtered,
+            "text": rendered,
+        })
+        note = info.get("note") or ""
+        if note and note != "今日草稿":
+            prefix = f"[{spec['label']} · {note}]\n"
+            rendered_blocks.append(prefix + rendered)
+        else:
+            rendered_blocks.append(rendered)
+
+    if ns.as_json:
+        print(json.dumps(records, ensure_ascii=False, indent=2))
+    elif rendered_blocks:
+        divider = "\n\n" + ("─" * 48) + "\n\n"
+        print(divider.join(rendered_blocks))
+
+    return 1 if (errors > 0 and not records) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
@@ -565,6 +807,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cmd = args[0]
+    cmd_low = cmd.lower()
+    is_shortcut = len(args) == 1 or args[1].startswith("-")
+    if is_shortcut and cmd_low in ALL_SHORTCUT_COMMANDS:
+        if cmd_low == "status":
+            p = argparse.ArgumentParser(prog="dbot status")
+            p.add_argument("--plain", action="store_true", help="关闭 ANSI 配色")
+            ns = p.parse_args(args[1:])
+            print(format_status_table(REPO_ROOT, color=should_use_color(ns.plain)))
+            return 0
+        if cmd_low == "doctor":
+            p = argparse.ArgumentParser(prog="dbot doctor")
+            p.add_argument("--online", action="store_true", help="额外执行在线代理、Notion Schema 与 X List 连通性检测")
+            ns = p.parse_args(args[1:])
+            return run_doctor(REPO_ROOT, online=ns.online)
+        return run_terminal_view(cmd_low, args[1:], repo_root=REPO_ROOT)
+
     if cmd == "list":
         print("Daily Bots — 5 Active Modules:")
         for key, spec in BOTS.items():
@@ -612,8 +870,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) < 2 or args[1] not in ("fetch", "raw-fetch", "render", "send", "archive-only", "test-list"):
         print(
             "Usage:\n"
-            "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [extra args...]\n"
-            "  python3 run.py <bot> send [--async-notion] [extra args...]\n"
+            "  dbot <us|us-news|fin|cn|cn-pre|cn-close|ai|x|builder|gh|hn|gh-hn|market|today> [--fresh|--raw|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
+            "  dbot cn <-pre|-close> | dbot status | dbot doctor [--online]\n"
+            "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [--async-notion] [--local-only] [--stdout]\n"
             f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}>\n"
             "  python3 run.py render <bot> [extra args...]\n"
             "  python3 run.py health <bot> [--session premarket|close]\n"

@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+BOTS_DIR = Path(__file__).resolve().parent.parent.parent
+SHARED_DIR = BOTS_DIR / "shared"
+if str(BOTS_DIR) not in sys.path:
+    sys.path.insert(0, str(BOTS_DIR))
+if str(SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(SHARED_DIR))
+
+import bot_utils  # noqa: E402
+import run as run_cli  # noqa: E402
+from _bot_core import terminal as term  # noqa: E402
+
+
+class TestTerminalRendererAndFilters(unittest.TestCase):
+    def test_render_html_for_terminal_ansi_osc8_and_plain(self):
+        sample = (
+            '<b>🔥 X 热点 &amp; AI Builder · 2026-12-07</b>\n\n'
+            '<b>1.</b> <a href="https://x.com/alice/status/123?a=1&amp;b=2"><b>Alice 发布工具</b></a>\n'
+            '正文引用 <a href="https://example.com/post">技术博客</a> 与 <b>重点词</b>。'
+        )
+        rich_out = term.render_html_for_terminal(sample, color=True, hyperlinks=True)
+        self.assertIn("\x1b]8;;https://x.com/alice/status/123?a=1&b=2\x1b\\", rich_out)
+        self.assertIn("Alice 发布工具", rich_out)
+        self.assertIn("&", rich_out)
+        self.assertNotIn("&amp;", rich_out)
+
+        plain_out = term.render_html_for_terminal(sample, color=False, hyperlinks=False)
+        self.assertNotIn("\x1b", plain_out)
+        self.assertIn("Alice 发布工具 (https://x.com/alice/status/123?a=1&b=2)", plain_out)
+        self.assertIn("技术博客 (https://example.com/post)", plain_out)
+        self.assertIn("重点词", plain_out)
+
+    def test_filter_report_sections_us_and_us_news(self):
+        combined = (
+            "<b>📊 美股收盘 &amp; 加密行情 · 2026-12-04</b>\n\n"
+            "📈 <b>核心指数</b>：标普 500 7,297 (-1.47%)\n"
+            "🧭 <b>宽度与信用</b>：11 大板块 5 涨 6 跌\n"
+            "🍰 <b>AI 自选股</b>：29 只 2 涨 27 跌\n\n"
+            "<b>🔭 盘面核心定性与主线</b>\n"
+            "1. 宏观主线说明。\n\n"
+            "<b>🎯 交易台风控与执行框架</b>\n"
+            "· 信号灯：防守\n\n"
+            "<b>🔥 领涨/抗跌 Top 3 板块 &amp; ❄️ 领跌 Top 3 板块</b>\n"
+            "<b>1. 医疗 (XLV) (+1.57%)</b>\n"
+            "· <b>领涨 Top 3</b>：LLY\n\n"
+            "<b>⚡ 焦点异动个股</b>\n"
+            "· NVDA (-4%)\n\n"
+            "<b>🍰 AI 自选股明细</b>\n"
+            "⚡ 能源层：CEG\n\n"
+            "---\n\n"
+            "<b>📋 美股要闻 · 2026-12-04</b>\n\n"
+            "<b>⚡ 30秒速览</b>\n"
+            "- 要闻一\n"
+        )
+        us_short = term.filter_report_sections(combined, "us", full=False)
+        self.assertIn("核心指数", us_short)
+        self.assertIn("盘面核心定性与主线", us_short)
+        self.assertIn("领涨/抗跌 Top 3", us_short)
+        self.assertIn("1. 医疗 (XLV)", us_short)
+        self.assertNotIn("交易台风控与执行框架", us_short)
+        self.assertNotIn("焦点异动个股", us_short)
+        self.assertNotIn("AI 自选股明细", us_short)
+        self.assertNotIn("美股要闻", us_short)
+
+        us_full = term.filter_report_sections(combined, "us", full=True)
+        self.assertIn("交易台风控与执行框架", us_full)
+        self.assertIn("AI 自选股明细", us_full)
+        self.assertNotIn("美股要闻", us_full)
+
+        news_only = term.filter_report_sections(combined, "us-news")
+        self.assertIn("📋 美股要闻", news_only)
+        self.assertIn("要闻一", news_only)
+        self.assertNotIn("核心指数", news_only)
+
+    def test_filter_report_sections_cn_pre_cn_close_and_github_hn(self):
+        cn_pre = (
+            "<b>🌅 🇨🇳 A股开盘前瞻 · 2026-12-07</b>\n\n"
+            "📊 <b>前日 A 股收盘</b>：上证 3,618\n\n"
+            "<b>🔭 盘前核心定性与早盘主线</b>\n"
+            "1. 定性。\n\n"
+            "<b>🎯 早盘交易台风控与 T+1 执行框架 (09:15–10:00)</b>\n"
+            "· 竞价纪律\n\n"
+            "<b>⚡ 开盘前瞻三大核心看点</b>\n"
+            "<b>1. 盘后至盘前国内政策与产业催化</b>\n"
+            "· 看点一\n"
+        )
+        pre_filtered = term.filter_report_sections(cn_pre, "cn-pre", full=False)
+        self.assertIn("盘前核心定性与早盘主线", pre_filtered)
+        self.assertIn("开盘前瞻三大核心看点", pre_filtered)
+        self.assertIn("盘后至盘前国内政策与产业催化", pre_filtered)
+        self.assertNotIn("早盘交易台风控与 T+1 执行框架", pre_filtered)
+        self.assertIn("早盘交易台风控与 T+1 执行框架", term.filter_report_sections(cn_pre, "cn-pre", full=True))
+
+        cn_close = (
+            "<b>🇨🇳 A股收盘复盘 · 2026-12-04</b>\n\n"
+            "📊 <b>核心指数</b>：上证 3618\n\n"
+            "<b>🔭 盘面核心定性与主线</b>\n"
+            "1. 主线。\n\n"
+            "<b>🎯 交易台风控与 T+1 执行框架 (下周一 12-07)</b>\n"
+            "· 防守位\n\n"
+            "<b>🔥 领涨 Top 3 主线 &amp; ❄️ 领跌 Top 3 主线</b>\n"
+            "1. 银行\n\n"
+            "<b>⚡ 焦点异动与盘外补充</b>\n"
+            "· 补充\n"
+        )
+        close_filtered = term.filter_report_sections(cn_close, "cn-close", full=False)
+        self.assertIn("盘面核心定性与主线", close_filtered)
+        self.assertIn("领涨 Top 3 主线", close_filtered)
+        self.assertIn("焦点异动与盘外补充", close_filtered)
+        self.assertNotIn("交易台风控与 T+1 执行框架", close_filtered)
+
+        gh_hn = (
+            "<b>🐙 GitHub Trending &amp; Hacker News 早报 · 2026-12-07</b>\n\n"
+            "<b>⚡ 30秒速览</b>\n- 速览\n\n"
+            "<b>🚀 一、GitHub 今日新星榜（Daily 新面孔）</b>\n"
+            "<b>1.</b> <a href=\"https://github.com/a/b\"><b>a/b</b></a>\n\n"
+            "<b>🔁 持续霸榜熟面孔</b>\n· c/d\n\n"
+            "<b>📰 二、Hacker News 热榜 Top 8</b>\n"
+            "<b>1.</b> <a href=\"https://news.ycombinator.com/item?id=1\"><b>HN Story</b></a>\n"
+        )
+        gh_only = term.filter_report_sections(gh_hn, "gh", include_familiar=False)
+        self.assertIn("🚀 一、GitHub", gh_only)
+        self.assertNotIn("持续霸榜熟面孔", gh_only)
+        self.assertNotIn("Hacker News 热榜", gh_only)
+        self.assertNotIn("ycombinator", gh_only)
+
+        gh_all = term.filter_report_sections(gh_hn, "gh", include_familiar=True)
+        self.assertIn("持续霸榜熟面孔", gh_all)
+        self.assertNotIn("Hacker News 热榜", gh_all)
+
+        hn_only = term.filter_report_sections(gh_hn, "hn")
+        self.assertIn("📰 二、Hacker News", hn_only)
+        self.assertNotIn("GitHub 今日新星榜", hn_only)
+
+
+class TestFindReportRoutingAndLocalDelivery(unittest.TestCase):
+    def test_find_report_text_cn_auto_and_archive_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a_arch = root / "a-share-bot" / "logs" / "archive"
+            a_arch.mkdir(parents=True)
+            (a_arch / "2026-12-04_close.txt").write_text("<b>🇨🇳 A股收盘复盘 · 2026-12-04</b>", encoding="utf-8")
+            (a_arch / "2026-12-07_premarket.txt").write_text("<b>🌅 🇨🇳 A股开盘前瞻 · 2026-12-07</b>", encoding="utf-8")
+
+            morning = datetime(2026, 12, 7, 9, 45)
+            txt_m, info_m = term.find_report_text(root, "cn", now_dt=morning)
+            self.assertEqual(info_m["view"], "cn-pre")
+            self.assertEqual(info_m["date"], "2026-12-07")
+            self.assertIn("开盘前瞻", txt_m or "")
+
+            evening = datetime(2026, 12, 7, 16, 30)
+            txt_e, info_e = term.find_report_text(root, "cn", now_dt=evening)
+            self.assertEqual(info_e["view"], "cn-close")
+            self.assertEqual(info_e["date"], "2026-12-04")
+            self.assertIn("最近归档", info_e["note"])
+
+    def test_run_py_shortcut_routing_and_backward_compatibility(self):
+        with patch.object(run_cli, "run_terminal_view", return_value=0) as mock_view:
+            for argv in (["cn-pre"], ["cn-close"], ["cn", "-pre"], ["cn", "-close"], ["cn", "--pre"], ["gh-hn", "--plain"], ["fin"], ["builder", "--json"]):
+                rc = run_cli.main(argv)
+                self.assertEqual(rc, 0)
+            self.assertEqual(mock_view.call_count, 8)
+        self.assertEqual(run_cli.main(["cn", "-pre", "-close"]), 2)
+
+        with patch.object(run_cli, "run_bot_mode", return_value=0) as mock_mode:
+            for argv in (["us", "fetch"], ["cn", "send", "--session", "close"], ["gh-hn", "fetch", "--since", "daily"], ["ai-news", "send", "--local-only"]):
+                rc = run_cli.main(argv)
+                self.assertEqual(rc, 0)
+            self.assertEqual(mock_mode.call_count, 4)
+
+    def test_deliver_report_local_only_works_without_feishu_or_notion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            logs = tdir / "logs"
+            logs.mkdir()
+            draft = logs / "report_draft.txt"
+            log_file = logs / "run.log"
+            jsonl_file = logs / "run.jsonl"
+            fetch_meta = logs / "fetch_meta.json"
+            sent_urls = logs / "sent_urls.json"
+            cache_file = tdir / "pending_messages.json"
+            ledger_file = logs / "daily_topic_ledger.json"
+
+            today_iso = datetime.now().strftime("%Y-%m-%d")
+            fetch_meta.write_text(
+                json.dumps({"fetch_date": today_iso, "log_summary": "local test", "metrics": {"rss_kept": 3}}),
+                encoding="utf-8",
+            )
+            draft.write_text(
+                f'<b>📋 AI 产业日报 · {today_iso}</b>\n\n<a href="https://example.org/story"><b>Story</b></a>',
+                encoding="utf-8",
+            )
+
+            import notion_archive
+
+            with patch.dict(os.environ, {"BOT_LOCAL_ONLY": "1", "FEISHU_WEBHOOK": ""}, clear=False), \
+                 patch.object(notion_archive, "get_notion_api_key", return_value=""), \
+                 patch.object(notion_archive, "get_notion_database_id", return_value=""), \
+                 patch.object(bot_utils, "DAILY_LEDGER_FILE", ledger_file), \
+                 patch.object(bot_utils, "send_feishu", side_effect=AssertionError("Feishu must not be called in local-only mode")):
+                rc = bot_utils.deliver_report(
+                    draft,
+                    log_file=log_file,
+                    cache_file=cache_file,
+                    fetch_meta=fetch_meta,
+                    webhook="",
+                    source_name="🤖 AI 产业日报",
+                    write_log=bot_utils.make_logger(log_file, jsonl_file),
+                    save_pending=bot_utils.make_pending_saver(cache_file),
+                    expected_title_markers=("AI 产业日报",),
+                    sent_urls=sent_urls,
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue((logs / "archive" / f"{today_iso}.txt").is_file())
+            self.assertIn("--local-only", log_file.read_text(encoding="utf-8"))
+            jsonl_rows = [json.loads(ln) for ln in jsonl_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(jsonl_rows), 1)
+            self.assertTrue(jsonl_rows[0]["local_only"])
+            self.assertTrue(jsonl_rows[0]["notion_skipped"])
+
+
+class TestDraftBackendsAndDoctor(unittest.TestCase):
+    def test_draft_with_backend_agent_cli_and_rest_apis(self):
+        fake_proc = MagicMock(returncode=0, stdout="```html\n<b>OK</b>\n```", stderr="")
+        with patch.object(term.subprocess, "run", return_value=fake_proc) as mock_run:
+            out = term.draft_with_backend("PROMPT", "CTX", {"BOT_AGENT_CMD": "claude -p"})
+        self.assertEqual(out, "<b>OK</b>")
+        self.assertEqual(mock_run.call_args.args[0], ["claude", "-p"])
+
+        oa_resp = MagicMock()
+        oa_resp.json.return_value = {"choices": [{"message": {"content": "<b>OA</b>"}}]}
+        with patch.object(term.requests, "post", return_value=oa_resp) as mock_post:
+            out_oa = term.draft_with_backend("PROMPT", "CTX", {"BOT_LLM_API_KEY": "sk-test", "BOT_LLM_MODEL": "gpt-4.1-mini"})
+        self.assertEqual(out_oa, "<b>OA</b>")
+        self.assertTrue(mock_post.call_args.args[0].endswith("/chat/completions"))
+
+        gem_resp = MagicMock()
+        gem_resp.json.return_value = {"candidates": [{"content": {"parts": [{"text": "<b>GEM</b>"}]}}]}
+        with patch.object(term.requests, "post", return_value=gem_resp) as mock_post_gem:
+            out_gem = term.draft_with_backend("PROMPT", "CTX", {"BOT_LLM_API_KEY": "gm-secret", "BOT_LLM_MODEL": "gemini-2.5-flash"})
+        self.assertEqual(out_gem, "<b>GEM</b>")
+        call_url = mock_post_gem.call_args.args[0]
+        call_headers = mock_post_gem.call_args.kwargs["headers"]
+        self.assertNotIn("gm-secret", call_url)
+        self.assertEqual(call_headers["x-goog-api-key"], "gm-secret")
+
+        with self.assertRaises(RuntimeError):
+            term.draft_with_backend("PROMPT", "CTX", {})
+
+    def test_doctor_and_status_table_redact_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shared").mkdir()
+            (root / ".env").write_text(
+                "FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-xyz\n"
+                "NOTION_ARCHIVE_API_KEY=ntn_super_secret_token\n"
+                "TWITTERAPI_IO_KEY=tw_secret_token\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = term.run_doctor(root, online=False)
+            self.assertEqual(rc, 0)
+            output = buf.getvalue()
+            self.assertNotIn("secret-hook-xyz", output)
+            self.assertNotIn("ntn_super_secret_token", output)
+            self.assertNotIn("tw_secret_token", output)
+            status_txt = term.format_status_table(root, color=False)
+            self.assertIn("cn-pre", status_txt)
+            self.assertIn("cn-close", status_txt)

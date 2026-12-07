@@ -1,0 +1,886 @@
+"""Terminal CLI renderer, section filters, on-demand drafting backends, status table, and doctor checks."""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from bot_registry import BOTS, load_jsonl_rows, notion_status_for_dates
+from env_loader import build_bot_env, read_env_value
+from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
+from _bot_core.network import proxy_ok
+from _bot_core.runtime import redact_secrets
+
+SINGLE_VIEW_SPECS: dict[str, dict[str, str]] = {
+    "us": {
+        "bot": "us-stock",
+        "part": "market",
+        "prompt": "prompt_market.md",
+        "label": "美股收盘 & 加密行情",
+    },
+    "us-news": {
+        "bot": "us-stock",
+        "part": "news",
+        "prompt": "prompt_news.md",
+        "label": "美股要闻",
+    },
+    "cn-pre": {
+        "bot": "a-share",
+        "session": "premarket",
+        "prompt": "prompt_premarket.md",
+        "label": "A 股开盘前瞻",
+    },
+    "cn-close": {
+        "bot": "a-share",
+        "session": "close",
+        "prompt": "prompt_close.md",
+        "label": "A 股收盘复盘",
+    },
+    "ai": {
+        "bot": "ai-news",
+        "prompt": "prompt.md",
+        "label": "AI 产业日报",
+    },
+    "x": {
+        "bot": "ai-builder",
+        "prompt": "prompt.md",
+        "label": "X 热点 & AI Builder",
+    },
+    "gh": {
+        "bot": "github-hn",
+        "section": "github",
+        "prompt": "prompt.md",
+        "label": "GitHub 今日新星榜",
+    },
+    "hn": {
+        "bot": "github-hn",
+        "section": "hn",
+        "prompt": "prompt.md",
+        "label": "Hacker News 热榜",
+    },
+    "gh-hn": {
+        "bot": "github-hn",
+        "section": "all",
+        "prompt": "prompt.md",
+        "label": "GitHub & HN 早报",
+    },
+}
+
+VIEW_ALIASES: dict[str, str] = {
+    "fin": "us-news",
+    "builder": "x",
+    "ai-news": "ai",
+    "ai-builder": "x",
+    "us-stock": "us",
+    "a-share": "cn",
+}
+
+COMPOSITE_VIEWS: dict[str, tuple[str, ...]] = {
+    "market": ("us", "us-news", "cn"),
+    "today": ("ai", "x", "gh-hn", "us", "us-news", "cn"),
+}
+
+ALL_SHORTCUT_COMMANDS = (
+    set(SINGLE_VIEW_SPECS.keys())
+    | set(VIEW_ALIASES.keys())
+    | set(COMPOSITE_VIEWS.keys())
+    | {"cn", "status", "doctor"}
+)
+
+_RESET = "\x1b[0m"
+_BOLD = "\x1b[1m"
+_DIM = "\x1b[2m"
+_CYAN = "\x1b[36m"
+_YELLOW = "\x1b[33m"
+_GREEN = "\x1b[32m"
+_RED = "\x1b[31m"
+_BOLD_CYAN = "\x1b[1;36m"
+_BOLD_YELLOW = "\x1b[1;33m"
+
+_A_TAG_RE = re.compile(r'<a\s+[^>]*?href\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a\s*>', re.I | re.S)
+_B_TAG_RE = re.compile(r'<\s*(b|strong)\s*>(.*?)</\s*\1\s*>', re.I | re.S)
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
+_STANDALONE_BOLD_RE = re.compile(r"^\s*<\s*(?:b|strong)\s*>(.+?)</\s*(?:b|strong)\s*>\s*$", re.I)
+_TITLE_SPLIT_RE = re.compile(r"(?m)^\s*---\s*$")
+_NEWS_HEADING_RE = re.compile(r"(?m)^\s*<b>\s*📋\s*美股要闻")
+_TOP_HEADING_PREFIXES = ("🔭", "🎯", "🔥", "❄️", "⚡", "🍰", "🚀", "🔁", "📰", "📋", "📊", "🌅", "🇨🇳", "🐙")
+
+_REQUIRED_NOTION_SCHEMA: dict[str, str] = {
+    "标题": "title",
+    "日期": "date",
+    "周次": "select",
+    "信源": "select",
+    "类型": "select",
+    "30秒速览": "rich_text",
+}
+
+
+def should_use_color(plain: bool = False) -> bool:
+    if plain or os.getenv("NO_COLOR", "").strip():
+        return False
+    try:
+        return bool(sys.stdout.isatty())
+    except Exception:
+        return False
+
+
+def resolve_view(name: str, *, session: str = "", now_dt: datetime | None = None) -> tuple[str, list[str]]:
+    """把快捷指令解析为规范名与有序单栏目视图列表。"""
+    low = (name or "").strip().lower()
+    canon = VIEW_ALIASES.get(low, low)
+
+    if canon in COMPOSITE_VIEWS:
+        expanded: list[str] = []
+        for item in COMPOSITE_VIEWS[canon]:
+            if item == "cn":
+                _, sub = resolve_view("cn", session=session, now_dt=now_dt)
+                expanded.extend(sub)
+            else:
+                expanded.append(item)
+        return canon, expanded
+
+    if canon == "cn":
+        if session == "premarket":
+            return "cn-pre", ["cn-pre"]
+        if session == "close":
+            return "cn-close", ["cn-close"]
+        now = now_dt or datetime.now()
+        chosen = "cn-pre" if (now.hour, now.minute) < (16, 15) else "cn-close"
+        return chosen, [chosen]
+
+    if canon in SINGLE_VIEW_SPECS:
+        return canon, [canon]
+
+    raise ValueError(f"未知终端视图 '{name}'")
+
+
+def _is_top_section_heading(line: str) -> str:
+    """若该行是独立顶层加粗小标题（非 1./2. 编号子标题），返回清洗后的标题纯文本，否则返回空串。"""
+    m = _STANDALONE_BOLD_RE.match(line or "")
+    if not m:
+        return ""
+    inner = html.unescape(_ANY_TAG_RE.sub("", m.group(1))).strip()
+    if not inner or re.match(r"^\d+\.", inner):
+        return ""
+    if any(inner.startswith(p) for p in _TOP_HEADING_PREFIXES):
+        return inner
+    return ""
+
+
+def _split_us_combined(text: str) -> tuple[str, str]:
+    """将美股合刊文本拆分为 (行情部分, 要闻部分)。"""
+    raw = (text or "").strip()
+    m_sep = _TITLE_SPLIT_RE.search(raw)
+    if m_sep:
+        return raw[:m_sep.start()].strip(), raw[m_sep.end():].strip()
+    m_news = _NEWS_HEADING_RE.search(raw)
+    if m_news:
+        return raw[:m_news.start()].strip(), raw[m_news.start():].strip()
+    return raw, ""
+
+
+def filter_report_sections(
+    text: str,
+    view: str,
+    *,
+    full: bool = False,
+    include_familiar: bool = False,
+) -> str:
+    """按终端视图对成稿执行板块级精简（默认保留原稿全文，除非视图有明确裁剪规则）。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+
+    if view == "us":
+        market_part, _ = _split_us_combined(raw)
+        if full:
+            return market_part
+        return _filter_by_sections(
+            market_part,
+            keep_header=True,
+            predicate=lambda h: ("盘面核心定性" in h or h.startswith("🔭") or "领涨" in h or h.startswith("🔥")),
+        )
+
+    if view == "us-news":
+        market_part, news_part = _split_us_combined(raw)
+        if news_part:
+            return news_part
+        if "美股要闻" in market_part:
+            return market_part
+        return ""
+
+    if view in ("cn-pre", "cn-close"):
+        if full:
+            return raw
+        return _filter_by_sections(
+            raw,
+            keep_header=True,
+            predicate=lambda h: not (
+                h.startswith("🎯") or "交易台风控" in h or "T+1 执行框架" in h
+            ),
+        )
+
+    if view == "gh":
+        if full:
+            return _filter_by_sections(
+                raw,
+                keep_title_only=True,
+                predicate=lambda h: (h.startswith("🚀") or h.startswith("🔁") or "GitHub" in h or "熟面孔" in h),
+            )
+        return _filter_by_sections(
+            raw,
+            keep_title_only=True,
+            predicate=lambda h: (
+                h.startswith("🚀")
+                or "GitHub" in h
+                or (include_familiar and (h.startswith("🔁") or "熟面孔" in h))
+            ),
+        )
+
+    if view == "hn":
+        return _filter_by_sections(
+            raw,
+            keep_title_only=True,
+            predicate=lambda h: (h.startswith("📰") or "Hacker News" in h),
+        )
+
+    return raw
+
+
+def _filter_by_sections(
+    text: str,
+    *,
+    predicate,
+    keep_header: bool = False,
+    keep_title_only: bool = False,
+) -> str:
+    lines = (text or "").splitlines()
+    header_lines: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    cur_heading: str | None = None
+    cur_lines: list[str] = []
+    seen_first_section = False
+
+    for idx, ln in enumerate(lines):
+        heading = _is_top_section_heading(ln)
+        if idx > 0 and heading and not (heading.startswith(("📊", "🌅", "🇨🇳", "🐙", "📋")) and not seen_first_section):
+            if cur_heading is not None:
+                sections.append((cur_heading, cur_lines))
+            seen_first_section = True
+            cur_heading = heading
+            cur_lines = [ln]
+            continue
+
+        if not seen_first_section:
+            header_lines.append(ln)
+        else:
+            cur_lines.append(ln)
+
+    if cur_heading is not None:
+        sections.append((cur_heading, cur_lines))
+
+    out_chunks: list[str] = []
+    if keep_title_only:
+        first_non_empty = next((ln for ln in header_lines if ln.strip()), "")
+        if first_non_empty:
+            out_chunks.append(first_non_empty.strip())
+    elif keep_header:
+        hdr = "\n".join(header_lines).strip()
+        if hdr:
+            out_chunks.append(hdr)
+
+    for heading, sec_lines in sections:
+        if predicate(heading):
+            block = "\n".join(sec_lines).strip()
+            if block:
+                out_chunks.append(block)
+
+    result = "\n\n".join(out_chunks).strip()
+    return re.sub(r"\n{3,}", "\n\n", result)
+
+
+def render_html_for_terminal(text: str, *, color: bool = True, hyperlinks: bool = True) -> str:
+    """将受控 HTML 稿件渲染为带 ANSI 样式与 OSC 8 可点击链接的终端文本（或 --plain 纯文本）。"""
+    if not text:
+        return ""
+
+    def _replace_anchor(m: re.Match) -> str:
+        href = html.unescape((m.group(1) or "").strip())
+        inner_raw = m.group(2) or ""
+        had_bold = bool(_B_TAG_RE.search(inner_raw))
+        label = html.unescape(_ANY_TAG_RE.sub("", inner_raw)).strip() or href
+        if hyperlinks:
+            styled = f"{_BOLD_CYAN}{label}{_RESET}" if (color and had_bold) else (f"{_CYAN}{label}{_RESET}" if color else label)
+            return f"\x1b]8;;{href}\x1b\\{styled}\x1b]8;;\x1b\\"
+        if href in label:
+            return label
+        return f"{label} ({href})"
+
+    out = _A_TAG_RE.sub(_replace_anchor, text)
+
+    lines_out: list[str] = []
+    for ln in out.splitlines():
+        m_sec = _STANDALONE_BOLD_RE.match(ln)
+        if m_sec and not ln.strip().startswith("<b>1.") and _is_top_section_heading(ln):
+            inner = html.unescape(_ANY_TAG_RE.sub("", m_sec.group(1))).strip()
+            lines_out.append(f"{_BOLD_YELLOW}{inner}{_RESET}" if color else inner)
+            continue
+
+        def _replace_bold(bm: re.Match) -> str:
+            b_inner = bm.group(2) or ""
+            return f"{_BOLD}{b_inner}{_RESET}" if color else b_inner
+
+        cleaned = _B_TAG_RE.sub(_replace_bold, ln)
+        cleaned = _ANY_TAG_RE.sub("", cleaned)
+        lines_out.append(html.unescape(cleaned))
+
+    joined = "\n".join(lines_out).strip()
+    return re.sub(r"\n{3,}", "\n\n", joined)
+
+
+def _latest_matching_archive(archive_dir: Path, suffix: str = ".txt") -> tuple[str, Path] | None:
+    if not archive_dir.is_dir():
+        return None
+    cands: list[tuple[str, Path]] = []
+    for p in archive_dir.glob(f"*{suffix}"):
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})", p.name)
+        if m:
+            cands.append((m.group(1), p))
+    if not cands:
+        return None
+    cands.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+    return cands[0]
+
+
+def _read_fresh_draft(path: Path, today_str: str) -> str | None:
+    if not path.is_file() or path.stat().st_size == 0:
+        return None
+    try:
+        mdate = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+        if mdate != today_str:
+            return None
+        return path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def find_report_text(
+    repo_root: Path,
+    view: str,
+    *,
+    date_str: str | None = None,
+    now_dt: datetime | None = None,
+) -> tuple[str | None, dict[str, str]]:
+    """查找指定视图与日期的已成稿内容，缺省时回退到最近期归档。"""
+    resolved_view, _ = resolve_view(view, now_dt=now_dt)
+    spec = SINGLE_VIEW_SPECS[resolved_view]
+    bot_key = spec["bot"]
+    bot_dir = Path(repo_root) / BOTS[bot_key]["dir"]
+    logs_dir = bot_dir / "logs"
+    archive_dir = logs_dir / "archive"
+    today_str = (now_dt or datetime.now()).strftime("%Y-%m-%d")
+    target_date = (date_str or today_str).strip()
+
+    if resolved_view in ("us", "us-news"):
+        exact = archive_dir / f"{target_date}.txt"
+        if exact.is_file():
+            return exact.read_text(encoding="utf-8"), {
+                "bot": bot_key,
+                "view": resolved_view,
+                "date": target_date,
+                "source_file": str(exact),
+                "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
+            }
+        if date_str is None:
+            draft_name = "report_market.txt" if resolved_view == "us" else "report_news.txt"
+            fresh = _read_fresh_draft(logs_dir / draft_name, today_str)
+            if fresh:
+                return fresh, {
+                    "bot": bot_key,
+                    "view": resolved_view,
+                    "date": today_str,
+                    "source_file": str(logs_dir / draft_name),
+                    "note": "今日草稿",
+                }
+            latest = _latest_matching_archive(archive_dir, ".txt")
+            if latest:
+                ldate, lpath = latest
+                return lpath.read_text(encoding="utf-8"), {
+                    "bot": bot_key,
+                    "view": resolved_view,
+                    "date": ldate,
+                    "source_file": str(lpath),
+                    "note": "" if ldate == today_str else f"最近归档 ({ldate})",
+                }
+        return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
+
+    if resolved_view in ("cn-pre", "cn-close"):
+        sess = spec["session"]
+        exact = archive_dir / f"{target_date}_{sess}.txt"
+        if exact.is_file():
+            return exact.read_text(encoding="utf-8"), {
+                "bot": bot_key,
+                "view": resolved_view,
+                "date": target_date,
+                "source_file": str(exact),
+                "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
+            }
+        if date_str is None:
+            for cand_name in (f"report_cn_{sess}.txt", "report_cn.txt"):
+                fresh = _read_fresh_draft(logs_dir / cand_name, today_str)
+                if fresh and (
+                    (sess == "premarket" and "开盘前瞻" in fresh[:200])
+                    or (sess == "close" and "收盘复盘" in fresh[:200])
+                ):
+                    return fresh, {
+                        "bot": bot_key,
+                        "view": resolved_view,
+                        "date": today_str,
+                        "source_file": str(logs_dir / cand_name),
+                        "note": "今日草稿",
+                    }
+            latest = _latest_matching_archive(archive_dir, f"_{sess}.txt")
+            if latest:
+                ldate, lpath = latest
+                return lpath.read_text(encoding="utf-8"), {
+                    "bot": bot_key,
+                    "view": resolved_view,
+                    "date": ldate,
+                    "source_file": str(lpath),
+                    "note": "" if ldate == today_str else f"最近归档 ({ldate})",
+                }
+        return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
+
+    exact = archive_dir / f"{target_date}.txt"
+    if exact.is_file():
+        return exact.read_text(encoding="utf-8"), {
+            "bot": bot_key,
+            "view": resolved_view,
+            "date": target_date,
+            "source_file": str(exact),
+            "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
+        }
+    if date_str is None:
+        fresh = _read_fresh_draft(logs_dir / "report_draft.txt", today_str)
+        if fresh:
+            return fresh, {
+                "bot": bot_key,
+                "view": resolved_view,
+                "date": today_str,
+                "source_file": str(logs_dir / "report_draft.txt"),
+                "note": "今日草稿",
+            }
+        latest = _latest_matching_archive(archive_dir, ".txt")
+        if latest:
+            ldate, lpath = latest
+            return lpath.read_text(encoding="utf-8"), {
+                "bot": bot_key,
+                "view": resolved_view,
+                "date": ldate,
+                "source_file": str(lpath),
+                "note": "" if ldate == today_str else f"最近归档 ({ldate})",
+            }
+    return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
+
+
+def format_raw_context(view: str, context_text: str) -> str:
+    """从 logs/last_context.txt 剥除协议标记与跨 Bot 去重账本，直出可读原始素材。"""
+    txt = context_text or ""
+    if "=== CONTEXT_BEGIN ===" in txt:
+        txt = txt.split("=== CONTEXT_BEGIN ===", 1)[1]
+    if "=== CONTEXT_END ===" in txt:
+        txt = txt.split("=== CONTEXT_END ===", 1)[0]
+
+    for tag in ("TODAY_LEDGER", "RECENT_SELF_HEADLINES", "SOURCE_ALERT"):
+        txt = re.sub(rf"(?s)===\s*{tag}_BEGIN\s*===.*?===\s*{tag}_END\s*===", "", txt)
+    txt = re.sub(r"(?m)^#\s*fetch 生成于.*$", "", txt)
+
+    cleaned = re.sub(r"\n{3,}", "\n\n", txt).strip()
+    if view == "gh":
+        hn_pos = cleaned.find("【Hacker News")
+        if hn_pos == -1:
+            hn_pos = cleaned.find("===\n📰 Hacker News")
+        if hn_pos > 0:
+            return cleaned[:hn_pos].strip()
+    elif view == "hn":
+        hn_pos = cleaned.find("【Hacker News")
+        if hn_pos == -1:
+            hn_pos = cleaned.find("Hacker News")
+        if hn_pos >= 0:
+            return cleaned[hn_pos:].strip()
+    elif view == "us-news":
+        for marker in ("【美股/宏观新闻", "【财经要闻", "【新闻线索"):
+            pos = cleaned.find(marker)
+            if pos >= 0:
+                return cleaned[pos:].strip()
+    return cleaned
+
+
+def _strip_outer_code_fence(text: str) -> str:
+    s = (text or "").strip()
+    m = re.match(r"^```[a-zA-Z0-9_-]*\n(.*)\n```$", s, re.DOTALL)
+    return m.group(1).strip() if m else s
+
+
+def draft_with_backend(
+    prompt_text: str,
+    context_text: str,
+    env: dict[str, str],
+    *,
+    timeout: int = 180,
+) -> str:
+    """调用可选的本机 Agent CLI（BOT_AGENT_CMD）或自带 Key 的纯 requests REST 完成现场写稿。"""
+    agent_cmd = (env.get("BOT_AGENT_CMD") or "").strip()
+    api_key = (env.get("BOT_LLM_API_KEY") or "").strip()
+
+    if agent_cmd:
+        argv = shlex.split(agent_cmd)
+        combined = (
+            f"{prompt_text.strip()}\n\n---\n\n"
+            "请严格按上述写稿规范，基于以下今日原始素材直接输出最终 HTML 报告正文"
+            "（禁止输出额外说明或 Markdown 代码块围栏）：\n\n"
+            f"{context_text.strip()}\n"
+        )
+        proc = subprocess.run(
+            argv,
+            input=combined,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+        )
+        if proc.returncode != 0:
+            err_tail = redact_secrets((proc.stderr or proc.stdout or "").strip()[-240:])
+            raise RuntimeError(f"BOT_AGENT_CMD 执行失败 (rc={proc.returncode}): {err_tail}")
+        out = _strip_outer_code_fence(proc.stdout)
+        if not out:
+            raise RuntimeError("BOT_AGENT_CMD 返回空输出")
+        return out
+
+    if not api_key:
+        raise RuntimeError(
+            "现场写稿需要配置 BOT_AGENT_CMD（如 'claude -p' / 'codex exec' / 'gemini -p'）"
+            "或 BOT_LLM_API_KEY；若只想零 API Key 看原始行情与热榜，请追加 --raw。"
+        )
+
+    provider = (env.get("BOT_LLM_PROVIDER") or "").strip().lower()
+    base_url = (env.get("BOT_LLM_BASE_URL") or "").strip().rstrip("/")
+    model = (env.get("BOT_LLM_MODEL") or "").strip()
+    proxy_url = (env.get("HTTPS_PROXY") or env.get("HTTP_PROXY") or "").strip()
+    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+
+    is_gemini = (
+        provider == "gemini"
+        or "generativelanguage.googleapis.com" in base_url
+        or (not provider and not base_url and model.lower().startswith("gemini-"))
+    )
+
+    try:
+        if is_gemini:
+            resolved_model = model or "gemini-2.5-flash"
+            base = base_url or "https://generativelanguage.googleapis.com/v1beta"
+            url = f"{base}/models/{resolved_model}:generateContent"
+            resp = requests.post(
+                url,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                json={
+                    "systemInstruction": {"parts": [{"text": prompt_text}]},
+                    "contents": [{"role": "user", "parts": [{"text": context_text}]}],
+                },
+                proxies=proxies,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            candidates = payload.get("candidates") or []
+            parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+            text_out = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+        else:
+            resolved_model = model or "gpt-4.1-mini"
+            base = base_url or "https://api.openai.com/v1"
+            url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+            resp = requests.post(
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                },
+                json={
+                    "model": resolved_model,
+                    "messages": [
+                        {"role": "system", "content": prompt_text},
+                        {"role": "user", "content": context_text},
+                    ],
+                },
+                proxies=proxies,
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+            choices = payload.get("choices") or []
+            msg = choices[0].get("message") if choices else {}
+            text_out = str((msg or {}).get("content") or "")
+    except Exception as exc:
+        raise RuntimeError(f"LLM REST 请求失败: {redact_secrets(str(exc))}") from None
+
+    cleaned = _strip_outer_code_fence(text_out)
+    if not cleaned:
+        raise RuntimeError("LLM REST 返回内容为空")
+    return cleaned
+
+
+def _latest_status_for_bot(
+    bot_dir: Path,
+    bot_key: str,
+    *,
+    today: str,
+    now_dt: datetime,
+    session_filter: str = "",
+) -> dict[str, Any]:
+    log_path = bot_dir / "logs" / "run.log"
+    jsonl_path = bot_dir / "logs" / "run.jsonl"
+    arch_dir = bot_dir / "logs" / "archive"
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines() if log_path.is_file() else []
+
+    today_lines = [ln for ln in lines if ln.startswith(today)]
+    if session_filter == "premarket":
+        today_lines = [ln for ln in today_lines if "premarket" in ln or "开盘前瞻" in ln]
+    elif session_filter == "close":
+        today_lines = [ln for ln in today_lines if "close" in ln or "收盘复盘" in ln]
+
+    status = "PENDING"
+    if any("[OK]" in ln for ln in today_lines):
+        status = "OK"
+    elif any("[FAIL]" in ln for ln in today_lines):
+        status = "FAIL"
+    elif any("[WARN]" in ln for ln in today_lines):
+        status = "NO_NEWS"
+    else:
+        session_day = (now_dt - timedelta(days=1)).date()
+        if (
+            (bot_key == "us-stock" and (session_day.weekday() >= 5 or session_day.isoformat() in NYSE_HOLIDAYS))
+            or (bot_key == "a-share" and (now_dt.weekday() >= 5 or today in CN_HOLIDAYS))
+        ):
+            status = "CLOSED"
+
+    suffix = f"_{session_filter}.txt" if session_filter else ".txt"
+    latest_arch = _latest_matching_archive(arch_dir, suffix)
+    arch_label = latest_arch[1].name if latest_arch else "-"
+
+    notion_tag = "-"
+    rows = load_jsonl_rows(jsonl_path)
+    states = notion_status_for_dates(rows, {today})
+    matched = [
+        r for r in states.values()
+        if not session_filter or str(r.get("session") or "") == session_filter
+    ]
+    if matched:
+        last_r = matched[-1]
+        if last_r.get("notion_ok") is True:
+            notion_tag = "✓"
+        elif last_r.get("notion_ok") is False:
+            notion_tag = "✗"
+        elif last_r.get("notion_skipped"):
+            notion_tag = "本地"
+        elif last_r.get("notion_async"):
+            notion_tag = "⏳"
+
+    stale = ""
+    if rows:
+        latest_ok = [r for r in rows if r.get("status") == "OK"]
+        if latest_ok and isinstance(latest_ok[-1].get("rss_stale_sources"), dict) and latest_ok[-1]["rss_stale_sources"]:
+            stale = ",".join(f"{k}({v}d)" for k, v in latest_ok[-1]["rss_stale_sources"].items())
+
+    return {"status": status, "archive": arch_label, "notion": notion_tag, "stale": stale}
+
+
+def format_status_table(repo_root: Path, *, now_dt: datetime | None = None, color: bool = True) -> str:
+    """汇总 5 个 Bot 今日运行状态、最近归档、Notion 同步与零产告警。"""
+    now = now_dt or datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    header = f"Daily Bots 运行概览 ({today})"
+    out: list[str] = [f"{_BOLD_YELLOW}{header}{_RESET}" if color else header, ""]
+
+    entries: list[tuple[str, str, str]] = [
+        ("ai", "ai-news", ""),
+        ("x", "ai-builder", ""),
+        ("gh-hn", "github-hn", ""),
+        ("us", "us-stock", ""),
+        ("cn-pre", "a-share", "premarket"),
+        ("cn-close", "a-share", "close"),
+    ]
+    for cmd, bot_key, sess in entries:
+        spec = BOTS[bot_key]
+        info = _latest_status_for_bot(Path(repo_root) / spec["dir"], bot_key, today=today, now_dt=now, session_filter=sess)
+        st = info["status"]
+        if color:
+            if st == "OK":
+                st_disp = f"{_GREEN}{st:7s}{_RESET}"
+            elif st == "FAIL":
+                st_disp = f"{_RED}{st:7s}{_RESET}"
+            else:
+                st_disp = f"{_YELLOW}{st:7s}{_RESET}"
+        else:
+            st_disp = f"{st:7s}"
+        stale_note = f" | ⚠️ 零产:{info['stale']}" if info["stale"] else ""
+        label = spec["display"] + (f" ({sess})" if sess else "")
+        out.append(f"  {cmd:9s} | {st_disp} | Notion:{info['notion']:3s} | 归档:{info['archive']:22s} | {label}{stale_note}")
+    return "\n".join(out)
+
+
+def _check_notion_schema_online(api_key: str, db_id: str, proxies: dict[str, str] | None) -> tuple[bool, str]:
+    resp = requests.get(
+        f"https://api.notion.com/v1/databases/{db_id}",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Notion-Version": "2022-06-28",
+        },
+        proxies=proxies,
+        timeout=15,
+    )
+    if resp.status_code >= 400:
+        return False, f"HTTP {resp.status_code}"
+    props = (resp.json() or {}).get("properties") or {}
+    missing_or_mismatch = []
+    for pname, expected_type in _REQUIRED_NOTION_SCHEMA.items():
+        got = (props.get(pname) or {}).get("type")
+        if got != expected_type:
+            missing_or_mismatch.append(f"{pname}(期望 {expected_type}, 实际 {got or '缺失'})")
+    if missing_or_mismatch:
+        return False, "字段不匹配: " + ", ".join(missing_or_mismatch)
+    return True, "6 属性 Schema 校验通过"
+
+
+def run_doctor(repo_root: Path, *, online: bool = False) -> int:
+    """检查运行环境、分层 API 配置与可选在线连通性（绝不打印任何凭据明文）。"""
+    root = Path(repo_root)
+    print(f"Daily Bots Doctor ({root})")
+    hard_fail = False
+
+    py_ver = sys.version_info
+    py_str = f"{py_ver.major}.{py_ver.minor}.{py_ver.micro}"
+    if py_ver >= (3, 9):
+        rec = "" if py_ver >= (3, 12) else "（建议升级至 3.12+）"
+        print(f"  [OK] Python {py_str}{rec}")
+    else:
+        print(f"  [FAIL] Python {py_str} < 3.9")
+        hard_fail = True
+
+    for pkg in ("requests", "feedparser"):
+        try:
+            mod = __import__(pkg)
+            ver = getattr(mod, "__version__", "")
+            print(f"  [OK] 依赖 {pkg} {ver}".strip())
+        except Exception as exc:
+            print(f"  [FAIL] 缺少依赖 {pkg}: {exc}")
+            hard_fail = True
+
+    env_files = []
+    if (root / ".env").is_file():
+        env_files.append(".env")
+    if (root / "shared" / ".env").is_file():
+        env_files.append("shared/.env")
+    for spec in BOTS.values():
+        if (root / spec["dir"] / ".env").is_file():
+            env_files.append(f"{spec['dir']}/.env")
+    print(f"  [INFO] 已发现环境文件: {', '.join(env_files) if env_files else '无（仅读取进程环境变量）'}")
+
+    # 分层配置状态（只输出是否已配，不输出密钥）
+    shared_env = build_bot_env(root / "shared", "", repo_root=root)
+    builder_env = build_bot_env(root / "ai-builder-bot", "ai-builder-bot", repo_root=root)
+    a_share_env = build_bot_env(
+        root / "a-share-bot", "a-share-bot", repo_root=root,
+        plist_fallbacks=tuple(BOTS["a-share"].get("plist_fallbacks") or ()),
+    )
+
+    print("\n[1] 数据抓取层（Fetch）:")
+    print("  [OK] ai-news / github-hn / us-stock / a-share: 4/5 模块免费直抓，无需 API Key")
+    x_key_ok = bool((builder_env.get("TWITTERAPI_IO_KEY") or "").strip())
+    x_list_ok = bool((builder_env.get("X_LIST_ID") or "").strip())
+    if x_key_ok and x_list_ok:
+        print("  [OK] ai-builder (X List): TWITTERAPI_IO_KEY 与 X_LIST_ID 已配置")
+    else:
+        print("  [OPTIONAL] ai-builder (dbot x): 未配置 TWITTERAPI_IO_KEY / X_LIST_ID（不影响其余 4 个 Bot）")
+
+    print("\n[2] 终端写稿层（方案 1 · 已有归档与 --raw 无需配置）:")
+    agent_cmd = (shared_env.get("BOT_AGENT_CMD") or "").strip()
+    llm_key = (shared_env.get("BOT_LLM_API_KEY") or "").strip()
+    if agent_cmd:
+        cmd_bin = shlex.split(agent_cmd)[0]
+        print(f"  [OK] 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {cmd_bin})")
+    elif llm_key:
+        model = (shared_env.get("BOT_LLM_MODEL") or "默认模型").strip()
+        print(f"  [OK] 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model})")
+    else:
+        print("  [OPTIONAL] 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常用 dbot <cmd> --raw 或读已有归档）")
+
+    print("\n[3] 推送与归档层（方案 2 · 纯终端使用可全部留空）:")
+    feishu_ok = bool((shared_env.get("FEISHU_WEBHOOK") or "").strip())
+    feishu_cn_ok = bool((a_share_env.get("FEISHU_WEBHOOK_CN") or "").strip())
+    notion_key = read_env_value("NOTION_ARCHIVE_API_KEY", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
+    notion_db = read_env_value("NOTION_ARCHIVE_DATABASE_ID", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
+    print(f"  [{'OK' if feishu_ok else 'OPTIONAL'}] FEISHU_WEBHOOK: {'已配置' if feishu_ok else '未配置（可用 --local-only）'}")
+    print(f"  [{'OK' if feishu_cn_ok else 'OPTIONAL'}] FEISHU_WEBHOOK_CN (A股): {'已配置' if feishu_cn_ok else '未配置'}")
+    print(f"  [{'OK' if (notion_key and notion_db) else 'OPTIONAL'}] Notion 归档: {'Token 与 Database ID 已配置' if (notion_key and notion_db) else '未配置'}")
+
+    proxy_cfg = (shared_env.get("HTTPS_PROXY") or shared_env.get("HTTP_PROXY") or "").strip()
+    if proxy_cfg:
+        print(f"  [INFO] 代理已设置 ({redact_secrets(proxy_cfg)})")
+
+    if online:
+        print("\n[4] 在线连通性检测 (--online):")
+        proxies = None
+        if proxy_cfg:
+            ok_p, resolved_p = proxy_ok(proxy_cfg, None)
+            if ok_p:
+                print("  [OK] 本地代理连通")
+                if resolved_p:
+                    proxies = {"http": resolved_p, "https": resolved_p}
+            else:
+                print("  [FAIL] 本地代理不可达")
+                hard_fail = True
+
+        if notion_key and notion_db:
+            try:
+                ok_n, msg_n = _check_notion_schema_online(notion_key, notion_db, proxies)
+                print(f"  [{'OK' if ok_n else 'FAIL'}] Notion 数据库校验: {msg_n}")
+                if not ok_n:
+                    hard_fail = True
+            except Exception as exc:
+                print(f"  [FAIL] Notion 数据库校验异常: {redact_secrets(str(exc))}")
+                hard_fail = True
+
+        if x_key_ok and x_list_ok:
+            env_copy = dict(os.environ)
+            env_copy.update(builder_env)
+            proc = subprocess.run(
+                [sys.executable, str(root / "ai-builder-bot" / "builder_report.py"), "--mode", "test-list"],
+                cwd=str(root / "ai-builder-bot"),
+                env=env_copy,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=35,
+            )
+            if proc.returncode == 0:
+                summary_line = next((ln.strip() for ln in proc.stdout.splitlines() if ln.strip()), "连通成功")
+                print(f"  [OK] X List (twitterapi.io): {summary_line}")
+            else:
+                err_line = redact_secrets((proc.stderr or proc.stdout or "").strip().splitlines()[-1] if (proc.stderr or proc.stdout) else "连接失败")
+                print(f"  [FAIL] X List (twitterapi.io): {err_line}")
+                hard_fail = True
+
+    return 1 if hard_fail else 0

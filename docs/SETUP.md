@@ -58,6 +58,11 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
 | `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log` and `run.jsonl` (default: `15`) |
 | `BOT_ARCHIVE_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `logs/archive/*.txt` (default: `7`) |
+| `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command reading prompt+context from stdin (e.g. `"claude -p"`, `"codex exec"`, `"gemini -p"`) |
+| `BOT_LLM_API_KEY` | Optional (`dbot --fresh`) | Direct REST API key (OpenAI-compatible or Gemini) when not using `BOT_AGENT_CMD` |
+| `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, model name (`gpt-4.1-mini` / `gemini-2.5-flash`), or explicit `gemini` provider |
+| `BOT_LOCAL_ONLY` | Optional (all bots) | Set `1` (or pass `--local-only` to `run.py <bot> send`) to skip Feishu and save/archive locally |
+| `DAILY_BOTS_HOME` | Optional (`dbot`) | Explicit path to repository root when running installed `dbot` outside the repo directory |
 | `BOT_PLIST_PREFIX` | Optional (macOS only) | Prefix for `~/Library/LaunchAgents/<prefix>.<bot-id>.plist` |
 
 ---
@@ -109,6 +114,12 @@ python3 run.py reconcile --dry-run
 
 # Preview or prune bot logs (>15d) & local archives (>7d)
 python3 run.py prune-logs --dry-run
+
+# Check environment, tiered API config & connectivity (never prints secrets)
+python3 run.py doctor --online
+
+# Archive locally and skip Feishu when running terminal-only workflows
+python3 run.py ai-news send --local-only
 
 # Run sequential cross-platform health audit for the 09:00 AI 3-in-1 chain
 python3 run.py chain-health

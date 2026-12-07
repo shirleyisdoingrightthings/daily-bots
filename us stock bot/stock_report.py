@@ -2179,6 +2179,7 @@ def run_send() -> int:
     except Exception:
         meta = {"log_summary": "AI写稿", "metrics": {}, "session": ""}
     sess_date = meta.get("session") or datetime.now().strftime("%Y-%m-%d")
+    local_only = os.getenv("BOT_LOCAL_ONLY", "").strip() == "1"
 
     # 校验两份草稿的新鲜度与栏目身份（防止写稿失败后误把昨日旧稿再推一次）
     for dp, content, markers, need_hrefs in (
@@ -2193,6 +2194,7 @@ def run_send() -> int:
             expected_title_markers=markers,
             expected_date=sess_date if meta.get("session") else None,
             require_hrefs=need_hrefs,
+            require_webhook=not local_only,
         )
         if not ok_fresh:
             write_log("FAIL", f"美股草稿校验拦截（{dp.name}）：{fresh_err}")
@@ -2201,41 +2203,44 @@ def run_send() -> int:
     clean_market = sanitize_html(market)
     clean_news   = sanitize_html(news)
 
-    # 不再做代理预检：飞书直连可达，推送阶段本来就不需要翻墙代理。
-    print("📨 推送到飞书...", file=sys.stderr)
-    market_already_sent = (meta.get("market_sent_session") == sess_date)
-    if not market_already_sent:
-        save_pending([clean_market, clean_news])
+    if local_only:
+        print("📄 本地归档模式（--local-only），跳过飞书推送...", file=sys.stderr)
+    else:
+        # 不再做代理预检：飞书直连可达，推送阶段本来就不需要翻墙代理。
+        print("📨 推送到飞书...", file=sys.stderr)
+        market_already_sent = (meta.get("market_sent_session") == sess_date)
+        if not market_already_sent:
+            save_pending([clean_market, clean_news])
+            try:
+                with delivery_part("market"):
+                    send_report(market)
+            except Exception as e:
+                write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
+                return 1
+            try:
+                if FETCH_META.exists():
+                    meta.setdefault("fetch_completed_at", FETCH_META.stat().st_mtime)
+                meta["market_sent_session"] = sess_date
+                atomic_json_write(FETCH_META, meta, indent=None)
+            except OSError as e:
+                print(f"[WARN] 未能保存行情发送进度: {e}", file=sys.stderr)
+        else:
+            print("  ℹ️ 消息①（行情）本场次已发送，断点续发仅推送消息②（要闻）...", file=sys.stderr)
+        save_pending([clean_news])
         try:
-            with delivery_part("market"):
-                send_report(market)
+            with delivery_part("news"):
+                send_report(news)
         except Exception as e:
             write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
             return 1
-        try:
-            if FETCH_META.exists():
-                meta.setdefault("fetch_completed_at", FETCH_META.stat().st_mtime)
-            meta["market_sent_session"] = sess_date
-            atomic_json_write(FETCH_META, meta, indent=None)
-        except OSError as e:
-            print(f"[WARN] 未能保存行情发送进度: {e}", file=sys.stderr)
-    else:
-        print("  ℹ️ 消息①（行情）本场次已发送，断点续发仅推送消息②（要闻）...", file=sys.stderr)
-    save_pending([clean_news])
-    try:
-        with delivery_part("news"):
-            send_report(news)
-    except Exception as e:
-        write_log("FAIL", redact_secrets(f"飞书推送失败：{e}"))
-        return 1
-    if "market_sent_session" in meta:
-        meta.pop("market_sent_session", None)
-        try:
-            atomic_json_write(FETCH_META, meta, indent=None)
-        except Exception:
-            pass
-    CACHE_FILE.unlink(missing_ok=True)
-    print("  ✓ 推送成功", file=sys.stderr)
+        if "market_sent_session" in meta:
+            meta.pop("market_sent_session", None)
+            try:
+                atomic_json_write(FETCH_META, meta, indent=None)
+            except Exception:
+                pass
+        CACHE_FILE.unlink(missing_ok=True)
+        print("  ✓ 推送成功", file=sys.stderr)
 
     hrefs = extract_hrefs(market) + extract_hrefs(news)
     if hrefs:
@@ -2272,15 +2277,25 @@ def run_send() -> int:
         date_str=sess_date,
         archive_dir=DRAFT_MARKET.parent / "archive",
         archive_filename=f"{sess_date}.txt",
+        skip_notion_if_unconfigured=local_only,
     )
     notion_tag = notion_log_tag(notion_meta)
 
     duration = round(time.time() - t0, 1)
+    log_status_label = "本地归档成功（--local-only，跳过飞书）" if local_only else "飞书推送成功"
+    final_metrics = {
+        **meta.get("metrics", {}),
+        **notion_meta,
+        "ai_calls": 0,
+        "source": "antigravity",
+        "duration_s": duration,
+    }
+    if local_only:
+        final_metrics["local_only"] = True
     write_log(
         "OK",
-        f"AI写稿 → {meta.get('log_summary', '')} → 飞书推送成功{notion_tag}",
-        metrics={**meta.get("metrics", {}), **notion_meta, "ai_calls": 0, "source": "antigravity",
-                 "duration_s": duration},
+        f"AI写稿 → {meta.get('log_summary', '')} → {log_status_label}{notion_tag}",
+        metrics=final_metrics,
     )
     return 0
 
