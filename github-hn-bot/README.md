@@ -68,6 +68,9 @@ FORCE_RUN=1 python3 run.py github-hn send weekly
 
 # Health check (runs at 10:00 via python3 run.py chain-health)
 python3 run.py health github-hn
+
+# Terminal shortcuts (combined or split; add --all for recurring repos)
+dbot gh-hn  # or: dbot gh [--all] / dbot hn
 ```
 
 ---

@@ -673,12 +673,20 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
     records: list[dict] = []
     rendered_blocks: list[str] = []
     errors = 0
+    fetch_cache: dict[tuple[str, str], tuple[int, str, str]] = {}
+
+    def _cached_fetch(bkey: str, sess: str, extra: list[str], *, force: bool) -> tuple[int, str, str]:
+        cache_key = (bkey, sess)
+        if cache_key not in fetch_cache:
+            fetch_cache[cache_key] = _run_fetch_captured(bkey, extra, force_run=force, repo_root=repo_root)
+        return fetch_cache[cache_key]
 
     for view in views:
         spec = SINGLE_VIEW_SPECS[view]
         bot_key = spec["bot"]
         bot_dir = repo_root / BOTS[bot_key]["dir"]
-        fetch_extra = ["--session", spec["session"]] if "session" in spec else []
+        sess_key = spec.get("session", "")
+        fetch_extra = ["--session", sess_key] if sess_key else []
         ctx_file = bot_dir / "logs" / "last_context.txt"
 
         if ns.raw:
@@ -690,7 +698,7 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 except OSError:
                     need_fetch = True
             if need_fetch:
-                rc, out, err = _run_fetch_captured(bot_key, fetch_extra, force_run=ns.fresh, repo_root=repo_root)
+                rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=ns.fresh)
                 if "=== SKIP_PROXY ===" in out:
                     print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
                     errors += 1
@@ -732,7 +740,7 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 )
                 errors += 1
                 continue
-            rc, out, err = _run_fetch_captured(bot_key, fetch_extra, force_run=True, repo_root=repo_root)
+            rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=True)
             if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
                 print(f"[{view}] 今日休市或无新交易日场次，跳过生成", file=sys.stderr)
                 continue

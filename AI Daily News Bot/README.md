@@ -73,6 +73,9 @@ FORCE_RUN=1 python3 run.py ai-news send --file path/to/draft.txt
 
 # Health check (runs at 10:00 via python3 run.py chain-health)
 python3 run.py health ai-news
+
+# Terminal shortcut (reads archive; add --raw or --fresh)
+dbot ai
 ```
 
 ---

@@ -96,6 +96,9 @@ python3 run.py a-share send close
 
 # 健康检查（工作日 17:15 自动巡检）
 python3 run.py health a-share --session close
+
+# 终端快捷查看（自动按时段选场次，或用 -pre / -close；加 --full 展开风控）
+dbot cn [-pre|-close]
 ```
 
 ---

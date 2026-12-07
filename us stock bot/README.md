@@ -120,6 +120,9 @@ python3 run.py us-stock send
 
 # Health check (runs at 11:00)
 python3 run.py health us-stock
+
+# Terminal shortcuts (--full expands risk & watchlist; alias: dbot fin)
+dbot us && dbot us-news
 ```
 
 ---

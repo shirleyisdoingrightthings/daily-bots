@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import json
 import os
 import re
 import shlex
@@ -99,7 +98,6 @@ ALL_SHORTCUT_COMMANDS = (
 
 _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
-_DIM = "\x1b[2m"
 _CYAN = "\x1b[36m"
 _YELLOW = "\x1b[33m"
 _GREEN = "\x1b[32m"
@@ -331,7 +329,7 @@ def render_html_for_terminal(text: str, *, color: bool = True, hyperlinks: bool 
     lines_out: list[str] = []
     for ln in out.splitlines():
         m_sec = _STANDALONE_BOLD_RE.match(ln)
-        if m_sec and not ln.strip().startswith("<b>1.") and _is_top_section_heading(ln):
+        if m_sec and _is_top_section_heading(ln):
             inner = html.unescape(_ANY_TAG_RE.sub("", m_sec.group(1))).strip()
             lines_out.append(f"{_BOLD_YELLOW}{inner}{_RESET}" if color else inner)
             continue
@@ -782,7 +780,7 @@ def run_doctor(repo_root: Path, *, online: bool = False) -> int:
         try:
             mod = __import__(pkg)
             ver = getattr(mod, "__version__", "")
-            print(f"  [OK] 依赖 {pkg} {ver}".strip())
+            print(f"  [OK] 依赖 {pkg} {ver}".rstrip())
         except Exception as exc:
             print(f"  [FAIL] 缺少依赖 {pkg}: {exc}")
             hard_fail = True
@@ -827,11 +825,32 @@ def run_doctor(repo_root: Path, *, online: bool = False) -> int:
         print("  [OPTIONAL] 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常用 dbot <cmd> --raw 或读已有归档）")
 
     print("\n[3] 推送与归档层（方案 2 · 纯终端使用可全部留空）:")
-    feishu_ok = bool((shared_env.get("FEISHU_WEBHOOK") or "").strip())
+    feishu_bots = ("ai-news", "ai-builder", "github-hn", "us-stock")
+    configured_feishu_bots: list[str] = []
+    for bkey in feishu_bots:
+        bspec = BOTS[bkey]
+        benv = build_bot_env(
+            root / bspec["dir"],
+            bspec["bot_id"],
+            repo_root=root,
+            plist_fallbacks=tuple(bspec.get("plist_fallbacks") or ()),
+        )
+        if (benv.get("FEISHU_WEBHOOK") or "").strip():
+            configured_feishu_bots.append(bkey)
+    feishu_shared_ok = bool((shared_env.get("FEISHU_WEBHOOK") or "").strip())
+    feishu_ok = feishu_shared_ok or bool(configured_feishu_bots)
+    if feishu_shared_ok:
+        feishu_desc = "已配置（共享环境变量 / .env）"
+    elif len(configured_feishu_bots) == len(feishu_bots):
+        feishu_desc = f"已配置（全部 {len(feishu_bots)}/{len(feishu_bots)} 个 Bot 独立配置）"
+    elif configured_feishu_bots:
+        feishu_desc = f"部分已配置（{len(configured_feishu_bots)}/{len(feishu_bots)}: {', '.join(configured_feishu_bots)}）"
+    else:
+        feishu_desc = "未配置（可用 --local-only）"
     feishu_cn_ok = bool((a_share_env.get("FEISHU_WEBHOOK_CN") or "").strip())
     notion_key = read_env_value("NOTION_ARCHIVE_API_KEY", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
     notion_db = read_env_value("NOTION_ARCHIVE_DATABASE_ID", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
-    print(f"  [{'OK' if feishu_ok else 'OPTIONAL'}] FEISHU_WEBHOOK: {'已配置' if feishu_ok else '未配置（可用 --local-only）'}")
+    print(f"  [{'OK' if feishu_ok else 'OPTIONAL'}] FEISHU_WEBHOOK: {feishu_desc}")
     print(f"  [{'OK' if feishu_cn_ok else 'OPTIONAL'}] FEISHU_WEBHOOK_CN (A股): {'已配置' if feishu_cn_ok else '未配置'}")
     print(f"  [{'OK' if (notion_key and notion_db) else 'OPTIONAL'}] Notion 归档: {'Token 与 Database ID 已配置' if (notion_key and notion_db) else '未配置'}")
 

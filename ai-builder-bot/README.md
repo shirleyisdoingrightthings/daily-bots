@@ -73,6 +73,9 @@ python3 run.py ai-builder archive-only
 
 # Health check (runs at 10:00 via python3 run.py chain-health)
 python3 run.py health ai-builder
+
+# Terminal shortcut (alias: dbot builder; add --raw or --fresh)
+dbot x
 ```
 
 ---

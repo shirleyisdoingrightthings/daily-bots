@@ -27,15 +27,25 @@
 
 ## 快速开始
 
+先按你的使用方式二选一：
+
+| 方案 | 适用人群 | 输出渠道 | API / 大模型需求 | 上手耗时 |
+| :--- | :--- | :--- | :--- | :--- |
+| **方案一：终端直出 `dbot`** | 不想配定时任务/飞书/Notion，在终端秒看实时行情、热榜或精读稿 | 终端直出（ANSI 配色 + OSC 8 可点链接 / `--plain` / `--json`） | 读归档与 `--raw` 为 `0` Key；现场中文 `--fresh` 可选 `BOT_AGENT_CMD` 或 `BOT_LLM_API_KEY` | ~30 秒 |
+| **方案二：AI Agent 定时推送** | 希望自动按点跑完 3 条流水线，在飞书群与 Notion 看板接收日报 | 飞书卡片 2.0 + Notion 6 字段知识库 | 飞书 Webhook（及可选 Notion / `twitterapi.io` / `EXA_API_KEY`），由 Agent 引导配好 | ~5 分钟 |
+
 ### 方案一：终端直出 `dbot`（零飞书 / 零 Notion 快速上手）
 
-本地一次性安装后即可在任意目录使用 `dbot`（不安装也可直接用 `python3 run.py <命令>`）：
+直接在终端查看已归档日报，或零 LLM 实时拉取行情与热榜：
 
-```bash
-git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
-cd daily-bots
-pip install -e .
-```
+1. **一次安装**（不安装也可直接在仓库内运行 `python3 run.py <命令>`）：
+   ```bash
+   git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
+   cd daily-bots
+   pip install -e .
+   ```
+2. **零 Key 即刻体验**：运行 `dbot doctor` 检查本地环境，直接执行 `dbot us --raw` / `dbot gh-hn --raw` 秒看实时报价、要闻与榜单。
+3. **可选 `--fresh` 现场出中文精读稿**：配置 `BOT_AGENT_CMD`（复用本机 `"claude -p"` / `"codex exec"` / `"gemini -p"`）或 `BOT_LLM_API_KEY` 后，运行 `dbot us --fresh` / `dbot today --fresh`。
 
 | 快捷命令 | 对应栏目与默认输出板块 | 补充参数说明 |
 | :--- | :--- | :--- |
@@ -49,18 +59,25 @@ pip install -e .
 | `dbot status` / `dbot doctor` | 5 个 Bot 今日运行与归档状态 / 分层环境自检（`--online`） | 严格脱敏，绝不打印密钥 |
 
 - **常用参数**：`--fresh`（强制重抓并现场出稿）、`--raw`（0 LLM 秒看原始行情/新闻标题/热榜）、`--full`（完整版含风控与明细）、`--date YYYY-MM-DD`、`--plain`（去色纯文本）、`--json`。
-- **API 需求一眼看清**：
-  - **抓取层**：`ai-news`、`gh`/`hn`、`us-stock`、`a-share` **全部免费直抓（0 API Key）**；仅 `dbot x` 需 `TWITTERAPI_IO_KEY` + `X_LIST_ID`；
-  - **写稿层**：读已有归档或 `--raw` **无需任何 LLM Key**；需要 `--fresh` 现场生成中文精读稿时，支持二选一：`BOT_AGENT_CMD`（复用本机 `"claude -p"` / `"codex exec"` / `"gemini -p"`，0 额外 API 费）或 `BOT_LLM_API_KEY`（纯 `requests` REST）；
-  - **推送层**：飞书与 Notion **完全可选**（支持 `run.py <bot> send --local-only`）。
 
 ### 方案二：交给 AI Agent 一键部署定时推送（飞书 + Notion）
 
-将下面这段指令连同仓库链接发给 **Antigravity、Claude Code、Codex、Cursor 或 Gemini CLI**：
+让你的 AI Agent 自动按 `UTC+8` 流水线定时写稿、推群并归档：
 
-```text
-请帮我克隆 https://github.com/shirleyisdoingrightthings/daily-bots.git，先阅读 AGENTS.md、.env.example 与 docs/SETUP.md 并安装依赖，运行 `python3 run.py doctor`，引导我填写飞书 Webhook（及可选 Notion 6 字段数据库 / twitterapi.io X List / 代理），跑通 `python3 run.py doctor --online` 后按 shared/scheduled-tasks/ 配置定时任务。
-```
+1. 准备至少一个飞书群自定义机器人 Webhook（`FEISHU_WEBHOOK` 与/或 A 股专用的 `FEISHU_WEBHOOK_CN`），按需准备 Notion 6 字段数据库与 `TWITTERAPI_IO_KEY`。
+2. 将下面这段指令连同仓库链接发给 **Antigravity、Claude Code、Codex、Cursor 或 Gemini CLI**：
+   ```text
+   请帮我克隆 https://github.com/shirleyisdoingrightthings/daily-bots.git，先阅读 AGENTS.md、.env.example 与 docs/SETUP.md 并安装依赖，运行 `python3 run.py doctor`，引导我填写飞书 Webhook（及可选 Notion 6 字段数据库 / twitterapi.io X List / 代理），跑通 `python3 run.py doctor --online` 后按 shared/scheduled-tasks/ 配置定时任务。
+   ```
+3. 跑通 `python3 run.py doctor --online` 后，按 `shared/scheduled-tasks/` 接入对应定时调度器。
+
+### 统一 API 分层说明
+
+| 分层 | 零 Key / 免费方案 | 可选配置 / 付费接口 |
+| :--- | :--- | :--- |
+| **抓取层（Fetch）** | `ai-news`、`gh`/`hn`、`us-stock`、`a-share`（4/5 模块全部免费直抓，0 API Key） | `TWITTERAPI_IO_KEY` + `X_LIST_ID`（仅 `ai-builder` / `dbot x` 必需）；可选 `EXA_API_KEY` + `ENABLE_EXA_ENRICH=1`（美股/A 股异动龙头催化补盲核查） |
+| **写稿层（Drafting）** | 读已有归档或 `dbot <cmd> --raw` 为 `0` LLM Key；`BOT_AGENT_CMD` 直接复用本机订阅 CLI（`"claude -p"` / `"codex exec"` / `"gemini -p"`） | `BOT_LLM_API_KEY`（+ 可选 `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`）走纯 `requests` REST |
+| **推送层（Delivery）** | `run.py <bot> send --local-only` 跳过飞书与 Notion，仅本地归档 | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN`（可选 HMAC 加签密钥）、`NOTION_ARCHIVE_API_KEY` + `NOTION_ARCHIVE_DATABASE_ID` |
 
 > 完整环境变量、Notion 6 字段建表规范、极简 Python 写稿适配器与运维测试命令：**[配置与运维参考指南](./docs/SETUP.md)** · **[调度器 `SKILL.md` 编排规范](./shared/scheduled-tasks/README.md)**
 
@@ -77,7 +94,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
 ├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、215 项单测）
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、217 项单测）
 └── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
 ```
 
@@ -146,7 +163,7 @@ daily-bots/
 
 - **核心工程特性与共享运行时** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *（并发预取与有界超时、跨进程原子账本锁、发稿新鲜度与脱敏闸门、飞书卡片 2.0 分页加签、幂等 Notion 归档、Exa 三态核查）*
 - **环境配置、Notion 建表与自部署指南** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *（Agent 引导配置清单、飞书 Webhook、`twitterapi.io` 与 X List、Notion 6 字段建表规范、自定义 LLM 适配器）*
-- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（215 项离线单测、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
+- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（217 项离线单测、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
 

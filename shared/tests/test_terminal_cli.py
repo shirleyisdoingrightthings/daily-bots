@@ -164,6 +164,7 @@ class TestFindReportRoutingAndLocalDelivery(unittest.TestCase):
             txt_e, info_e = term.find_report_text(root, "cn", now_dt=evening)
             self.assertEqual(info_e["view"], "cn-close")
             self.assertEqual(info_e["date"], "2026-12-04")
+            self.assertIn("收盘复盘", txt_e or "")
             self.assertIn("最近归档", info_e["note"])
 
     def test_run_py_shortcut_routing_and_backward_compatibility(self):
@@ -280,3 +281,71 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             status_txt = term.format_status_table(root, color=False)
             self.assertIn("cn-pre", status_txt)
             self.assertIn("cn-close", status_txt)
+
+    def test_doctor_detects_per_bot_feishu_webhook_and_keeps_indent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shared").mkdir()
+            (root / "AI Daily News Bot").mkdir()
+            (root / "us stock bot").mkdir()
+            (root / "AI Daily News Bot" / ".env").write_text(
+                "FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/bot-only-secret\n",
+                encoding="utf-8",
+            )
+            (root / "us stock bot" / ".env").write_text(
+                "FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/bot-only-secret\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            clean_env = {k: v for k, v in os.environ.items() if k != "FEISHU_WEBHOOK"}
+            clean_env["BOT_PLIST_PREFIX"] = ""
+            with patch.dict(os.environ, clean_env, clear=True), redirect_stdout(buf):
+                rc = term.run_doctor(root, online=False)
+            self.assertEqual(rc, 0)
+            output = buf.getvalue()
+            self.assertIn("[OK] FEISHU_WEBHOOK:", output)
+            self.assertIn("2/4", output)
+            self.assertNotIn("bot-only-secret", output)
+            self.assertIn("\n  [OK] 依赖 requests", output)
+
+    def test_market_fresh_deduplicates_us_stock_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            us_dir = root / "us stock bot"
+            cn_dir = root / "a-share-bot"
+            (us_dir / "logs").mkdir(parents=True)
+            (cn_dir / "logs").mkdir(parents=True)
+            for p in (
+                us_dir / "prompt_market.md",
+                us_dir / "prompt_news.md",
+                cn_dir / "prompt_premarket.md",
+                cn_dir / "prompt_close.md",
+            ):
+                p.write_text("prompt", encoding="utf-8")
+
+            def fake_fetch(bkey, extra=None, *, force_run=False, repo_root=root):
+                target = us_dir if bkey == "us-stock" else cn_dir
+                (target / "logs" / "last_context.txt").write_text(
+                    "=== CONTEXT_BEGIN ===\nctx\n=== CONTEXT_END ===\n",
+                    encoding="utf-8",
+                )
+                return 0, "=== FETCH_OK ===\n", ""
+
+            with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "fake-cli"}), \
+                 patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch) as mock_fetch, \
+                 patch.object(run_cli, "draft_with_backend", return_value="<b>OK</b>") as mock_draft:
+                buf1 = io.StringIO()
+                with redirect_stdout(buf1):
+                    rc1 = run_cli.run_terminal_view("market", ["--fresh", "--plain"], repo_root=root)
+                self.assertEqual(rc1, 0)
+                self.assertEqual(mock_fetch.call_count, 2)
+                self.assertEqual([c.args[0] for c in mock_fetch.call_args_list], ["us-stock", "a-share"])
+                self.assertEqual(mock_draft.call_count, 3)
+
+                mock_fetch.reset_mock()
+                buf2 = io.StringIO()
+                with redirect_stdout(buf2):
+                    rc2 = run_cli.run_terminal_view("market", ["--raw", "--fresh", "--plain"], repo_root=root)
+                self.assertEqual(rc2, 0)
+                self.assertEqual(mock_fetch.call_count, 2)
+                self.assertEqual([c.args[0] for c in mock_fetch.call_args_list], ["us-stock", "a-share"])
