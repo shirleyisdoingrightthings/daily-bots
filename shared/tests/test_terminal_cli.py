@@ -428,3 +428,42 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             for b in blks if b.get("type") == "heading_2"
         ]
         self.assertTrue(any("🚦 状态定档与观察标尺" in h for h in h2_texts))
+
+    def test_doctor_and_help_print_quick_commands_without_hidden_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shared").mkdir()
+
+            self.assertEqual(term._display_repo_path(Path.home() / "demo-bots"), "~/demo-bots")
+
+            buf_plain = io.StringIO()
+            with redirect_stdout(buf_plain):
+                rc = term.run_doctor(root, online=False, color=False)
+            self.assertEqual(rc, 0)
+            out_plain = buf_plain.getvalue()
+            for expected in (
+                "快捷指令与对应工作流",
+                "dbot us-news",
+                "dbot x",
+                "dbot gh / hn / gh-hn",
+                "python3 -m pip uninstall daily-bots",
+            ):
+                self.assertIn(expected, out_plain)
+            for hidden in ("(fin)", "(builder)", "| fin", "| builder"):
+                self.assertNotIn(hidden, out_plain)
+
+            buf_color = io.StringIO()
+            with redirect_stdout(buf_color):
+                rc_c = term.run_doctor(root, online=False, color=True)
+            self.assertEqual(rc_c, 0)
+            self.assertIn("\x1b[", buf_color.getvalue())
+
+        buf_help = io.StringIO()
+        with redirect_stdout(buf_help):
+            rc_h = run_cli.main(["--help", "--plain"])
+        self.assertEqual(rc_h, 0)
+        help_out = buf_help.getvalue()
+        for expected in ("dbot us-news", "dbot x", "python3 -m pip uninstall daily-bots"):
+            self.assertIn(expected, help_out)
+        for hidden in ("| fin", "| builder"):
+            self.assertNotIn(hidden, help_out)

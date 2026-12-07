@@ -105,6 +105,39 @@ _RED = "\x1b[31m"
 _BOLD_CYAN = "\x1b[1;36m"
 _BOLD_YELLOW = "\x1b[1;33m"
 
+QUICK_COMMAND_ROWS: tuple[tuple[str, str], ...] = (
+    ("dbot us", "美股收盘 & 加密行情（核心数据 + 主线 + 领涨/领跌 Top 3）"),
+    ("dbot us-news", "美股要闻（30秒速览 + 4–5 星精选）"),
+    ("dbot cn", "A 股开盘前瞻 / 收盘复盘（加 -pre / -close 指定）"),
+    ("dbot ai", "AI 产业日报（模型 / 算力 / 投融资 / 机器人）"),
+    ("dbot x", "X 热点 & AI Builder（需 TWITTERAPI_IO_KEY + X_LIST_ID）"),
+    ("dbot gh / hn / gh-hn", "GitHub 新星（--all 含熟面孔）/ HN Top 8 / 完整合刊"),
+    ("dbot market / today", "市场联播（us + us-news + cn）/ 今日全部 5 栏目总览"),
+    ("dbot status / doctor", "今日运行与归档总览 / 环境自检（--online 测连通性）"),
+)
+
+
+def _display_repo_path(root: Path) -> str:
+    """将用户主目录前缀折叠为 ~，避免终端截图暴露本地用户名。"""
+    try:
+        rel = root.resolve().relative_to(Path.home().resolve())
+        return "~" if str(rel) == "." else f"~/{rel.as_posix()}"
+    except Exception:
+        return str(root)
+
+
+def format_quick_commands(*, color: bool = False) -> str:
+    """生成可直接运行的 dbot 快捷指令与工作流速查表。"""
+    title = "快捷指令与对应工作流（无需翻 README，可直接运行）:"
+    lines = [f"{_BOLD_YELLOW}{title}{_RESET}" if color else title]
+    for cmd, desc in QUICK_COMMAND_ROWS:
+        padded = f"{cmd:<22}"
+        cmd_disp = f"{_CYAN}{padded}{_RESET}" if color else padded
+        lines.append(f"  {cmd_disp}  {desc}")
+    lines.append("  常用参数: --raw（0 Key 实时原始数据）· --fresh（现场出中文稿）· --full（含状态标尺/明细）· --date YYYY-MM-DD · --plain · --json")
+    lines.append("  卸载 CLI: python3 -m pip uninstall daily-bots（不安装也可直接 python3 run.py <指令>）")
+    return "\n".join(lines)
+
 _A_TAG_RE = re.compile(r'<a\s+[^>]*?href\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a\s*>', re.I | re.S)
 _B_TAG_RE = re.compile(r'<\s*(b|strong)\s*>(.*?)</\s*\1\s*>', re.I | re.S)
 _ANY_TAG_RE = re.compile(r"<[^>]+>")
@@ -766,28 +799,41 @@ def _check_notion_schema_online(api_key: str, db_id: str, proxies: dict[str, str
     return True, "6 属性 Schema 校验通过"
 
 
-def run_doctor(repo_root: Path, *, online: bool = False) -> int:
+def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = None) -> int:
     """检查运行环境、分层 API 配置与可选在线连通性（绝不打印任何凭据明文）。"""
     root = Path(repo_root)
-    print(f"Daily Bots Doctor ({root})")
+    use_color = should_use_color(False) if color is None else color
+
+    def _tag(kind: str) -> str:
+        if not use_color:
+            return f"[{kind}]"
+        palette = {"OK": _GREEN, "FAIL": _RED, "OPTIONAL": _YELLOW, "INFO": _CYAN}
+        tone = palette.get(kind, "")
+        return f"{tone}[{kind}]{_RESET}" if tone else f"[{kind}]"
+
+    def _section(title: str) -> str:
+        return f"{_BOLD_YELLOW}{title}{_RESET}" if use_color else title
+
+    header = f"Daily Bots Doctor ({_display_repo_path(root)})"
+    print(f"{_BOLD_YELLOW}{header}{_RESET}" if use_color else header)
     hard_fail = False
 
     py_ver = sys.version_info
     py_str = f"{py_ver.major}.{py_ver.minor}.{py_ver.micro}"
     if py_ver >= (3, 9):
         rec = "" if py_ver >= (3, 12) else "（建议升级至 3.12+）"
-        print(f"  [OK] Python {py_str}{rec}")
+        print(f"  {_tag('OK')} Python {py_str}{rec}")
     else:
-        print(f"  [FAIL] Python {py_str} < 3.9")
+        print(f"  {_tag('FAIL')} Python {py_str} < 3.9")
         hard_fail = True
 
     for pkg in ("requests", "feedparser"):
         try:
             mod = __import__(pkg)
             ver = getattr(mod, "__version__", "")
-            print(f"  [OK] 依赖 {pkg} {ver}".rstrip())
+            print(f"  {_tag('OK')} 依赖 {pkg} {ver}".rstrip())
         except Exception as exc:
-            print(f"  [FAIL] 缺少依赖 {pkg}: {exc}")
+            print(f"  {_tag('FAIL')} 缺少依赖 {pkg}: {exc}")
             hard_fail = True
 
     env_files = []
@@ -798,7 +844,7 @@ def run_doctor(repo_root: Path, *, online: bool = False) -> int:
     for spec in BOTS.values():
         if (root / spec["dir"] / ".env").is_file():
             env_files.append(f"{spec['dir']}/.env")
-    print(f"  [INFO] 已发现环境文件: {', '.join(env_files) if env_files else '无（仅读取进程环境变量）'}")
+    print(f"  {_tag('INFO')} 已发现环境文件: {', '.join(env_files) if env_files else '无（仅读取进程环境变量）'}")
 
     # 分层配置状态（只输出是否已配，不输出密钥）
     shared_env = build_bot_env(root / "shared", "", repo_root=root)
@@ -808,28 +854,28 @@ def run_doctor(repo_root: Path, *, online: bool = False) -> int:
         plist_fallbacks=tuple(BOTS["a-share"].get("plist_fallbacks") or ()),
     )
 
-    print("\n[1] 数据抓取层（Fetch）:")
-    print("  [OK] ai-news / github-hn / us-stock / a-share: 4/5 模块免费直抓，无需 API Key")
+    print(f"\n{_section('[1] 数据抓取层（Fetch）:')}")
+    print(f"  {_tag('OK')} ai-news / github-hn / us-stock / a-share: 4/5 模块免费直抓，无需 API Key")
     x_key_ok = bool((builder_env.get("TWITTERAPI_IO_KEY") or "").strip())
     x_list_ok = bool((builder_env.get("X_LIST_ID") or "").strip())
     if x_key_ok and x_list_ok:
-        print("  [OK] ai-builder (X List): TWITTERAPI_IO_KEY 与 X_LIST_ID 已配置")
+        print(f"  {_tag('OK')} ai-builder (X List): TWITTERAPI_IO_KEY 与 X_LIST_ID 已配置")
     else:
-        print("  [OPTIONAL] ai-builder (dbot x): 未配置 TWITTERAPI_IO_KEY / X_LIST_ID（不影响其余 4 个 Bot）")
+        print(f"  {_tag('OPTIONAL')} ai-builder (dbot x): 未配置 TWITTERAPI_IO_KEY / X_LIST_ID（不影响其余 4 个 Bot）")
 
-    print("\n[2] 终端写稿层（方案 1 · 已有归档与 --raw 无需配置）:")
+    print(f"\n{_section('[2] 终端写稿层（方案 1 · 已有归档与 --raw 无需配置）:')}")
     agent_cmd = (shared_env.get("BOT_AGENT_CMD") or "").strip()
     llm_key = (shared_env.get("BOT_LLM_API_KEY") or "").strip()
     if agent_cmd:
         cmd_bin = shlex.split(agent_cmd)[0]
-        print(f"  [OK] 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {cmd_bin})")
+        print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {cmd_bin})")
     elif llm_key:
         model = (shared_env.get("BOT_LLM_MODEL") or "默认模型").strip()
-        print(f"  [OK] 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model})")
+        print(f"  {_tag('OK')} 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model})")
     else:
-        print("  [OPTIONAL] 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常用 dbot <cmd> --raw 或读已有归档）")
+        print(f"  {_tag('OPTIONAL')} 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常用 dbot <cmd> --raw 或读已有归档）")
 
-    print("\n[3] 推送与归档层（方案 2 · 纯终端使用可全部留空）:")
+    print(f"\n{_section('[3] 推送与归档层（方案 2 · 纯终端使用可全部留空）:')}")
     feishu_bots = ("ai-news", "ai-builder", "github-hn", "us-stock")
     configured_feishu_bots: list[str] = []
     for bkey in feishu_bots:
@@ -855,35 +901,35 @@ def run_doctor(repo_root: Path, *, online: bool = False) -> int:
     feishu_cn_ok = bool((a_share_env.get("FEISHU_WEBHOOK_CN") or "").strip())
     notion_key = read_env_value("NOTION_ARCHIVE_API_KEY", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
     notion_db = read_env_value("NOTION_ARCHIVE_DATABASE_ID", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
-    print(f"  [{'OK' if feishu_ok else 'OPTIONAL'}] FEISHU_WEBHOOK: {feishu_desc}")
-    print(f"  [{'OK' if feishu_cn_ok else 'OPTIONAL'}] FEISHU_WEBHOOK_CN (A股): {'已配置' if feishu_cn_ok else '未配置'}")
-    print(f"  [{'OK' if (notion_key and notion_db) else 'OPTIONAL'}] Notion 归档: {'Token 与 Database ID 已配置' if (notion_key and notion_db) else '未配置'}")
+    print(f"  {_tag('OK' if feishu_ok else 'OPTIONAL')} FEISHU_WEBHOOK: {feishu_desc}")
+    print(f"  {_tag('OK' if feishu_cn_ok else 'OPTIONAL')} FEISHU_WEBHOOK_CN (A股): {'已配置' if feishu_cn_ok else '未配置'}")
+    print(f"  {_tag('OK' if (notion_key and notion_db) else 'OPTIONAL')} Notion 归档: {'Token 与 Database ID 已配置' if (notion_key and notion_db) else '未配置'}")
 
     proxy_cfg = (shared_env.get("HTTPS_PROXY") or shared_env.get("HTTP_PROXY") or "").strip()
     if proxy_cfg:
-        print(f"  [INFO] 代理已设置 ({redact_secrets(proxy_cfg)})")
+        print(f"  {_tag('INFO')} 代理已设置 ({redact_secrets(proxy_cfg)})")
 
     if online:
-        print("\n[4] 在线连通性检测 (--online):")
+        print(f"\n{_section('[4] 在线连通性检测 (--online):')}")
         proxies = None
         if proxy_cfg:
             ok_p, resolved_p = proxy_ok(proxy_cfg, None)
             if ok_p:
-                print("  [OK] 本地代理连通")
+                print(f"  {_tag('OK')} 本地代理连通")
                 if resolved_p:
                     proxies = {"http": resolved_p, "https": resolved_p}
             else:
-                print("  [FAIL] 本地代理不可达")
+                print(f"  {_tag('FAIL')} 本地代理不可达")
                 hard_fail = True
 
         if notion_key and notion_db:
             try:
                 ok_n, msg_n = _check_notion_schema_online(notion_key, notion_db, proxies)
-                print(f"  [{'OK' if ok_n else 'FAIL'}] Notion 数据库校验: {msg_n}")
+                print(f"  {_tag('OK' if ok_n else 'FAIL')} Notion 数据库校验: {msg_n}")
                 if not ok_n:
                     hard_fail = True
             except Exception as exc:
-                print(f"  [FAIL] Notion 数据库校验异常: {redact_secrets(str(exc))}")
+                print(f"  {_tag('FAIL')} Notion 数据库校验异常: {redact_secrets(str(exc))}")
                 hard_fail = True
 
         if x_key_ok and x_list_ok:
@@ -901,10 +947,11 @@ def run_doctor(repo_root: Path, *, online: bool = False) -> int:
             )
             if proc.returncode == 0:
                 summary_line = next((ln.strip() for ln in proc.stdout.splitlines() if ln.strip()), "连通成功")
-                print(f"  [OK] X List (twitterapi.io): {summary_line}")
+                print(f"  {_tag('OK')} X List (twitterapi.io): {summary_line}")
             else:
                 err_line = redact_secrets((proc.stderr or proc.stdout or "").strip().splitlines()[-1] if (proc.stderr or proc.stdout) else "连接失败")
-                print(f"  [FAIL] X List (twitterapi.io): {err_line}")
+                print(f"  {_tag('FAIL')} X List (twitterapi.io): {err_line}")
                 hard_fail = True
 
+    print(f"\n{format_quick_commands(color=use_color)}")
     return 1 if hard_fail else 0

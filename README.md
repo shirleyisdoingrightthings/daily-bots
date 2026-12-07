@@ -38,27 +38,33 @@ Pick the workflow that fits your setup:
 
 Read existing briefings or pull zero-LLM real-time market & trending data straight in your terminal:
 
-1. **Install once** (or invoke `python3 run.py <cmd>` directly without installing):
+1. **Install once** (or skip installing and run `python3 run.py <cmd>` directly):
    ```bash
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
-   pip install -e .
+   python3 -m pip install -e .
+   dbot doctor
    ```
-2. **Instant zero-key preview**: run `dbot doctor` to check local status and `dbot us --raw` / `dbot gh-hn --raw` for live raw quotes, headlines, and trending lists.
+   ```bash
+   # Uninstall the `dbot` command entrypoint (keeps the cloned repo & local logs/ archives)
+   python3 -m pip uninstall daily-bots
+   ```
+   > **Zero-install alias & multi-Python note:** To avoid installing globally, set a temporary alias (`alias dbot='python3 /path/to/daily-bots/run.py'`; remove with `unalias dbot`). On systems with multiple Python versions (or Homebrew/Debian PEP 668), always run install and execution with the same `python3` (or inside a `.venv`), and ensure `python3 -m site --user-base`/bin is in `$PATH` if `dbot` reports `command not found`. (Option 1 already prints the full command cheat sheet via `dbot doctor`.)
+2. **Instant zero-key preview**: `dbot doctor` checks local status and prints the built-in command-to-workflow cheat sheet; then run `dbot us --raw` / `dbot gh-hn --raw` for live raw quotes, headlines, and trending lists.
 3. **Optional live Chinese briefings (`--fresh`)**: set `BOT_AGENT_CMD` (e.g., `"claude -p"`, `"codex exec"`, `"gemini -p"`) or `BOT_LLM_API_KEY`, then run `dbot us --fresh` / `dbot today --fresh`.
 
 | Command | Channel / Default Sections | Notes |
 | :--- | :--- | :--- |
-| `dbot us` | US Stock & Crypto Close (`核心数据及状态` + `盘面核心定性与主线` + `领涨/领跌 Top 3`) | Pass `--full` for risk frame, movers & watchlist |
-| `dbot us-news` (`fin`) | US Market Headlines (`⚡ 30秒速览` + 4–5★ news) | Standalone news briefing |
-| `dbot cn` / `cn-pre` / `cn-close` | China A-Share Premarket / Close (`cn` auto-picks by time; `-pre`/`-close` overrides) | Shows all sections except trading desk risk frame (`--full` to expand) |
-| `dbot ai` | AI Industry Daily (`⚡ 30秒速览` + tiered news) | Global AI models, compute & robotics |
-| `dbot x` (`builder`) | X Hotspots & AI Builder (`⚡ 30秒速览` + 5–7 threads + `⚡ 短讯雷达`) | Needs `TWITTERAPI_IO_KEY` + `X_LIST_ID` |
+| `dbot us` | US Stock & Crypto Close (core KPIs + market thesis + top 3 gainers/losers) | Pass `--full` for status ruler, movers & watchlist |
+| `dbot us-news` | US Market Headlines (30-sec brief + 4–5★ news) | Standalone news briefing |
+| `dbot cn` / `cn-pre` / `cn-close` | China A-Share Premarket / Close (`cn` auto-picks by time; `-pre` / `-close` overrides) | Shows all sections except status ruler (`--full` to expand) |
+| `dbot ai` | AI Industry Daily (30-sec brief + tiered news) | Global AI models, compute & robotics |
+| `dbot x` | X Hotspots & AI Builder (30-sec brief + 5–7 threads + quick radar) | Needs `TWITTERAPI_IO_KEY` + `X_LIST_ID` |
 | `dbot gh` / `dbot hn` / `dbot gh-hn` | GitHub New Rising (`--all` adds repeat stars) / HN Top 8 / Combined | Separate views or combined edition |
 | `dbot market` / `dbot today` | Market Chain (`us` + `us-news` + `cn`) / All 5 Channels | Batch terminal output |
-| `dbot status` / `dbot doctor` | 5-Bot daily run & archive table / tiered config check (`--online`) | Never prints secrets |
+| `dbot status` / `dbot doctor` | 5-Bot daily run & archive table / tiered config check (`--online`) | Prints built-in command cheat sheet; never prints secrets |
 
-- **Flags**: `--fresh` (force live fetch + draft), `--raw` (zero-LLM raw quotes/headlines/trending), `--full` (keep risk/watchlist details), `--date YYYY-MM-DD`, `--plain` (no ANSI/OSC8), `--json`.
+- **Flags**: `--fresh` (force live fetch + draft), `--raw` (zero-LLM raw quotes/headlines/trending), `--full` (keep status ruler & watchlist details), `--date YYYY-MM-DD`, `--plain` (no ANSI/OSC8), `--json`.
 
 ### Option 2 — Agent-Guided Scheduled Setup (Feishu + Notion)
 
@@ -94,7 +100,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
 ├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 222 tests)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 223 tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -163,7 +169,7 @@ daily-bots/
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(222 offline unit tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(223 offline unit tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

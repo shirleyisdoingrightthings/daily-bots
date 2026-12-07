@@ -42,23 +42,29 @@
    ```bash
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
-   pip install -e .
+   python3 -m pip install -e .
+   dbot doctor
    ```
-2. **零 Key 即刻体验**：运行 `dbot doctor` 检查本地环境，直接执行 `dbot us --raw` / `dbot gh-hn --raw` 秒看实时报价、要闻与榜单。
+   ```bash
+   # 如不再需要 `dbot` 全局入口，随时卸载（仅移除命令入口，不会删除仓库与本地 logs/ 归档）
+   python3 -m pip uninstall daily-bots
+   ```
+   > **免安装临时别名与多 Python 版本提醒：** 不想全局安装时，可直接设置临时别名（`alias dbot='python3 /path/to/daily-bots/run.py'`；取消用 `unalias dbot`）。若本机存在多个 Python 版本（或遇 Homebrew/Debian PEP 668 限制），请确保安装和运行时使用同一个 `python3`（或先进入 `.venv`）；若安装后提示找不到 `dbot`，检查 `python3 -m site --user-base`/bin 是否已加入 `$PATH`。（`dbot doctor` 已内置全套快捷指令速查表。）
+2. **零 Key 即刻体验**：运行 `dbot doctor` 检查本地环境并自动弹出指令与工作流对照表；随后可直接执行 `dbot us --raw` / `dbot gh-hn --raw` 秒看实时报价、要闻与榜单。
 3. **可选 `--fresh` 现场出中文精读稿**：配置 `BOT_AGENT_CMD`（复用本机 `"claude -p"` / `"codex exec"` / `"gemini -p"`）或 `BOT_LLM_API_KEY` 后，运行 `dbot us --fresh` / `dbot today --fresh`。
 
 | 快捷命令 | 对应栏目与默认输出板块 | 补充参数说明 |
 | :--- | :--- | :--- |
-| `dbot us` | 美股收盘 & 加密行情（`核心数据及状态` + `盘面核心定性与主线` + `领涨/领跌 Top 3`） | 加 `--full` 展开交易台风控、异动个股与自选明细 |
-| `dbot us-news`（`fin`） | 美股要闻（`⚡ 30秒速览` + 4–5 星精选要闻） | 独立查看要闻 |
-| `dbot cn` / `cn-pre` / `cn-close` | A 股开盘前瞻 / 收盘复盘（`cn` 按时间自动识别；支持 `-pre` / `-close`） | 仅默认隐藏交易台风控框架（加 `--full` 展开） |
+| `dbot us` | 美股收盘 & 加密行情（`核心数据及状态` + `盘面核心定性与主线` + `领涨/领跌 Top 3`） | 加 `--full` 展开状态定档与观察标尺、异动个股与自选明细 |
+| `dbot us-news` | 美股要闻（`⚡ 30秒速览` + 4–5 星精选要闻） | 独立查看要闻 |
+| `dbot cn` / `cn-pre` / `cn-close` | A 股开盘前瞻 / 收盘复盘（`cn` 按时间自动识别；支持 `-pre` / `-close`） | 默认隐藏状态定档与观察标尺（加 `--full` 展开） |
 | `dbot ai` | AI 产业日报（`⚡ 30秒速览` + 分级要闻） | 覆盖模型、算力、投融资与机器人 |
-| `dbot x`（`builder`） | X 热点 & AI Builder（`⚡ 30秒速览` + 5–7 条讨论帖 + `⚡ 短讯雷达`） | 需配置 `TWITTERAPI_IO_KEY` 与 `X_LIST_ID` |
+| `dbot x` | X 热点 & AI Builder（`⚡ 30秒速览` + 5–7 条讨论帖 + `⚡ 短讯雷达`） | 需配置 `TWITTERAPI_IO_KEY` 与 `X_LIST_ID` |
 | `dbot gh` / `dbot hn` / `dbot gh-hn` | GitHub 今日新星榜（`--all` 附熟面孔） / HN Top 8 / 完整合刊 | 支持拆分单看或看合刊 |
 | `dbot market` / `dbot today` | 市场联播（`us` + `us-news` + `cn`） / 今日全部 5 栏目总览 | 批量终端排版输出 |
-| `dbot status` / `dbot doctor` | 5 个 Bot 今日运行与归档状态 / 分层环境自检（`--online`） | 严格脱敏，绝不打印密钥 |
+| `dbot status` / `dbot doctor` | 5 个 Bot 今日运行与归档状态 / 分层环境自检（`--online`） | 附内置快捷指令速查表；严格脱敏，绝不打印密钥 |
 
-- **常用参数**：`--fresh`（强制重抓并现场出稿）、`--raw`（0 LLM 秒看原始行情/新闻标题/热榜）、`--full`（完整版含风控与明细）、`--date YYYY-MM-DD`、`--plain`（去色纯文本）、`--json`。
+- **常用参数**：`--fresh`（强制重抓并现场出稿）、`--raw`（0 LLM 秒看原始行情/新闻标题/热榜）、`--full`（完整版含状态标尺与明细）、`--date YYYY-MM-DD`、`--plain`（去色纯文本）、`--json`。
 
 ### 方案二：交给 AI Agent 一键部署定时推送（飞书 + Notion）
 
@@ -94,7 +100,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
 ├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、222 项单测）
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、223 项单测）
 └── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
 ```
 
@@ -163,7 +169,7 @@ daily-bots/
 
 - **核心工程特性与共享运行时** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *（并发预取与有界超时、跨进程原子账本锁、发稿新鲜度与脱敏闸门、飞书卡片 2.0 分页加签、幂等 Notion 归档、Exa 三态核查）*
 - **环境配置、Notion 建表与自部署指南** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *（Agent 引导配置清单、飞书 Webhook、`twitterapi.io` 与 X List、Notion 6 字段建表规范、自定义 LLM 适配器）*
-- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（222 项离线单测、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
+- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（223 项离线单测、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
 

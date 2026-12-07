@@ -5,10 +5,10 @@ run.py / dbot — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全
 既支持原有定时调度接口（fetch / raw-fetch / render / send / health / reconcile / prune-logs），
 也支持零飞书/零 Notion 的 `dbot` 终端快捷指令与 `doctor` 环境自检：
   dbot us [--fresh|--raw|--full]     美股核心数据、定性与主线、领涨/领跌 Top 3
-  dbot us-news | fin                美股要闻（4–5 星精选）
-  dbot cn [-pre|-close]             A 股开盘前瞻 / 收盘复盘（默认隐藏交易台风控）
+  dbot us-news                      美股要闻（4–5 星精选）
+  dbot cn [-pre|-close]             A 股开盘前瞻 / 收盘复盘（默认隐藏状态定档与观察标尺）
   dbot ai                           AI 产业日报
-  dbot x | builder                  X 热点 & AI Builder
+  dbot x                            X 热点 & AI Builder
   dbot gh                           GitHub 今日新星榜（--all 附熟面孔）
   dbot hn                           Hacker News 热榜 Top 8
   dbot gh-hn                        GitHub & HN 完整合刊
@@ -59,6 +59,7 @@ from _bot_core.terminal import (  # noqa: E402
     draft_with_backend,
     filter_report_sections,
     find_report_text,
+    format_quick_commands,
     format_raw_context,
     format_status_table,
     render_html_for_terminal,
@@ -658,7 +659,7 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
     p.add_argument("--close", action="store_true", help="查看或生成 A 股收盘复盘")
     p.add_argument("--fresh", action="store_true", help="强制重新抓取并生成今日最新内容")
     p.add_argument("--raw", action="store_true", help="零 LLM 直接输出实时原始行情、新闻标题或热榜")
-    p.add_argument("--full", action="store_true", help="显示完整版（含风控、焦点个股与自选明细）")
+    p.add_argument("--full", action="store_true", help="显示完整版（含状态定档标尺、焦点个股与自选明细）")
     p.add_argument("--all", action="store_true", help="在 dbot gh 下额外包含持续霸榜熟面孔")
     p.add_argument("--date", default=None, help="查看指定日期归档 (YYYY-MM-DD)")
     p.add_argument("--plain", action="store_true", help="关闭 ANSI 配色与 OSC 8 链接，输出纯文本")
@@ -819,7 +820,18 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
-        print(__doc__.strip())
+        use_color = should_use_color("--plain" in args)
+        print("run.py / dbot — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全兼容）\n")
+        print(format_quick_commands(color=use_color))
+        print(
+            "\n定时调度用法:\n"
+            "  python3 run.py list\n"
+            "  python3 run.py prefetch <ai-daily|morning-catchup>\n"
+            "  python3 run.py render <bot>\n"
+            "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [--async-notion] [--local-only] [--stdout]\n"
+            "  python3 run.py health <bot> | chain-health\n"
+            "  python3 run.py reconcile [--dry-run] | prune-logs [--dry-run]"
+        )
         return 0
 
     cmd = args[0]
@@ -835,8 +847,9 @@ def main(argv: list[str] | None = None) -> int:
         if cmd_low == "doctor":
             p = argparse.ArgumentParser(prog="dbot doctor")
             p.add_argument("--online", action="store_true", help="额外执行在线代理、Notion Schema 与 X List 连通性检测")
+            p.add_argument("--plain", action="store_true", help="关闭 ANSI 配色")
             ns = p.parse_args(args[1:])
-            return run_doctor(REPO_ROOT, online=ns.online)
+            return run_doctor(REPO_ROOT, online=ns.online, color=should_use_color(ns.plain))
         return run_terminal_view(cmd_low, args[1:], repo_root=REPO_ROOT)
 
     if cmd == "list":
@@ -886,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) < 2 or args[1] not in ("fetch", "raw-fetch", "render", "send", "archive-only", "test-list"):
         print(
             "Usage:\n"
-            "  dbot <us|us-news|fin|cn|cn-pre|cn-close|ai|x|builder|gh|hn|gh-hn|market|today> [--fresh|--raw|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
+            "  dbot <us|us-news|cn|cn-pre|cn-close|ai|x|gh|hn|gh-hn|market|today> [--fresh|--raw|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
             "  dbot cn <-pre|-close> | dbot status | dbot doctor [--online]\n"
             "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [--async-notion] [--local-only] [--stdout]\n"
             f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}>\n"
