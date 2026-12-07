@@ -25,6 +25,36 @@ All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zer
 
 ---
 
+## Pipelines
+
+| Schedule (`UTC+8`) | Channel | Focus | Source |
+| :--- | :--- | :--- | :--- |
+| **`09:00` Stage 1** | [🤖 **AI Industry News**](./AI%20Daily%20News%20Bot/README.md) | Global foundation models, compute, funding, policy & robotics (TLDR + 6 RSS) | [`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) |
+| **`09:00` Stage 2** | [🔥 **X Hotspots & AI Builder**](./ai-builder-bot/README.md) | Curated public X List debates, top replies & long-form posts (`twitterapi.io`) | [`ai-builder-bot/`](./ai-builder-bot/) |
+| **`09:00` Stage 3** | [🐙 **GitHub & HN**](./github-hn-bot/README.md) | GitHub Daily/Weekly new trending repos & Hacker News Top 8 discussions | [`github-hn-bot/`](./github-hn-bot/) |
+| **`09:05` Stage 1** *(Tue–Sat)* | [🗽 **US Stock & Crypto Close**](./us%20stock%20bot/README.md) | Quant US market dashboard, 24h crypto, optional AI watchlist & 4–5★ headlines | [`us stock bot/`](./us%20stock%20bot/) |
+| **`09:05` Stage 2** *(Mon–Fri)* | [🇨🇳 **China A-Share Premarket**](./a-share-bot/README.md) | Pre-09:30 synthesis of prior A-share close, policy telegraphs & overnight US/A50 | [`a-share-bot/`](./a-share-bot/) |
+| **`16:15` Standalone** *(Mon–Fri)* | [🇨🇳 **China A-Share Close**](./a-share-bot/README.md) | 10 indices, 255d quant, exchange breadth, 16 institutional themes & state memory | [`a-share-bot/`](./a-share-bot/) |
+
+---
+
+## Repository Layout
+
+```text
+daily-bots/
+├── run.py                  # Unified cross-platform CLI & `dbot` entrypoint (terminal views/doctor/fetch/prefetch/render/send)
+├── .env.example            # Environment variable template (Feishu, X List, Notion, Exa, Proxy)
+├── AI Daily News Bot/      # 09:00 Stage 1: Global AI Industry News
+├── ai-builder-bot/         # 09:00 Stage 2: X Hotspots & AI Builder (Public X List)
+├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
+├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
+├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 232 Python + 4 JS tests)
+└── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
+```
+
+---
+
 ## Quickstart
 
 Pick the workflow that fits your setup:
@@ -38,7 +68,7 @@ Pick the workflow that fits your setup:
 
 Read existing briefings or pull zero-LLM real-time market & trending data straight in your terminal:
 
-1. **Install once** (or skip installing and run `python3 run.py <cmd>` directly):
+1. **Install once** (registers `dbot` persistently across terminal sessions; or skip installing and run `python3 run.py <cmd>`):
    ```bash
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
@@ -49,7 +79,10 @@ Read existing briefings or pull zero-LLM real-time market & trending data straig
    # Uninstall the `dbot` command entrypoint (keeps the cloned repo & local logs/ archives)
    python3 -m pip uninstall daily-bots
    ```
-   > **Zero-install alias & multi-Python note:** To avoid installing globally, set a temporary alias (`alias dbot='python3 /path/to/daily-bots/run.py'`; remove with `unalias dbot`). On systems with multiple Python versions (or Homebrew/Debian PEP 668), always run install and execution with the same `python3` (or inside a `.venv`), and ensure `python3 -m site --user-base`/bin is in `$PATH` if `dbot` reports `command not found`. (Option 1 already prints the full command cheat sheet via `dbot doctor`.)
+   > **Zero-install alias (temporary vs. permanent) & multi-Python note:**
+   > - **Temporary** (current shell session only): `alias dbot='python3 /path/to/daily-bots/run.py'` (remove with `unalias dbot`).
+   > - **Permanent without `pip install`**: append that line to `~/.zshrc` (macOS/zsh: `echo "alias dbot='python3 /path/to/daily-bots/run.py'" >> ~/.zshrc && source ~/.zshrc`), `~/.bashrc` (Linux/bash), or your PowerShell `$PROFILE` on Windows (`Set-Alias` / function `dbot { python C:\path\to\daily-bots\run.py @args }`).
+   > - On systems with multiple Python versions (or Homebrew/Debian PEP 668), always run install and execution with the same `python3` (or inside a `.venv`), and ensure `python3 -m site --user-base`/bin is in `$PATH` if `dbot` reports `command not found`. (`dbot doctor` already prints the full command cheat sheet.)
 2. **Instant zero-key preview**: `dbot doctor` checks local status and prints the built-in command-to-workflow cheat sheet; then run `dbot us --raw` / `dbot gh-hn --raw` for live raw quotes, headlines, and trending lists.
 3. **Optional live Chinese briefings (`--fresh`)**: set `BOT_AGENT_CMD` (e.g., `"claude -p"`, `"codex exec"`, `"gemini -p"`) or `BOT_LLM_API_KEY`, then run `dbot us --fresh` / `dbot today --fresh`.
 
@@ -66,7 +99,22 @@ Read existing briefings or pull zero-LLM real-time market & trending data straig
 
 - **Flags**: `--fresh` (force live fetch + draft), `--raw` (zero-LLM raw quotes/headlines/trending), `--full` (keep status ruler & watchlist details), `--date YYYY-MM-DD`, `--plain` (no ANSI/OSC8), `--json`.
 
-> See live terminal captures in **[Output Showcase → Terminal CLI (`dbot`)](#pipelines--showcase)** below.
+<details>
+<summary><strong>📸 Terminal CLI Showcase (Click to Expand · Zero Feishu / Notion)</strong></summary>
+
+> All cyan titles and inline links emit standard OSC 8 clickable hyperlinks (`⌘+Click` / `Ctrl+Click` in modern terminals such as iTerm2, Warp, Ghostty, VS Code, or Windows Terminal; pass `--plain` for visible plain URLs).
+
+| 🤖 AI Industry News (`dbot ai`) | 🔥 X Hotspots & AI Builder (`dbot x`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
+
+| 🐙 GitHub & HN (`dbot gh-hn`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
+
+</details>
 
 ### Option 2 — Agent-Guided Scheduled Setup (Feishu + Notion)
 
@@ -79,48 +127,8 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
    ```
 3. Verify connectivity with `python3 run.py doctor --online` and activate the `SKILL.md` schedules under `shared/scheduled-tasks/`.
 
-### Tiered API Requirements
-
-| Layer | Zero-Key / Free Path | Optional Keys & Paid Sources |
-| :--- | :--- | :--- |
-| **Fetch Layer** | `ai-news`, `gh`/`hn`, `us-stock`, `a-share` (`4/5` bots use 100% free public feeds/APIs) | `TWITTERAPI_IO_KEY` + `X_LIST_ID` (only `ai-builder` / `dbot x`); optional `EXA_API_KEY` + `ENABLE_EXA_ENRICH=1` for US/A-share uncovered mover verification |
-| **Drafting Layer** | Existing archives & `dbot <cmd> --raw` require `0` LLM keys; `BOT_AGENT_CMD` reuses local CLI subscriptions (`claude -p` / `codex exec` / `gemini -p`) | `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`) via pure `requests` REST |
-| **Delivery Layer** | `run.py <bot> send --local-only` skips Feishu & Notion cleanly | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` (+ optional HMAC secrets), `NOTION_ARCHIVE_API_KEY` + `NOTION_ARCHIVE_DATABASE_ID` |
-
-> Full environment reference, Notion 6-property schema, custom LLM adapter, and operations commands: **[Setup & Operations Guide](./docs/SETUP.md)** · **[Scheduler `SKILL.md` Specs](./shared/scheduled-tasks/README.md)**
-
----
-
-## Repository Layout
-
-```text
-daily-bots/
-├── run.py                  # Unified cross-platform CLI & `dbot` entrypoint (terminal views/doctor/fetch/prefetch/render/send)
-├── .env.example            # Environment variable template (Feishu, X List, Notion, Exa, Proxy)
-├── AI Daily News Bot/      # 09:00 Stage 1: Global AI Industry News
-├── ai-builder-bot/         # 09:00 Stage 2: X Hotspots & AI Builder (Public X List)
-├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
-├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
-├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 226 tests)
-└── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
-```
-
----
-
-## Pipelines & Showcase
-
-| Schedule (`UTC+8`) | Channel | Focus | Source |
-| :--- | :--- | :--- | :--- |
-| **`09:00` Stage 1** | [🤖 **AI Industry News**](./AI%20Daily%20News%20Bot/README.md) | Global foundation models, compute, funding, policy & robotics (TLDR + 6 RSS) | [`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) |
-| **`09:00` Stage 2** | [🔥 **X Hotspots & AI Builder**](./ai-builder-bot/README.md) | Curated public X List debates, top replies & long-form posts (`twitterapi.io`) | [`ai-builder-bot/`](./ai-builder-bot/) |
-| **`09:00` Stage 3** | [🐙 **GitHub & HN**](./github-hn-bot/README.md) | GitHub Daily/Weekly new trending repos & Hacker News Top 8 discussions | [`github-hn-bot/`](./github-hn-bot/) |
-| **`09:05` Stage 1** *(Tue–Sat)* | [🗽 **US Stock & Crypto Close**](./us%20stock%20bot/README.md) | Quant US market dashboard, 24h crypto, optional AI watchlist & 4–5★ headlines | [`us stock bot/`](./us%20stock%20bot/) |
-| **`09:05` Stage 2** *(Mon–Fri)* | [🇨🇳 **China A-Share Premarket**](./a-share-bot/README.md) | Pre-09:30 synthesis of prior A-share close, policy telegraphs & overnight US/A50 | [`a-share-bot/`](./a-share-bot/) |
-| **`16:15` Standalone** *(Mon–Fri)* | [🇨🇳 **China A-Share Close**](./a-share-bot/README.md) | 10 indices, 255d quant, exchange breadth, 16 institutional themes & state memory | [`a-share-bot/`](./a-share-bot/) |
-
 <details>
-<summary><strong>📸 Output Showcase (Click to Expand · All 5 Bots · Terminal CLI, Notion Archive &amp; Feishu Card 2.0)</strong></summary>
+<summary><strong>📸 Feishu &amp; Notion Showcase (Click to Expand · All 5 Bots · Notion Archive vs. Feishu Card 2.0)</strong></summary>
 
 > Each row compares Notion archiving on the left against Feishu Card 2.0 delivery on the right. Full-length captures are linked below each preview.
 
@@ -163,21 +171,17 @@ daily-bots/
 | <img src="./docs/assets/screenshots/a-share-close-notion-preview.webp" alt="China A-Share Close Notion Archive Preview" width="100%"> | <img src="./docs/assets/screenshots/a-share-close-feishu-preview.webp" alt="China A-Share Close Feishu Card Preview" width="100%"> |
 | [View full capture](./docs/assets/screenshots/a-share-close-notion-full.webp) | [View full capture](./docs/assets/screenshots/a-share-close-feishu-full.webp) |
 
-#### 3. Terminal CLI (`dbot`, Zero Feishu / Notion)
-
-> All cyan titles and inline links emit standard OSC 8 clickable hyperlinks (`⌘+Click` / `Ctrl+Click` in modern terminals such as iTerm2, Warp, Ghostty, VS Code, or Windows Terminal; pass `--plain` for visible plain URLs).
-
-| 🤖 AI Industry News (`dbot ai`) | 🔥 X Hotspots & AI Builder (`dbot x`) |
-| :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
-
-| 🐙 GitHub & HN (`dbot gh-hn`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
-| :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
-
 </details>
+
+### Tiered API Requirements
+
+| Layer | Zero-Key / Free Path | Optional Keys & Paid Sources |
+| :--- | :--- | :--- |
+| **Fetch Layer** | `ai-news`, `gh`/`hn`, `us-stock`, `a-share` (`4/5` bots use 100% free public feeds/APIs) | `TWITTERAPI_IO_KEY` + `X_LIST_ID` (only `ai-builder` / `dbot x`); optional `EXA_API_KEY` + `ENABLE_EXA_ENRICH=1` for US/A-share uncovered mover verification |
+| **Drafting Layer** | Existing archives & `dbot <cmd> --raw` require `0` LLM keys; `BOT_AGENT_CMD` reuses local CLI subscriptions (`claude -p` / `codex exec` / `gemini -p`) | `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`) via pure `requests` REST |
+| **Delivery Layer** | `run.py <bot> send --local-only` skips Feishu & Notion cleanly | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` (+ optional HMAC secrets), `NOTION_ARCHIVE_API_KEY` + `NOTION_ARCHIVE_DATABASE_ID` |
+
+> Full environment reference, Notion 6-property schema, custom LLM adapter, and operations commands: **[Setup & Operations Guide](./docs/SETUP.md)** · **[Scheduler `SKILL.md` Specs](./shared/scheduled-tasks/README.md)**
 
 ---
 
@@ -185,7 +189,7 @@ daily-bots/
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(226 offline unit tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(232 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

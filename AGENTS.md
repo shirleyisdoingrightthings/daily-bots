@@ -4,7 +4,7 @@
 
 ## 1. Core Architecture Invariants
 
-- **Zero LLM SDK lock-in**: All Python modules (`*_report.py`, `run.py`, `shared/`) MUST remain 100% deterministic—no hardcoded LLM SDK calls (OpenAI/Anthropic/Gemini). Editorial formatting and analytical rules live solely in Markdown (`prompt*.md` and `shared/scheduled-tasks/*/SKILL.md`).
+- **Zero LLM SDK lock-in**: All deterministic pipeline modules (`*_report.py`, `run.py`, `shared/_notion/`, `shared/quant_utils.py`) MUST contain zero hardcoded LLM SDK calls (OpenAI/Anthropic/Gemini). Editorial formatting and analytical rules live solely in Markdown (`prompt*.md` and `shared/scheduled-tasks/*/SKILL.md`), with optional `dbot --fresh` invoking user-configured `BOT_AGENT_CMD` or pure `requests` REST only on demand.
 - **Centralize shared logic in `shared/`**: Route all CLI operations through `run.py` + `shared/bot_registry.py` + `shared/env_loader.py`. Extend modular subpackages under `shared/_bot_core/` (behind `bot_utils.py`), `shared/_notion/` (behind `notion_archive.py`), and `shared/quant_utils.py` rather than duplicating HTTP retries, locking, Feishu delivery, Notion syncing, or quant calculations inside bot scripts.
 - **Pipeline execution order**: Preserve `fetch → draft → send` for single bots and `prefetch → render → send --async-notion` for sequential chains (`ai-daily`, `morning-catchup`).
 
@@ -40,7 +40,7 @@
 - **Mandatory checks before `git push`**:
   1. `python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .`
   2. `python3 run.py list`
-  3. `python3 -m unittest discover -s shared/tests -v` (100% offline, all tests passing)
+  3. `python3 -m unittest discover -s shared/tests -v` & `node --test shared/tests/dashboard.test.cjs` (100% offline, all tests passing)
   4. `ruff check .` (when `ruff` is installed) + relative Markdown link check + secret scan.
 
 ## 6. Workflow Upgrade Self-Evolution (Ratchet Loop)

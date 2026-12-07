@@ -9,18 +9,17 @@
 ## 工作流架构
 
 ```mermaid
-flowchart TD
-    T1["09:05 Mon-Fri 串行第 2 棒<br/>premarket（09:24 前完成）"] --> F1["run.py prefetch morning-catchup<br/>或 run.py render a-share premarket"]
-    F1 --> C1["自动融合三路输入<br/>1. 昨日 A 股收盘记忆（market_memory + archive）<br/>2. 15:00 至 09:24 国内宏观政策电报<br/>3. 刚生成的美股日报正稿 + 实时 A50 / 汇率 / 金油"]
-    C1 --> G1{"09:25 窗口或非交易日?"}
-    G1 -- "是" --> S1["SKIP_EXPIRED / SKIP_NON_TRADING_DAY"]
-    G1 -- "有效窗口" --> D1["AI Agent 按 prompt_premarket.md 写稿<br/>-> logs/report_cn_premarket.txt"]
-    D1 --> P1["run.py a-share send premarket<br/>飞书加签推送 + Notion (开盘前瞻)"]
-
-    T2["16:15 Mon-Fri 独立棒<br/>close（收盘复盘）"] --> F2["run.py a-share fetch close<br/>a_share_report.py --mode fetch --session close"]
-    F2 --> C2["并发采集全盘数据<br/>10 大宽基/风格 + 255 日量化 + 宽度/涨跌停<br/>+ 成交额环比/ETF 折溢价/期指基差 + 16 主线 + Exa 核查"]
-    C2 --> D2["AI Agent 按 prompt_close.md 写稿<br/>-> logs/report_cn_close.txt"]
-    D2 --> P2["run.py a-share send close<br/>飞书 + Notion (收盘复盘) + 写 market_memory.json"]
+flowchart LR
+    subgraph Pre["09:05 Mon-Fri · Premarket (&lt; 09:25)"]
+        direction LR
+        T1["prefetch / render<br/>a-share premarket"] --> G1{"Window<br/>&amp; trading?"}
+        G1 -- "No" --> S1["SKIP_EXPIRED /<br/>NON_TRADING_DAY"]
+        G1 -- "Yes" --> C1["Merge 3 Inputs<br/>Prev Close + Telegraphs<br/>+ US Close / A50"] --> D1["prompt_premarket.md<br/>-&gt; a-share send premarket<br/>Feishu + Notion"]
+    end
+    subgraph Cls["16:15 Mon-Fri · Close Review"]
+        direction LR
+        T2["a-share fetch<br/>close"] --> C2["Parallel Market Data<br/>10 Indices · 255d Quant · Breadth<br/>16 Themes + Exa"] --> D2["prompt_close.md<br/>-&gt; a-share send close<br/>Feishu + Notion + 60d Memory"]
+    end
 ```
 
 ---
@@ -106,7 +105,8 @@ dbot cn [-pre|-close]
 ## 关键文件与环境变量
 
 - `a_share_report.py` — 双场次数据采集器、255 日量化计算、16 主线汇总、T+1 时效闸门与双端投递引擎
+- `market_context_cn.py` — A 股板块排行输出与跨日状态/关注焦点提取工具
 - `prompt_premarket.md` — `09:05` 开盘前瞻写稿规范（1,700–2,100 字增量策略与 `🚦 早盘状态定档与观察标尺`）
 - `prompt_close.md` — `16:15` 收盘复盘写稿规范（量化复盘、`🚦 状态定档与观察标尺` 与 6 大主线统一三行格式）
-- **必填环境变量**：`FEISHU_WEBHOOK_CN`（专用 A 股群 Webhook，不会回退至 `FEISHU_WEBHOOK`）
+- **必填环境变量**：`FEISHU_WEBHOOK_CN`（专用 A 股群飞书推送必填，不会回退至 `FEISHU_WEBHOOK`；仅跑 `dbot` 或 `--local-only` 时可选）
 - **可选环境变量**：`FEISHU_SECRET_CN`、`A_SHARE_NOTION_EMBED_URL`、`ENABLE_EXA_ENRICH`（`0`/`1`）、`EXA_API_KEY`、`EXA_AGENT_EFFORT`（`medium`）、`NOTION_ARCHIVE_API_KEY`、`NOTION_ARCHIVE_DATABASE_ID`、`HTTPS_PROXY`。

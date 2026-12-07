@@ -9,16 +9,13 @@
 ## Workflow Architecture
 
 ```mermaid
-flowchart TD
-    A["Trigger: Daily 09:00 CST (Stage 3/3)<br/>Mon-Sat: daily | Sun: weekly"] --> B["python3 run.py github-hn fetch [daily|weekly]<br/>github_hn_report.py --mode fetch"]
-    B --> C["Parallel Fetch (sources.py)<br/>1. GitHub Trending full-page fresh-first + Python/TS fallback + README<br/>2. HN Firebase top/best + Algolia 36h (pool up to 12)<br/>+ external article bodies + Firebase/Algolia top 5 comments"]
-    C --> D["Cross-Day &amp; Cross-Bot Tagging<br/>1. 30-day seen_history.json (marks 🆕 vs 🔁 MM月DD日)<br/>2. 4-day shared/logs/daily_topic_ledger.json (marks overlap)"]
-    D --> E{"Mode?"}
-    E -- "Mon-Sat (daily)" --> F1["Emit === FETCH_OK ===<br/>Draft via prompt.md"]
-    E -- "Sunday (weekly)" --> F2["Emit === WEEKLY_OK ===<br/>Draft via prompt_weekly.md"]
-    F1 & F2 --> G["Save logs/report_draft.txt"]
-    G --> H["python3 run.py github-hn send [daily|weekly]"]
-    H --> I["Feishu Card 2.0 + Notion (🐙 GitHub &amp; HN)<br/>Report Type: 日报 (daily) / 周盘点 (weekly)<br/>+ Record ONLY published URLs in seen_history.json"]
+flowchart LR
+    A["09:00 CST Daily<br/>Stage 3/3 · github-hn fetch"] --> B["Parallel Fetch (sources.py)<br/>GitHub fresh-first + README<br/>HN Top/Best + Algolia + 5 comments"]
+    B --> C["Cross-Day &amp; Cross-Bot<br/>30d seen_history (🆕/🔁)<br/>+ 4d Stages 1-2 ledger"]
+    C --> D{"Day?"}
+    D -- "Mon-Sat" --> E1["FETCH_OK<br/>prompt.md"]
+    D -- "Sun" --> E2["WEEKLY_OK<br/>prompt_weekly.md"]
+    E1 & E2 --> F["github-hn send<br/>Feishu + Notion + record<br/>ONLY published URLs"]
 ```
 
 ---
@@ -80,4 +77,4 @@ dbot gh-hn  # or: dbot gh [--all] / dbot hn
 - `sources.py` — GitHub Trending scraper, README fetcher, HN Firebase + Algolia aggregator, comment extractor
 - `github_hn_report.py` — History tagging, ledger cross-check, Feishu push, and Notion archiving (`日报` / `周盘点`)
 - `prompt.md` / `prompt_weekly.md` — Plain-language editorial templates (GitHub: scene label inside repo title parentheses, merged single-paragraph explanation + Build takeaway, no `适用建议` bar, recurring H3 toggle; HN: direct `≤28`-char headline + 1–2 prose paragraphs weaving in concrete `@handle` discussions and count-free inline `<a href="...">HN 讨论</a>` link)
-- **Env Vars**: `FEISHU_WEBHOOK` (required), `NOTION_ARCHIVE_API_KEY` & `NOTION_ARCHIVE_DATABASE_ID` (optional), `HTTPS_PROXY` (optional).
+- **Env Vars**: `FEISHU_WEBHOOK` (required for Feishu delivery; optional under `dbot` / `--local-only`), `FEISHU_SECRET` (optional), `NOTION_ARCHIVE_API_KEY` & `NOTION_ARCHIVE_DATABASE_ID` (optional), `HTTPS_PROXY` (optional).

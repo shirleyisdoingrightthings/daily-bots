@@ -9,17 +9,13 @@
 ## Workflow Architecture
 
 ```mermaid
-flowchart TD
-    A["Trigger: Daily 09:00 CST<br/>(Stage 2/3 · After AI Daily News)"] --> B["python3 run.py ai-builder fetch<br/>builder_report.py --mode fetch"]
-    B --> C["Load Stage 1 daily_topic_ledger.json<br/>+ 7-day sent_urls.json + 5-day self headlines"]
-    C --> D["twitterapi.io /twitter/list/tweets<br/>24h window · 4-Stage Low-Noise Diversity Funnel<br/>Cap per builder: PER_BUILDER_CAP=2 · Top-40 Pool"]
-    D --> E["Deep Content Enrichment<br/>1. Ad-filtered /twitter/tweet/replies/v2 (author self-reply <= 1)<br/>2. /twitter/article + concurrent fetch_article_text"]
-    E --> F{"Kept tweets &gt; 0?"}
-    F -- "No" --> Y["Emit === NO_TWEETS ==="]
-    F -- "Yes" --> G["Write logs/last_context.txt<br/>Emit === FETCH_OK ==="]
-    G --> H["AI Agent Drafts 5-7 HN-Style Threads<br/>Title links main tweet + Top Replies + ⚡ Radar<br/>-&gt; logs/report_draft.txt"]
-    H --> I["python3 run.py ai-builder send<br/>bot_utils.send_x_linked_report"]
-    I --> J["Validate x.com status link gate<br/>-&gt; Feishu Card 2.0 + Notion (🔥 X 热点 &amp; AI Builder)<br/>-&gt; Update sent_urls &amp; daily_topic_ledger"]
+flowchart LR
+    A["09:00 CST Daily<br/>Stage 2/3 · ai-builder fetch"] --> B["Load Dedup Pools<br/>Stage 1 ledger + 7d URLs<br/>+ 5d self headlines"]
+    B --> C["X List 24h Funnel<br/>twitterapi.io · 4 stages<br/>CAP=2 · Top-40 Pool"]
+    C --> D["Enrich Threads<br/>Ad-filtered replies v2<br/>+ X Articles &amp; blogs"]
+    D -- "0 kept" --> Y["NO_TWEETS"]
+    D -- "&gt; 0" --> E["last_context.txt<br/>=== FETCH_OK ===<br/>-&gt; prompt.md (5-7)"]
+    E --> F["ai-builder send<br/>x.com gate + Feishu + Notion<br/>+ ledger &amp; sent_urls"]
 ```
 
 ---
@@ -82,7 +78,8 @@ dbot x
 
 ## Key Files & Environment Variables
 
-- `builder_report.py` — `twitterapi.io` client, HN-style heat ranking, ad-filtered replies, X Article & external blog enrichment, CLI (`fetch` / `send` / `test-list` / `archive-only`)
+- `builder_report.py` — `twitterapi.io` client, HN-style heat ranking, 4-stage diversity funnel, ad-filtered replies, CLI (`fetch` / `send` / `test-list` / `archive-only`)
+- `twitterapi_content.py` — X Article (`/twitter/article`), tweet detail, and external blog body extraction helpers
 - `prompt.md` — Editorial spec (HN-style high-like/high-reply threads, title links directly to primary tweet, comment debates + optional `⚡ 短讯雷达`)
-- **Required Env Vars**: `TWITTERAPI_IO_KEY`, `X_LIST_ID`, `FEISHU_WEBHOOK`
+- **Required Env Vars**: `TWITTERAPI_IO_KEY`, `X_LIST_ID` (`FEISHU_WEBHOOK` required for Feishu delivery; optional under `dbot` / `--local-only`)
 - **Optional Env Vars**: `BUILDER_WINDOW_H` (`24`), `BUILDER_PER_ACCOUNT_CAP` (`2`), `BUILDER_MAX_CONTEXT_TWEETS` (`40`), `BUILDER_LIST_SCAN_LIMIT` (`300`), `BUILDER_INCLUDE_REPLIES` (`0`), `FEISHU_SECRET`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.

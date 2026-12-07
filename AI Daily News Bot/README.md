@@ -9,20 +9,14 @@
 ## Workflow Architecture
 
 ```mermaid
-flowchart TD
-    A["Trigger: Daily 09:00 CST<br/>(Stage 1/3 · Daily every day)"] --> B["python3 run.py ai-news fetch<br/>daily_report.py --mode fetch"]
-    B --> C{"already_ran_today<br/>or proxy check"}
-    C -- "Skip / Proxy Fail" --> X["Exit with Marker<br/>SKIP_ALREADY_RAN / SKIP_PROXY"]
-    C -- "Pass" --> D["Parallel Source Fetch<br/>TLDR AI + Tech (48h, 2-hop)<br/>+ 6 Vertical RSS Feeds (24h)"]
-    D --> E["Filter &amp; Deduplicate<br/>7-day sent_urls.json + low-value regex<br/>+ 8-thread full-text extraction"]
-    E --> F{"Kept articles &gt; 0?"}
-    F -- "No" --> Y["NO_NEWS + update .zero_streak.json"]
-    F -- "Yes" --> G["Write logs/last_context.txt<br/>+ logs/fetch_meta.json<br/>Emit === FETCH_OK ==="]
-    G --> H["AI Agent Drafts Report<br/>Follows prompt.md -&gt; logs/report_draft.txt"]
-    H --> I["python3 run.py ai-news send<br/>daily_report.py --mode send"]
-    I --> J["sanitize_html -&gt; Feishu Card 2.0"]
-    J --> K["archive_and_sync_notion (🤖 AI 产业日报)"]
-    K --> L["Update sent_urls.json<br/>+ Write shared/logs/daily_topic_ledger.json"]
+flowchart LR
+    A["09:00 CST Daily<br/>Stage 1/3 · ai-news fetch"] --> B{"Ran today<br/>or proxy?"}
+    B -- "Fail" --> X["SKIP_ALREADY_RAN<br/>/ SKIP_PROXY"]
+    B -- "Pass" --> C["Parallel Fetch<br/>TLDR 48h + 6 RSS<br/>(24h; Ars 48h)"]
+    C --> D["Filter &amp; Dedup<br/>7d sent_urls + 8-thread<br/>full-text (&lt;= 28)"]
+    D -- "0 kept" --> Y["NO_NEWS +<br/>.zero_streak"]
+    D -- "&gt; 0" --> E["last_context.txt<br/>=== FETCH_OK ===<br/>-&gt; prompt.md"]
+    E --> F["ai-news send<br/>Feishu Card 2.0 + Notion<br/>+ shared topic ledger"]
 ```
 
 ---
@@ -84,4 +78,4 @@ dbot ai
 
 - `daily_report.py` — Deterministic fetch, filter, deliver, and ledger writer
 - `prompt.md` — Editorial spec (5-star to 3-star ordering, 30-second overview, ≤28-char Chinese headlines, non-bold lead sentences, 3-day self-dedup, controlled HTML tags)
-- **Env Vars**: `FEISHU_WEBHOOK` (required), `FEISHU_SECRET` (optional), `NOTION_ARCHIVE_API_KEY` & `NOTION_ARCHIVE_DATABASE_ID` (optional), `HTTPS_PROXY` (optional).
+- **Env Vars**: `FEISHU_WEBHOOK` (required for Feishu delivery; optional under `dbot` / `--local-only`), `FEISHU_SECRET` (optional), `NOTION_ARCHIVE_API_KEY` & `NOTION_ARCHIVE_DATABASE_ID` (optional), `HTTPS_PROXY` (optional).

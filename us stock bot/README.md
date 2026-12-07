@@ -11,17 +11,13 @@
 ## Workflow Architecture
 
 ```mermaid
-flowchart TD
-    A["Trigger: Tue-Sat 09:05 CST<br/>(Stage 1/2 · Tracks last closed US session)"] --> B["python3 run.py us-stock fetch<br/>stock_report.py --mode fetch"]
-    B --> C["Fetch Quotes &amp; Session Gate<br/>CNBC API (Indices, US2Y/10Y/10YTIP, MOVE, VIX/VIX3M, DXY/JPY=/Gold/Brent, SOXX/HYG/IEI, 11 GICS, 30-stock breadth, RSP + optional watchlist.json)"]
-    C --> D{"New US trading<br/>session vs .last_session?"}
-    D -- "Weekend / Holiday" --> Y["Emit === SKIP_NO_NEW_SESSION ==="]
-    D -- "New Session" --> E["Parallel Data Enrichment<br/>1. 220d Daily K-line (.SPX/.IXIC/.RUT IWM: MA20/50/200, HV20/HV60/VRP, CLV/RVOL, RSI14, %B)<br/>2. CoinGecko 24h Crypto + Perp Funding/OI + Fear &amp; Greed fallback<br/>3. Nasdaq Calendar API (5-day Earnings + US Macro Events)<br/>4. 6 Financial RSS Feeds (CNBC x3, WSJ x2, Fed; 48h + full text)<br/>5. Optional Exa: paywall summaries + Exa Agent (up to 6 movers)"]
-    E --> F["Inject 5-day view of 60-day logs/market_memory.json + regime hint<br/>Write logs/last_context.txt<br/>Emit === FETCH_OK ==="]
-    F --> G["AI Agent Drafts 2 Files<br/>prompt_market.md -&gt; logs/report_market.txt<br/>prompt_news.md -&gt; logs/report_news.txt"]
-    G --> H["python3 run.py us-stock send<br/>stock_report.py --mode send"]
-    H --> I["Freshness Gate + HTML Sanitize + Sequential Feishu Push<br/>(snapshots failed payloads to pending_messages.json)"]
-    I --> J["Combined Notion Archive (🗽 美股与加密)<br/>+ Update .last_session, sent_urls &amp; market_memory.json"]
+flowchart LR
+    A["09:05 CST Tue-Sat<br/>Stage 1/2 · us-stock fetch"] --> B["CNBC Batched Quotes<br/>Indices · US10YTIP/MOVE · VIX<br/>Breadth · Watchlist"]
+    B --> C{"New US<br/>session?"}
+    C -- "Holiday / Weekend" --> X["SKIP_NO_NEW_SESSION"]
+    C -- "New" --> D["Parallel Enrichment<br/>220d K-line + Crypto + Events<br/>+ 6 RSS + Optional Exa"]
+    D --> E["60d Memory + Regime<br/>FETCH_OK -&gt; prompt_market<br/>&amp; prompt_news"]
+    E --> F["us-stock send<br/>Feishu x2 + Notion<br/>+ memory &amp; .last_session"]
 ```
 
 ---
@@ -130,7 +126,8 @@ dbot us && dbot us-news
 ## Key Files & Environment Variables
 
 - `stock_report.py` — Quote/crypto/calendar/news/Exa collector, watchlist loader, session gate, dual-message delivery, and market memory
+- `market_events.py` — Nasdaq earnings & macro calendar fetcher and 5-day financial events formatter
 - `prompt_market.md` / `prompt_news.md` — Editorial specs for Message 1 (Dashboard) and Message 2 (Headlines)
 - `watchlist.example.json` — Public template illustrating stratified watchlist configuration (copy to git-ignored `watchlist.json`)
-- **Required Env Vars**: `FEISHU_WEBHOOK`
+- **Required Env Vars**: `FEISHU_WEBHOOK` (required for Feishu delivery; optional under `dbot` / `--local-only`)
 - **Optional Env Vars**: `FEISHU_SECRET`, `US_STOCK_NOTION_EMBED_URL`, `WATCHLIST_FILE`, `ENABLE_EXA_ENRICH` (`0`/`1`), `EXA_API_KEY`, `EXA_AGENT_EFFORT` (`medium`), `COINGECKO_API_KEY`, `NOTION_ARCHIVE_API_KEY`, `NOTION_ARCHIVE_DATABASE_ID`, `HTTPS_PROXY`.

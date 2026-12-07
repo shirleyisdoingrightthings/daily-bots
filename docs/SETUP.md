@@ -44,8 +44,10 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | :--- | :--- | :--- |
 | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` | All bots / A-Share | Feishu (Lark) custom bot webhook URL (`FEISHU_WEBHOOK_CN` is required for `a-share-bot`, no fallback) |
 | `FEISHU_SECRET` / `FEISHU_SECRET_CN` | Optional (All / A-Share) | Feishu webhook HMAC-SHA256 signing secret (automatically signs `timestamp` + `sign` per webhook) |
+| `FEISHU_UNCERTAIN_ACTION` | Optional (All / recovery) | Single-run resolution for an unconfirmed Feishu card (`report:2:confirmed` or `report:2:retry`, see below) |
 | `TWITTERAPI_IO_KEY` | X Hotspots & AI Builder | Paid API key from [twitterapi.io](https://twitterapi.io/) for public X List fetching |
 | `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
+| `BUILDER_WINDOW_H` / `BUILDER_PER_ACCOUNT_CAP` / `BUILDER_MAX_CONTEXT_TWEETS` / `BUILDER_LIST_SCAN_LIMIT` / `BUILDER_INCLUDE_REPLIES` | Optional (X Hotspots) | Tune X List lookback hours (`24`), per-builder cap (`2`), context pool size (`40`), scan limit (`300`), and author reply inclusion (`0`) |
 | `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
 | `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
 | `BOT_ASYNC_NOTION` | Optional (all bots) | Set `1` (or pass `--async-notion` to `run.py <bot> send`) to run Notion sync in background after Feishu delivery. Each worker records its result in `logs/run.jsonl`. Use `run.py reconcile --only-failed` for failures or attempts still unconfirmed after 30 minutes |
@@ -63,6 +65,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, model name (`gpt-4.1-mini` / `gemini-2.5-flash`), or explicit `gemini` provider |
 | `BOT_LOCAL_ONLY` | Optional (all bots) | Set `1` (or pass `--local-only` to `run.py <bot> send`) to skip Feishu and save/archive locally |
 | `DAILY_BOTS_HOME` | Optional (`dbot`) | Explicit path to repository root when running installed `dbot` outside the repo directory |
+| `BOT_PYTHON` | Optional (all bots) | Absolute path to the Python interpreter used by `run.py` subprocesses and `--async-notion` workers |
 | `BOT_PLIST_PREFIX` | Optional (macOS only) | Prefix for `~/Library/LaunchAgents/<prefix>.<bot-id>.plist` |
 
 ---
@@ -97,8 +100,12 @@ Keep the original draft and destination when resuming delivery. The bot skips co
 Use Python 3.12 or newer for new deployments. Set `BOT_PYTHON` in your local `.env` to the absolute path of that interpreter and install `requirements.txt` with the same interpreter. Update scheduled jobs to start `run.py` with it as well. Python 3.9 remains covered during migration. Once deployments use a supported interpreter, remove the 3.9 CI job and update the minimum Python version, Ruff target, and README badges together.
 
 ```bash
-# Run full offline unit test suite
+# Run full offline unit test suite (Python + JS dashboard)
 python3 -m unittest discover -s shared/tests -v
+node --test shared/tests/dashboard.test.cjs
+
+# Optional Ruff lint check (matches CI)
+ruff check .
 
 # Syntax-check all Python modules cleanly (Python 3.9+)
 python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .
