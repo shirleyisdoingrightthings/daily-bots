@@ -15,19 +15,12 @@ from __future__ import annotations
 import argparse
 import io
 from contextlib import nullcontext, redirect_stderr
-import html  # noqa: F401
-import json  # noqa: F401
 import os
-import re  # noqa: F401
 import subprocess  # noqa: F401
 import sys
-import tempfile  # noqa: F401
-import threading  # noqa: F401
 import time  # noqa: F401
-from concurrent.futures import ThreadPoolExecutor  # noqa: F401
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse  # noqa: F401
 
 import requests  # noqa: F401
 

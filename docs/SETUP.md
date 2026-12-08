@@ -62,6 +62,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `BOT_ARCHIVE_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `logs/archive/*.txt` (default: `7`) |
 | `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command for on-demand drafting via stdin (`"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format json -p {prompt}"`) |
 | `BOT_NO_ANIM` | Optional (`dbot`) | Set `1` to disable animated terminal hurdle progress and emit only a one-line timing/token summary |
+| `BOT_DRAFT_TIMEOUT` | Optional (`dbot --fresh`) | Subprocess/REST timeout in seconds for on-demand drafting (default `300`, clamped to `30–900`) |
 | `BOT_LLM_API_KEY` | Optional (`dbot --fresh`) | Direct REST API key (OpenAI-compatible or Gemini) when not using `BOT_AGENT_CMD` |
 | `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, model name (`gpt-4.1-mini` / `gemini-2.5-flash`), or explicit `gemini` provider |
 | `BOT_LOCAL_ONLY` | Optional (all bots) | Set `1` (or pass `--local-only` to `run.py <bot> send`) to skip Feishu and save/archive locally |

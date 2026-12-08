@@ -29,14 +29,14 @@ All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zer
 
 ## Pipelines
 
-| Schedule (`UTC+8`) | Channel | Focus | Source |
-| :--- | :--- | :--- | :--- |
-| **`09:00` Stage 1** | [🤖 **AI Industry News**](./AI%20Daily%20News%20Bot/README.md) | Global foundation models, compute, funding, policy & robotics (TLDR + 6 RSS) | [`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) |
-| **`09:00` Stage 2** | [🔥 **X Hotspots & AI Builder**](./ai-builder-bot/README.md) | Curated public X List debates, top replies & long-form posts (`twitterapi.io`) | [`ai-builder-bot/`](./ai-builder-bot/) |
-| **`09:00` Stage 3** | [🐙 **GitHub & HN**](./github-hn-bot/README.md) | GitHub Daily/Weekly new trending repos & Hacker News Top 8 discussions | [`github-hn-bot/`](./github-hn-bot/) |
-| **`09:05` Stage 1** *(Tue–Sat)* | [🗽 **US Stock & Crypto Close**](./us%20stock%20bot/README.md) | Quant US market dashboard, 24h crypto, optional AI watchlist & 4–5★ headlines | [`us stock bot/`](./us%20stock%20bot/) |
-| **`09:05` Stage 2** *(Mon–Fri)* | [🇨🇳 **China A-Share Premarket**](./a-share-bot/README.md) | Pre-09:30 synthesis of prior A-share close, policy telegraphs & overnight US/A50 | [`a-share-bot/`](./a-share-bot/) |
-| **`16:15` Standalone** *(Mon–Fri)* | [🇨🇳 **China A-Share Close**](./a-share-bot/README.md) | 10 indices, 255d quant, exchange breadth, 16 institutional themes & state memory | [`a-share-bot/`](./a-share-bot/) |
+| Schedule (`UTC+8`) | Channel | CLI | Focus | Source |
+| :--- | :--- | :--- | :--- | :--- |
+| **`09:00` Stage 1** | [🤖 **AI Industry News**](./AI%20Daily%20News%20Bot/README.md) | `dbot ai` | Global foundation models, compute, funding, policy & robotics (TLDR + 6 RSS) | [`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) |
+| **`09:00` Stage 2** | [🔥 **X Hotspots & AI Builder**](./ai-builder-bot/README.md) | `dbot x` | Curated public X List debates, top replies & long-form posts (`twitterapi.io`) | [`ai-builder-bot/`](./ai-builder-bot/) |
+| **`09:00` Stage 3** | [🐙 **GitHub & HN**](./github-hn-bot/README.md) | `dbot gh-hn` | GitHub Daily/Weekly new trending repos & Hacker News Top 8 discussions | [`github-hn-bot/`](./github-hn-bot/) |
+| **`09:05` Stage 1** *(Tue–Sat)* | [🗽 **US Stock & Crypto Close**](./us%20stock%20bot/README.md) | `dbot us` / `dbot us-news` | Quant US market dashboard, 24h crypto, optional AI watchlist & 4–5★ headlines | [`us stock bot/`](./us%20stock%20bot/) |
+| **`09:05` Stage 2** *(Mon–Fri)* | [🇨🇳 **China A-Share Premarket**](./a-share-bot/README.md) | `dbot cn -pre` | Pre-09:30 synthesis of prior A-share close, policy telegraphs & overnight US/A50 | [`a-share-bot/`](./a-share-bot/) |
+| **`16:15` Standalone** *(Mon–Fri)* | [🇨🇳 **China A-Share Close**](./a-share-bot/README.md) | `dbot cn -close` | 10 indices, 255d quant, exchange breadth, 16 institutional themes & state memory | [`a-share-bot/`](./a-share-bot/) |
 
 ---
 
@@ -51,7 +51,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
 ├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 237 Python + 4 JS tests)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 238 Python + 4 JS tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -99,30 +99,40 @@ Pick the workflow that fits your setup:
    - *Optional modifiers*: `--full` (expand status ruler & watchlist), `--date YYYY-MM-DD`, `--plain` (plain text with visible URLs), `--json`.
 
 <details>
-<summary><strong>📸 Terminal CLI Showcase (Click to Expand · Zero Feishu / Notion · 6 Captures)</strong></summary>
+<summary><strong>📸 Terminal CLI Showcase (Click to Expand · Zero Feishu / Notion · doctor + All 6 Channels)</strong></summary>
 
 > **`--fresh` 3-step copy-paste run** (renders live Chinese briefings on demand with stage timings & token usage):
 > ```bash
 > # 1. Set either BOT_AGENT_CMD (e.g. "agy --disable-slash-commands --output-format json -p {prompt}") or BOT_LLM_API_KEY in .env
 > dbot doctor        # 2. Confirm [2] Drafting layer shows [OK]
-> dbot us --fresh    # 3. Fetch live market & crypto data and output the Chinese briefing directly in your terminal
+> dbot ai --fresh    # 3. Fetch live AI news (or try `dbot us --fresh` / `dbot us-news --fresh`) in your terminal
 > ```
 > All cyan titles and inline links emit standard OSC 8 clickable hyperlinks (`⌘+Click` / `Ctrl+Click` in modern terminals such as iTerm2, Warp, Ghostty, VS Code, or Windows Terminal; pass `--plain` for visible plain URLs).
 
-| 🩺 Environment Check & Cheat Sheet (`dbot doctor`) | 🗽 US Stock & Crypto (`dbot us --fresh` & `--full`) |
-| :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-doctor-preview.webp" alt="Terminal CLI dbot doctor Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="Terminal CLI dbot us --fresh Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-doctor-full.webp) | [View full capture (`--fresh` + `--full`)](./docs/assets/screenshots/terminal-us-stock-full.webp) |
+#### 🩺 Environment Check & Built-In Command Cheat Sheet (`dbot doctor`)
 
-| 🔥 X Hotspots & AI Builder (`dbot x --fresh`) | 🐙 GitHub & HN (`dbot gh-hn --fresh`) |
-| :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn --fresh Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) | [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) |
+<p align="center">
+  <img src="./docs/assets/screenshots/terminal-doctor-preview.webp" alt="Terminal CLI dbot doctor Environment Check & Cheat Sheet" width="88%">
+  <br/>
+  <a href="./docs/assets/screenshots/terminal-doctor-full.webp">View full capture (<code>dbot doctor</code>)</a>
+</p>
 
-| 🤖 AI Industry News (`dbot ai`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
+#### All 6 Channels (Chronological Pipeline Order)
+
+| 🤖 AI Industry News (`dbot ai --fresh`) | 🔥 X Hotspots & AI Builder (`dbot x --fresh`) |
 | :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
+| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x --fresh Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
+
+| 🐙 GitHub & HN (`dbot gh-hn --fresh`) | 🗽 US Stock & Crypto (`dbot us --fresh` & `--full`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="Terminal CLI dbot us --fresh Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture (`--fresh` + `--full`)](./docs/assets/screenshots/terminal-us-stock-full.webp) |
+
+| 📋 US Market Headlines (`dbot us-news --fresh`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-us-news-preview.webp" alt="Terminal CLI dbot us-news --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-us-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
 
 </details>
 
@@ -199,7 +209,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(237 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(238 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

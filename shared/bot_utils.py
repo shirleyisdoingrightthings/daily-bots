@@ -8,29 +8,15 @@ bot_utils.py — Daily Bots Monorepo（5 个现役自动化日报 Bot）共用�
 
 from __future__ import annotations
 
-import base64  # noqa: F401
-import concurrent.futures  # noqa: F401
-import functools  # noqa: F401
-import hashlib  # noqa: F401
-import hmac  # noqa: F401
-import html  # noqa: F401
-import json  # noqa: F401
 import os  # noqa: F401
-import re  # noqa: F401
 import subprocess  # noqa: F401
 import sys  # noqa: F401
-import tempfile  # noqa: F401
-import threading  # noqa: F401
 import time  # noqa: F401
-from concurrent.futures import ThreadPoolExecutor  # noqa: F401
-from datetime import datetime, timedelta, timezone  # noqa: F401
+from datetime import datetime  # noqa: F401
 from pathlib import Path  # noqa: F401
-from typing import Callable  # noqa: F401
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit  # noqa: F401
 
 import feedparser  # noqa: F401
 import requests  # noqa: F401
-from requests.adapters import HTTPAdapter  # noqa: F401
 
 _SHARED_DIR = str(Path(__file__).resolve().parent)
 if _SHARED_DIR not in sys.path:
@@ -51,7 +37,6 @@ from _bot_core.exa import (  # noqa: E402, F401
     EXA_API_BASE,
     _EXA_DEFAULT_EFFORT,
     _EXA_MCP_CONFIG_PATH,
-    _build_session_for_proxy,
     _exa_headers,
     _exa_request,
     _normalize_exa_effort,

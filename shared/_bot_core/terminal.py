@@ -21,7 +21,7 @@ from env_loader import build_bot_env, read_env_value
 from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
 from _notion import NOTION_VERSION
 from _bot_core.network import proxy_ok
-from _bot_core.progress import estimate_tokens
+from _bot_core.progress import as_int, estimate_tokens
 from _bot_core.runtime import redact_secrets
 
 SINGLE_VIEW_SPECS: dict[str, dict[str, str]] = {
@@ -521,11 +521,16 @@ def _strip_outer_code_fence(text: str) -> str:
     return m.group(1).strip() if m else s
 
 
-def _safe_int(val: Any) -> int:
-    try:
-        return max(0, int(val or 0))
-    except (TypeError, ValueError):
-        return 0
+def _resolve_draft_timeout(env: dict[str, str], explicit: int | None) -> int:
+    if explicit is not None:
+        return max(1, int(explicit))
+    raw = (env.get("BOT_DRAFT_TIMEOUT") or "").strip()
+    if raw:
+        try:
+            return max(30, min(900, int(raw)))
+        except ValueError:
+            pass
+    return 300
 
 
 def _try_parse_json_envelope(raw_stdout: str) -> dict[str, Any] | None:
@@ -566,11 +571,11 @@ def _parse_agent_cli_output(
                 raise RuntimeError(f"BOT_AGENT_CMD 执行失败: {redact_secrets(detail)}")
             text = _strip_outer_code_fence(str(obj.get("response") or ""))
             u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
-            inp = _safe_int(u.get("input_tokens"))
-            out = _safe_int(u.get("output_tokens"))
-            think = _safe_int(u.get("thinking_tokens"))
-            cache = _safe_int(u.get("cache_read_tokens"))
-            total = _safe_int(u.get("total_tokens")) or (inp + out + think)
+            inp = as_int(u.get("input_tokens"))
+            out = as_int(u.get("output_tokens"))
+            think = as_int(u.get("thinking_tokens"))
+            cache = as_int(u.get("cache_read_tokens"))
+            total = as_int(u.get("total_tokens")) or (inp + out + think)
             if total > 0 or inp > 0 or out > 0:
                 return text, {
                     "input_tokens": inp,
@@ -596,10 +601,10 @@ def _parse_agent_cli_output(
                 raise RuntimeError(f"BOT_AGENT_CMD 执行失败: {redact_secrets(detail)}")
             text = _strip_outer_code_fence(str(obj.get("result") or ""))
             u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
-            inp = _safe_int(u.get("input_tokens"))
-            out = _safe_int(u.get("output_tokens"))
-            cache = _safe_int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens"))
-            total = _safe_int(u.get("total_tokens")) or (inp + out)
+            inp = as_int(u.get("input_tokens"))
+            out = as_int(u.get("output_tokens"))
+            cache = as_int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens"))
+            total = as_int(u.get("total_tokens")) or (inp + out)
             usage: dict[str, Any] = {
                 "input_tokens": inp,
                 "output_tokens": out,
@@ -629,11 +634,11 @@ def _parse_agent_cli_output(
                 if not isinstance(m_info, dict):
                     continue
                 toks = m_info.get("tokens") if isinstance(m_info.get("tokens"), dict) else {}
-                inp += _safe_int(toks.get("prompt") or toks.get("input"))
-                out += _safe_int(toks.get("candidates") or toks.get("output"))
-                think += _safe_int(toks.get("thoughts"))
-                cache += _safe_int(toks.get("cached"))
-                total += _safe_int(toks.get("total"))
+                inp += as_int(toks.get("prompt") or toks.get("input"))
+                out += as_int(toks.get("candidates") or toks.get("output"))
+                think += as_int(toks.get("thoughts"))
+                cache += as_int(toks.get("cached"))
+                total += as_int(toks.get("total"))
             if total <= 0:
                 total = inp + out + think
             if total > 0 or inp > 0 or out > 0:
@@ -668,11 +673,11 @@ def _extract_gemini_rest_usage(
 ) -> dict[str, Any]:
     um = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
     if um:
-        inp = _safe_int(um.get("promptTokenCount"))
-        out = _safe_int(um.get("candidatesTokenCount"))
-        think = _safe_int(um.get("thoughtsTokenCount"))
-        cache = _safe_int(um.get("cachedContentTokenCount"))
-        total = _safe_int(um.get("totalTokenCount")) or (inp + out + think)
+        inp = as_int(um.get("promptTokenCount"))
+        out = as_int(um.get("candidatesTokenCount"))
+        think = as_int(um.get("thoughtsTokenCount"))
+        cache = as_int(um.get("cachedContentTokenCount"))
+        total = as_int(um.get("totalTokenCount")) or (inp + out + think)
         if total > 0 or inp > 0 or out > 0:
             return {
                 "input_tokens": inp,
@@ -702,13 +707,13 @@ def _extract_openai_rest_usage(
 ) -> dict[str, Any]:
     u = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
     if u:
-        inp = _safe_int(u.get("prompt_tokens"))
-        out = _safe_int(u.get("completion_tokens"))
+        inp = as_int(u.get("prompt_tokens"))
+        out = as_int(u.get("completion_tokens"))
         c_det = u.get("completion_tokens_details") if isinstance(u.get("completion_tokens_details"), dict) else {}
         p_det = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
-        think = _safe_int(c_det.get("reasoning_tokens"))
-        cache = _safe_int(p_det.get("cached_tokens"))
-        total = _safe_int(u.get("total_tokens")) or (inp + out)
+        think = as_int(c_det.get("reasoning_tokens"))
+        cache = as_int(p_det.get("cached_tokens"))
+        total = as_int(u.get("total_tokens")) or (inp + out)
         if total > 0 or inp > 0 or out > 0:
             return {
                 "input_tokens": inp,
@@ -735,11 +740,12 @@ def draft_with_backend(
     context_text: str,
     env: dict[str, str],
     *,
-    timeout: int = 180,
+    timeout: int | None = None,
     meta_out: dict[str, Any] | None = None,
 ) -> str:
     """调用可选的本机 Agent CLI（BOT_AGENT_CMD）或自带 Key 的纯 requests REST 完成现场写稿。"""
     t0 = time.monotonic()
+    resolved_timeout = _resolve_draft_timeout(env, timeout)
     agent_cmd = (env.get("BOT_AGENT_CMD") or "").strip()
     api_key = (env.get("BOT_LLM_API_KEY") or "").strip()
 
@@ -766,7 +772,7 @@ def draft_with_backend(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
+            timeout=resolved_timeout,
             env=env,
         )
         if proc.returncode != 0:
@@ -816,7 +822,7 @@ def draft_with_backend(
                     "contents": [{"role": "user", "parts": [{"text": context_text}]}],
                 },
                 proxies=proxies,
-                timeout=timeout,
+                timeout=resolved_timeout,
             )
             resp.raise_for_status()
             payload = resp.json()
@@ -842,7 +848,7 @@ def draft_with_backend(
                     ],
                 },
                 proxies=proxies,
-                timeout=timeout,
+                timeout=resolved_timeout,
             )
             resp.raise_for_status()
             payload = resp.json()

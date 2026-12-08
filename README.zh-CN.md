@@ -29,14 +29,14 @@
 
 ## 定时流水线
 
-| 时间（`UTC+8`） | 栏目 | 覆盖焦点 | 目录 |
-| :--- | :--- | :--- | :--- |
-| **`09:00` 第 1 棒** | [🤖 **AI 产业日报**](./AI%20Daily%20News%20Bot/README.md) | 全球基础模型、算力基础设施、投融资、政策与机器人动态（TLDR + 6 源 RSS） | [`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) |
-| **`09:00` 第 2 棒** | [🔥 **X 热点 & AI Builder**](./ai-builder-bot/README.md) | 公开自建 X List 焦点争论、去广告高赞回复与长文提取（`twitterapi.io`） | [`ai-builder-bot/`](./ai-builder-bot/) |
-| **`09:00` 第 3 棒** | [🐙 **GitHub & HN**](./github-hn-bot/README.md) | GitHub 日榜/周榜新上榜仓库挖掘与 Hacker News Top 8 讨论提炼 | [`github-hn-bot/`](./github-hn-bot/) |
-| **`09:05` 第 1 棒** *（周二至周六）* | [🗽 **美股收盘 & 加密行情**](./us%20stock%20bot/README.md) | 买方量化美股仪表盘、24h 加密行情、可选分层 AI 自选股与 4–5 星要闻 | [`us stock bot/`](./us%20stock%20bot/) |
-| **`09:05` 第 2 棒** *（周一至周五）* | [🇨🇳 **A 股开盘前瞻**](./a-share-bot/README.md) | `09:30` 前融合昨日 A 股收盘记忆、国内政策电报与隔夜美股/A50 | [`a-share-bot/`](./a-share-bot/) |
-| **`16:15` 独立棒** *（周一至周五）* | [🇨🇳 **A 股收盘复盘**](./a-share-bot/README.md) | 10 大宽基、255 日量化、交易所级宽度、16 大机构主线与 5 日收盘记忆沉淀 | [`a-share-bot/`](./a-share-bot/) |
+| 时间（`UTC+8`） | 栏目 | 终端指令 | 覆盖焦点 | 目录 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`09:00` 第 1 棒** | [🤖 **AI 产业日报**](./AI%20Daily%20News%20Bot/README.md) | `dbot ai` | 全球基础模型、算力基础设施、投融资、政策与机器人动态（TLDR + 6 源 RSS） | [`AI Daily News Bot/`](./AI%20Daily%20News%20Bot/) |
+| **`09:00` 第 2 棒** | [🔥 **X 热点 & AI Builder**](./ai-builder-bot/README.md) | `dbot x` | 公开自建 X List 焦点争论、去广告高赞回复与长文提取（`twitterapi.io`） | [`ai-builder-bot/`](./ai-builder-bot/) |
+| **`09:00` 第 3 棒** | [🐙 **GitHub & HN**](./github-hn-bot/README.md) | `dbot gh-hn` | GitHub 日榜/周榜新上榜仓库挖掘与 Hacker News Top 8 讨论提炼 | [`github-hn-bot/`](./github-hn-bot/) |
+| **`09:05` 第 1 棒** *（周二至周六）* | [🗽 **美股收盘 & 加密行情**](./us%20stock%20bot/README.md) | `dbot us` / `dbot us-news` | 买方量化美股仪表盘、24h 加密行情、可选分层 AI 自选股与 4–5 星要闻 | [`us stock bot/`](./us%20stock%20bot/) |
+| **`09:05` 第 2 棒** *（周一至周五）* | [🇨🇳 **A 股开盘前瞻**](./a-share-bot/README.md) | `dbot cn -pre` | `09:30` 前融合昨日 A 股收盘记忆、国内政策电报与隔夜美股/A50 | [`a-share-bot/`](./a-share-bot/) |
+| **`16:15` 独立棒** *（周一至周五）* | [🇨🇳 **A 股收盘复盘**](./a-share-bot/README.md) | `dbot cn -close` | 10 大宽基、255 日量化、交易所级宽度、16 大机构主线与 5 日收盘记忆沉淀 | [`a-share-bot/`](./a-share-bot/) |
 
 ---
 
@@ -51,7 +51,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
 ├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、237 项 Python + 4 项 JS 单测）
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、238 项 Python + 4 项 JS 单测）
 └── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
 ```
 
@@ -99,30 +99,40 @@ daily-bots/
    - *常用修饰参数*：`--full`（展开状态标尺与明细）、`--date YYYY-MM-DD`（查看指定日期）、`--plain`（去色纯文本展开 URL）、`--json`。
 
 <details>
-<summary><strong>📸 终端 CLI 实拍效果预览（点击展开 · <code>dbot</code> 零飞书 / 零 Notion · 6 组全景）</strong></summary>
+<summary><strong>📸 终端 CLI 实拍效果预览（点击展开 · <code>dbot</code> 零飞书 / 零 Notion · 环境自检 + 全 6 栏目全景）</strong></summary>
 
 > **`--fresh` 三步复制即跑示例**（直接用本机订阅 CLI 或 REST Key 按需现抓现写，并实时汇报各步耗时与 Token 用量）：
 > ```bash
 > # 1. 在 .env 二选一配置 BOT_AGENT_CMD（如 "agy --disable-slash-commands --output-format json -p {prompt}"）或 BOT_LLM_API_KEY
 > dbot doctor        # 2. 确认 [2] 终端写稿层 显示 [OK]
-> dbot us --fresh    # 3. 现场抓取最新美股与加密数据并直接在终端输出中文精读稿
+> dbot ai --fresh    # 3. 现场抓取最新 AI 产业新闻（或运行 dbot us --fresh / dbot us-news --fresh）直出中文精读稿
 > ```
 > 所有青色标题与行内链接均已内置标准 OSC 8 可点击超链接（在 iTerm2、Warp、Ghostty、VS Code 或 Windows Terminal 中按 `⌘+单击` / `Ctrl+单击` 即可直接跳转；在 macOS 自带 Terminal 中加 `--plain` 可展开明文 URL）。
 
-| 🩺 环境自检与指令速查表（`dbot doctor`） | 🗽 美股收盘 & 加密行情（`dbot us --fresh` & `--full`） |
-| :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-doctor-preview.webp" alt="终端 CLI dbot doctor 环境检测" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="终端 CLI dbot us --fresh 预览" width="100%"> |
-| [查看完整高清截图](./docs/assets/screenshots/terminal-doctor-full.webp) | [查看完整长图（`--fresh` + `--full`）](./docs/assets/screenshots/terminal-us-stock-full.webp) |
+#### 🩺 环境自检与内置快捷指令速查表（`dbot doctor`）
 
-| 🔥 X 热点 & AI Builder（`dbot x --fresh`） | 🐙 GitHub & HN 早报（`dbot gh-hn --fresh`） |
-| :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="终端 CLI dbot x --fresh 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="终端 CLI dbot gh-hn --fresh 预览" width="100%"> |
-| [查看完整长图](./docs/assets/screenshots/terminal-ai-builder-full.webp) | [查看完整长图](./docs/assets/screenshots/terminal-github-hn-full.webp) |
+<p align="center">
+  <img src="./docs/assets/screenshots/terminal-doctor-preview.webp" alt="终端 CLI dbot doctor 环境检测与速查表" width="88%">
+  <br/>
+  <a href="./docs/assets/screenshots/terminal-doctor-full.webp">查看完整高清截图（<code>dbot doctor</code>）</a>
+</p>
 
-| 🤖 AI 产业日报（`dbot ai`） | 🇨🇳 A 股收盘复盘（`dbot cn -close`） |
+#### 全 6 栏目实拍预览（按每日定时流水线顺序排列）
+
+| 🤖 AI 产业日报（`dbot ai --fresh`） | 🔥 X 热点 & AI Builder（`dbot x --fresh`） |
 | :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="终端 CLI dbot ai 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="终端 CLI dbot cn -close 预览" width="100%"> |
-| [查看完整长图](./docs/assets/screenshots/terminal-ai-news-full.webp) | [查看完整长图](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
+| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="终端 CLI dbot ai --fresh 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="终端 CLI dbot x --fresh 预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/terminal-ai-news-full.webp) | [查看完整长图](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
+
+| 🐙 GitHub & HN 早报（`dbot gh-hn --fresh`） | 🗽 美股收盘 & 加密行情（`dbot us --fresh` & `--full`） |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="终端 CLI dbot gh-hn --fresh 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="终端 CLI dbot us --fresh 预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/terminal-github-hn-full.webp) | [查看完整长图（`--fresh` + `--full`）](./docs/assets/screenshots/terminal-us-stock-full.webp) |
+
+| 📋 美股要闻（`dbot us-news --fresh`） | 🇨🇳 A 股收盘复盘（`dbot cn -close`） |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-us-news-preview.webp" alt="终端 CLI dbot us-news --fresh 预览" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="终端 CLI dbot cn -close 预览" width="100%"> |
+| [查看完整长图](./docs/assets/screenshots/terminal-us-news-full.webp) | [查看完整长图](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
 
 </details>
 
@@ -199,7 +209,7 @@ daily-bots/
 
 - **核心工程特性与共享运行时** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *（并发预取与有界超时、跨进程原子账本锁、发稿新鲜度与脱敏闸门、飞书卡片 2.0 分页加签、幂等 Notion 归档、Exa 三态核查）*
 - **环境配置、Notion 建表与自部署指南** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *（Agent 引导配置清单、飞书 Webhook、`twitterapi.io` 与 X List、Notion 6 字段建表规范、自定义 LLM 适配器）*
-- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（237 项离线 Python 单测 + 4 项 JS 看板测试、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
+- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（238 项离线 Python 单测 + 4 项 JS 看板测试、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
 

@@ -90,18 +90,6 @@ def _normalize_exa_effort(effort: str | None = None) -> str:
     return _EXA_DEFAULT_EFFORT
 
 
-def _build_session_for_proxy(proxy_url: str | None) -> requests.Session:
-    """按指定代理构建独立 Session（不继承环境变量残留，避免污染连接池）。"""
-    req_mod = bu_attr("requests", requests)
-    s = req_mod.Session()
-    s.trust_env = False
-    if proxy_url:
-        s.proxies = {"http": proxy_url, "https": proxy_url}
-    else:
-        s.proxies = {}
-    return s
-
-
 def _resolve_exa_proxy_candidates() -> list[str | None]:
     """返回访问海外 api.exa.ai 的候选链路列表（按优先级排序：优先可用代理，次选直连互备）。
 

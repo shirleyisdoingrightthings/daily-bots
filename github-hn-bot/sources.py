@@ -24,13 +24,7 @@ from typing import Any
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
-from bot_utils import X_POST_RE, fetch_article_text, get_thread_session, parallel_map, retry_sleep
-from bot_utils import url_key as _base_url_key
-
-
-def url_key(url: str) -> str:
-    """统一复用共享层 url_key（已原生保留 HN ?id=、归一 x.com / https / www.）。"""
-    return _base_url_key(url)
+from bot_utils import X_POST_RE, fetch_article_text, get_thread_session, parallel_map, retry_sleep, url_key
 
 
 _UA = (

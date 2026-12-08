@@ -820,3 +820,11 @@ class TestHurdleProgressAndTokenUsage(unittest.TestCase):
                 self.assertEqual(err_json.getvalue(), "")
                 payload = json.loads(out_json.getvalue())
                 self.assertEqual(payload[0]["usage"]["total_tokens"], 1800)
+
+    def test_draft_timeout_defaults_to_300_and_respects_env_clamping(self):
+        self.assertEqual(term._resolve_draft_timeout({}, None), 300)
+        self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "420"}, None), 420)
+        self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "5"}, None), 30)
+        self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "9999"}, None), 900)
+        self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "abc"}, None), 300)
+        self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "420"}, 45), 45)

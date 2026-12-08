@@ -70,7 +70,7 @@ def estimate_tokens(text: str) -> int:
     return max(1, int(round(cjk * 1.5 + other / 4.0)))
 
 
-def _as_int(val: Any) -> int:
+def as_int(val: Any) -> int:
     try:
         return max(0, int(val or 0))
     except (TypeError, ValueError):
@@ -82,11 +82,11 @@ def merge_token_usage(usages: list[dict[str, Any]]) -> dict[str, Any] | None:
     valid = [u for u in usages if isinstance(u, dict) and u]
     if not valid:
         return None
-    inp = sum(_as_int(u.get("input_tokens")) for u in valid)
-    out = sum(_as_int(u.get("output_tokens")) for u in valid)
-    think = sum(_as_int(u.get("thinking_tokens")) for u in valid)
-    cache = sum(_as_int(u.get("cache_read_tokens")) for u in valid)
-    total = sum(_as_int(u.get("total_tokens")) for u in valid) or (inp + out + think)
+    inp = sum(as_int(u.get("input_tokens")) for u in valid)
+    out = sum(as_int(u.get("output_tokens")) for u in valid)
+    think = sum(as_int(u.get("thinking_tokens")) for u in valid)
+    cache = sum(as_int(u.get("cache_read_tokens")) for u in valid)
+    total = sum(as_int(u.get("total_tokens")) for u in valid) or (inp + out + think)
     if total <= 0 and inp <= 0 and out <= 0:
         return None
     cost = sum(float(u.get("cost_usd") or 0.0) for u in valid)
@@ -107,11 +107,11 @@ def format_token_usage(usage: dict[str, Any] | None) -> str:
     """Format token telemetry cleanly, preserving exact vs estimated distinction."""
     if not isinstance(usage, dict) or not usage:
         return ""
-    inp = _as_int(usage.get("input_tokens"))
-    out = _as_int(usage.get("output_tokens"))
-    think = _as_int(usage.get("thinking_tokens"))
-    cache = _as_int(usage.get("cache_read_tokens"))
-    total = _as_int(usage.get("total_tokens")) or (inp + out + think)
+    inp = as_int(usage.get("input_tokens"))
+    out = as_int(usage.get("output_tokens"))
+    think = as_int(usage.get("thinking_tokens"))
+    cache = as_int(usage.get("cache_read_tokens"))
+    total = as_int(usage.get("total_tokens")) or (inp + out + think)
     if total <= 0 and inp <= 0 and out <= 0:
         return ""
     if usage.get("estimated"):
