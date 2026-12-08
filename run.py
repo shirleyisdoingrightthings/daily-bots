@@ -12,7 +12,7 @@ run.py / dbot — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全
   dbot gh                           GitHub 今日新星榜（--all 附熟面孔）
   dbot hn                           Hacker News 热榜 Top 8
   dbot gh-hn                        GitHub & HN 完整合刊
-  dbot market | today               市场联播 / 今日全览
+  dbot ai-daily | market | today    AI 三合一联播 / 市场联播 / 今日全览
   dbot status                       5 个 Bot 今日运行与归档状态总览
   dbot doctor [--online]            分层检查抓取、写稿、飞书与 Notion 配置
 
@@ -68,6 +68,7 @@ from _bot_core.terminal import (  # noqa: E402
     draft_with_backend,
     filter_report_sections,
     find_report_text,
+    format_agent_cmd_label,
     format_quick_commands,
     format_raw_context,
     format_status_table,
@@ -682,18 +683,19 @@ def _raw_context_matches_session(bot_dir: Path, sess_key: str) -> bool:
     return actual == sess_key
 
 
-def _describe_drafter_backend(env: dict[str, str]) -> str:
-    agent_cmd = (env.get("BOT_AGENT_CMD") or "").strip()
+def _describe_drafter_backend(env: dict[str, str], *, composite: bool = False) -> str:
+    agent_cmd = ((env.get("BOT_AGENT_CMD_COMPOSITE") or "") if composite else "").strip() or (env.get("BOT_AGENT_CMD") or "").strip()
     if agent_cmd:
         try:
             toks = shlex.split(agent_cmd)
         except ValueError:
             toks = []
         if toks:
-            return Path(toks[0]).name if ("/" in toks[0] or "\\" in toks[0]) else toks[0]
+            return format_agent_cmd_label(toks)
         return "CLI"
     if (env.get("BOT_LLM_API_KEY") or "").strip():
-        return (env.get("BOT_LLM_MODEL") or "").strip() or "LLM REST"
+        model = ((env.get("BOT_LLM_MODEL_COMPOSITE") or "") if composite else "").strip() or (env.get("BOT_LLM_MODEL") or "").strip()
+        return model or "LLM REST"
     return "LLM"
 
 
@@ -841,7 +843,11 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 raw_html, info = find_report_text(repo_root, view, date_str=ns.date)
 
             env = _env_for_bot(BOTS[bot_key], repo_root)
-            has_drafter = bool((env.get("BOT_AGENT_CMD") or "").strip() or (env.get("BOT_LLM_API_KEY") or "").strip())
+            has_drafter = bool(
+                ((env.get("BOT_AGENT_CMD_COMPOSITE") or "") if multi_view else "").strip()
+                or (env.get("BOT_AGENT_CMD") or "").strip()
+                or (env.get("BOT_LLM_API_KEY") or "").strip()
+            )
             view_meta: dict[str, Any] = {}
 
             will_draft = bool(ns.fresh or (raw_html is None and ns.date is None and has_drafter))
@@ -855,7 +861,7 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                     errors += 1
                     continue
                 prog = _ensure_progress()
-                backend_label = _describe_drafter_backend(env)
+                backend_label = _describe_drafter_backend(env, composite=multi_view)
                 prog.start_stage(view_idx if multi_view else 0, f"正在抓取 {spec['label']} 一手素材...")
                 rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=True)
                 if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
@@ -893,7 +899,7 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 prompt_text = prompt_p.read_text(encoding="utf-8") if prompt_p.is_file() else ""
                 try:
                     if draft_with_backend is _DEFAULT_DRAFT_WITH_BACKEND:
-                        drafted = draft_with_backend(prompt_text, ctx_text, env, meta_out=view_meta)
+                        drafted = draft_with_backend(prompt_text, ctx_text, env, meta_out=view_meta, composite=multi_view)
                     else:
                         drafted = draft_with_backend(prompt_text, ctx_text, env)
                 except Exception as exc:
@@ -1058,7 +1064,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) < 2 or args[1] not in ("fetch", "raw-fetch", "render", "send", "archive-only", "test-list"):
         print(
             "Usage:\n"
-            "  dbot <us|us-news|cn|cn-pre|cn-close|ai|x|gh|hn|gh-hn|market|today> [--fresh|--raw|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
+            "  dbot <us|us-news|cn|cn-pre|cn-close|ai|x|gh|hn|gh-hn|ai-daily|market|today> [--fresh|--raw|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
             "  dbot cn <-pre|-close> | dbot status | dbot doctor [--online]\n"
             "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [--async-notion] [--local-only] [--stdout]\n"
             f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}>\n"

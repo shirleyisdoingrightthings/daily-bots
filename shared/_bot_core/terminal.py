@@ -92,6 +92,7 @@ VIEW_ALIASES: dict[str, str] = {
 }
 
 COMPOSITE_VIEWS: dict[str, tuple[str, ...]] = {
+    "ai-daily": ("ai", "x", "gh-hn"),
     "market": ("us", "us-news", "cn"),
     "today": ("ai", "x", "gh-hn", "us", "us-news", "cn"),
 }
@@ -119,6 +120,7 @@ QUICK_COMMAND_ROWS: tuple[tuple[str, str], ...] = (
     ("dbot ai", "AI 产业日报（模型 / 算力 / 投融资 / 机器人）"),
     ("dbot x", "X 热点 & AI Builder（需 TWITTERAPI_IO_KEY + X_LIST_ID）"),
     ("dbot gh / hn / gh-hn", "GitHub 新星（--all 含熟面孔）/ HN Top 8 / 完整合刊"),
+    ("dbot ai-daily", "AI 三合一联播（ai + x + gh-hn，支持复合模型）"),
     ("dbot market / today", "市场联播（us + us-news + cn）/ 今日全部 5 栏目总览"),
     ("dbot status / doctor", "今日运行与归档总览 / 环境自检（--online 测连通性）"),
 )
@@ -735,6 +737,39 @@ def _extract_openai_rest_usage(
     }
 
 
+def format_agent_cmd_label(argv: list[str]) -> str:
+    """提取 Agent CLI 可执行文件名与可选 --model/-m 标识，绝不暴露路径或提示词内容。"""
+    if not argv:
+        return "CLI"
+    cmd_bin = Path(argv[0]).name if ("/" in argv[0] or "\\" in argv[0]) else argv[0]
+    model_name = ""
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        cand = ""
+        if tok in ("--model", "-m") and i + 1 < len(argv):
+            cand = argv[i + 1].strip()
+            i += 2
+        elif tok.startswith("--model="):
+            cand = tok.split("=", 1)[1].strip()
+            i += 1
+        elif tok.startswith("-m="):
+            cand = tok.split("=", 1)[1].strip()
+            i += 1
+        else:
+            i += 1
+            continue
+        if (
+            cand
+            and cand != "{prompt}"
+            and not cand.startswith("-")
+            and re.match(r"^[A-Za-z0-9._:/-]{1,48}$", cand)
+        ):
+            model_name = cand
+            break
+    return f"{cmd_bin} ({model_name})" if model_name else cmd_bin
+
+
 def draft_with_backend(
     prompt_text: str,
     context_text: str,
@@ -742,11 +777,12 @@ def draft_with_backend(
     *,
     timeout: int | None = None,
     meta_out: dict[str, Any] | None = None,
+    composite: bool = False,
 ) -> str:
-    """调用可选的本机 Agent CLI（BOT_AGENT_CMD）或自带 Key 的纯 requests REST 完成现场写稿。"""
+    """调用可选的本机 Agent CLI（BOT_AGENT_CMD / BOT_AGENT_CMD_COMPOSITE）或自带 Key 的纯 requests REST 完成现场写稿。"""
     t0 = time.monotonic()
     resolved_timeout = _resolve_draft_timeout(env, timeout)
-    agent_cmd = (env.get("BOT_AGENT_CMD") or "").strip()
+    agent_cmd = ((env.get("BOT_AGENT_CMD_COMPOSITE") or "") if composite else "").strip() or (env.get("BOT_AGENT_CMD") or "").strip()
     api_key = (env.get("BOT_LLM_API_KEY") or "").strip()
 
     if agent_cmd:
@@ -756,12 +792,18 @@ def draft_with_backend(
             raise RuntimeError(f"BOT_AGENT_CMD 语法无效: {exc}") from None
         if not argv:
             raise RuntimeError("BOT_AGENT_CMD 不能为空")
-        combined = (
-            f"{prompt_text.strip()}\n\n---\n\n"
-            "请严格按上述写稿规范，基于以下今日原始素材直接输出最终 HTML 报告正文"
-            "（仅直接输出最终 HTML 正文文本，禁止调用工具、禁止读写文件、禁止输出额外说明或 Markdown 代码块围栏）：\n\n"
-            f"{context_text.strip()}\n"
-        )
+        if composite:
+            instruction = (
+                "请严格按上述写稿规范，基于以下今日原始素材直接输出最终 HTML 报告正文"
+                "（可按需在内部自主编排子代理/子模型辅助梳理与核校，但禁止修改本地文件、禁止执行推送命令，"
+                "最终仅直接输出最终 HTML 正文文本，禁止输出额外说明或 Markdown 代码块围栏）："
+            )
+        else:
+            instruction = (
+                "请严格按上述写稿规范，基于以下今日原始素材直接输出最终 HTML 报告正文"
+                "（仅直接输出最终 HTML 正文文本，禁止调用工具、禁止读写文件、禁止输出额外说明或 Markdown 代码块围栏）："
+            )
+        combined = f"{prompt_text.strip()}\n\n---\n\n{instruction}\n\n{context_text.strip()}\n"
         uses_placeholder = any("{prompt}" in tok for tok in argv)
         run_argv = [tok.replace("{prompt}", combined) for tok in argv] if uses_placeholder else argv
         stdin_payload = "" if uses_placeholder else combined
@@ -782,9 +824,8 @@ def draft_with_backend(
         if not out:
             raise RuntimeError("BOT_AGENT_CMD 返回空输出")
         if meta_out is not None:
-            backend_name = Path(argv[0]).name if ("/" in argv[0] or "\\" in argv[0]) else argv[0]
             meta_out.update({
-                "backend": backend_name,
+                "backend": format_agent_cmd_label(argv),
                 "elapsed_s": round(time.monotonic() - t0, 2),
                 "usage": usage,
             })
@@ -799,7 +840,7 @@ def draft_with_backend(
 
     provider = (env.get("BOT_LLM_PROVIDER") or "").strip().lower()
     base_url = (env.get("BOT_LLM_BASE_URL") or "").strip().rstrip("/")
-    model = (env.get("BOT_LLM_MODEL") or "").strip()
+    model = ((env.get("BOT_LLM_MODEL_COMPOSITE") or "") if composite else "").strip() or (env.get("BOT_LLM_MODEL") or "").strip()
     proxy_url = (env.get("HTTPS_PROXY") or env.get("HTTP_PROXY") or "").strip()
     proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
 
@@ -1062,23 +1103,38 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
 
     print(f"\n{_section('[2] 终端写稿层（方案 1 · 已有归档与 --raw 无需配置）:')}")
     agent_cmd = (shared_env.get("BOT_AGENT_CMD") or "").strip()
+    composite_cmd = (shared_env.get("BOT_AGENT_CMD_COMPOSITE") or "").strip()
     llm_key = (shared_env.get("BOT_LLM_API_KEY") or "").strip()
-    if agent_cmd:
-        try:
-            argv = shlex.split(agent_cmd)
-        except ValueError as exc:
-            print(f"  {_tag('FAIL')} BOT_AGENT_CMD 语法无效: {redact_secrets(str(exc))}")
-            hard_fail = True
-            argv = []
-        if argv:
-            cmd_bin = Path(argv[0]).name if ("/" in argv[0] or "\\" in argv[0]) else argv[0]
-            print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {cmd_bin})")
-        elif not hard_fail:
-            print(f"  {_tag('FAIL')} BOT_AGENT_CMD 为空")
-            hard_fail = True
+    llm_composite = (shared_env.get("BOT_LLM_MODEL_COMPOSITE") or "").strip()
+    if agent_cmd or composite_cmd:
+        if agent_cmd:
+            try:
+                argv = shlex.split(agent_cmd)
+            except ValueError as exc:
+                print(f"  {_tag('FAIL')} BOT_AGENT_CMD 语法无效: {redact_secrets(str(exc))}")
+                hard_fail = True
+                argv = []
+            if argv:
+                print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {format_agent_cmd_label(argv)})")
+            elif not hard_fail:
+                print(f"  {_tag('FAIL')} BOT_AGENT_CMD 为空")
+                hard_fail = True
+        if composite_cmd:
+            try:
+                comp_argv = shlex.split(composite_cmd)
+            except ValueError as exc:
+                print(f"  {_tag('FAIL')} BOT_AGENT_CMD_COMPOSITE 语法无效: {redact_secrets(str(exc))}")
+                hard_fail = True
+                comp_argv = []
+            if comp_argv:
+                print(f"  {_tag('OK')} 复合栏目 Agent CLI 已配置 (BOT_AGENT_CMD_COMPOSITE -> {format_agent_cmd_label(comp_argv)})")
+            elif not hard_fail:
+                print(f"  {_tag('FAIL')} BOT_AGENT_CMD_COMPOSITE 为空")
+                hard_fail = True
     elif llm_key:
         model = (shared_env.get("BOT_LLM_MODEL") or "默认模型").strip()
-        print(f"  {_tag('OK')} 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model})")
+        comp_note = f", composite={llm_composite}" if llm_composite else ""
+        print(f"  {_tag('OK')} 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model}{comp_note})")
     else:
         print(f"  {_tag('OPTIONAL')} 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常用 dbot <cmd> --raw 或读已有归档）")
 

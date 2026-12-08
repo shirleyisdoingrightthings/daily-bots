@@ -60,11 +60,12 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
 | `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log` and `run.jsonl` (default: `15`) |
 | `BOT_ARCHIVE_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `logs/archive/*.txt` (default: `7`) |
-| `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command for on-demand drafting via stdin (`"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format json -p {prompt}"`) |
+| `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command for single-view drafting via stdin (`"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format json -p {prompt}"`) |
+| `BOT_AGENT_CMD_COMPOSITE` | Optional (`dbot --fresh`) | Optional Agent CLI override for composite views (`dbot ai-daily`, `dbot market`, `dbot today`), allowing a stronger/orchestrating model while keeping single views on a fast `BOT_AGENT_CMD` tier |
 | `BOT_NO_ANIM` | Optional (`dbot`) | Set `1` to disable animated terminal hurdle progress and emit only a one-line timing/token summary |
 | `BOT_DRAFT_TIMEOUT` | Optional (`dbot --fresh`) | Subprocess/REST timeout in seconds for on-demand drafting (default `300`, clamped to `30–900`) |
 | `BOT_LLM_API_KEY` | Optional (`dbot --fresh`) | Direct REST API key (OpenAI-compatible or Gemini) when not using `BOT_AGENT_CMD` |
-| `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, model name (`gpt-4.1-mini` / `gemini-2.5-flash`), or explicit `gemini` provider |
+| `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, single-view model (`gpt-4.1-mini` / `gemini-2.5-flash`), optional composite-view model override, or explicit `gemini` provider |
 | `BOT_LOCAL_ONLY` | Optional (all bots) | Set `1` (or pass `--local-only` to `run.py <bot> send`) to skip Feishu and save/archive locally |
 | `DAILY_BOTS_HOME` | Optional (`dbot`) | Explicit path to repository root when running installed `dbot` outside the repo directory |
 | `BOT_PYTHON` | Optional (all bots) | Absolute path to the Python interpreter used by `run.py` subprocesses and `--async-notion` workers |
@@ -83,6 +84,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 - **Configuring `BOT_AGENT_CMD` & progress telemetry for `dbot <cmd> --fresh`**:
   - **Stdin-based CLIs**: `BOT_AGENT_CMD="claude -p --output-format json"`, `BOT_AGENT_CMD="codex exec"`, or `BOT_AGENT_CMD='gemini -p "Follow the instructions from stdin" --output-format json'`.
   - **Argument-based CLIs (such as `agy`)**: include `{prompt}` so `run.py` passes the prompt+context argument directly instead of via stdin: `BOT_AGENT_CMD="agy --disable-slash-commands --output-format json -p {prompt}"`.
+  - **Tiered model routing (`single` vs `composite`)**: Optionally set `BOT_AGENT_CMD_COMPOSITE` (or `BOT_LLM_MODEL_COMPOSITE` for REST) to route composite commands (`dbot ai-daily`, `dbot market`, `dbot today`) to a stronger orchestrating model while keeping fast single-channel runs (`dbot us`, `dbot cn`, `dbot ai`, etc.) on `BOT_AGENT_CMD`.
   - Using `--output-format json` lets `dbot` surface exact `input`/`output`/`thinking`/`cache` token counts alongside stage timings and the retro hurdle progress bar; plain-text CLIs automatically fall back to `~` token estimates (`BOT_NO_ANIM=1` or `--plain` disables live animation).
 
 ---

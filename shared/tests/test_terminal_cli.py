@@ -828,3 +828,106 @@ class TestHurdleProgressAndTokenUsage(unittest.TestCase):
         self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "9999"}, None), 900)
         self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "abc"}, None), 300)
         self.assertEqual(term._resolve_draft_timeout({"BOT_DRAFT_TIMEOUT": "420"}, 45), 45)
+
+    def test_ai_daily_composite_view_and_tiered_model_routing(self):
+        canon, views = term.resolve_view("ai-daily")
+        self.assertEqual(canon, "ai-daily")
+        self.assertEqual(views, ["ai", "x", "gh-hn"])
+
+        with patch.object(run_cli, "run_bot_mode", return_value=0) as mock_mode:
+            self.assertEqual(run_cli.main(["ai-daily", "fetch"]), 0)
+            mock_mode.assert_called_once_with("ai-news", "fetch", [])
+
+        self.assertEqual(term.format_agent_cmd_label(["agy", "-p", "{prompt}"]), "agy")
+        self.assertEqual(
+            term.format_agent_cmd_label(["/usr/local/bin/agy", "--model", "fast-tier", "-p", "{prompt}"]),
+            "agy (fast-tier)",
+        )
+        self.assertEqual(
+            term.format_agent_cmd_label(["claude", "--model=sonnet-tier", "-p"]),
+            "claude (sonnet-tier)",
+        )
+
+        env_tiered = {
+            "BOT_AGENT_CMD": "agy --model single-fast -p {prompt}",
+            "BOT_AGENT_CMD_COMPOSITE": "agy --model composite-pro -p {prompt}",
+        }
+        fake_proc = MagicMock(
+            returncode=0,
+            stdout=json.dumps({"status": "SUCCESS", "response": "<b>OK</b>", "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}),
+            stderr="",
+        )
+        with patch.object(term.subprocess, "run", return_value=fake_proc) as mock_run:
+            m_single: dict[str, object] = {}
+            term.draft_with_backend("P", "C", env_tiered, meta_out=m_single, composite=False)
+            self.assertEqual(m_single["backend"], "agy (single-fast)")
+            self.assertIn("禁止调用工具", mock_run.call_args.args[0][-1])
+
+            m_comp: dict[str, object] = {}
+            term.draft_with_backend("P", "C", env_tiered, meta_out=m_comp, composite=True)
+            self.assertEqual(m_comp["backend"], "agy (composite-pro)")
+            self.assertIn("自主编排子代理", mock_run.call_args.args[0][-1])
+
+            m_fallback: dict[str, object] = {}
+            term.draft_with_backend("P", "C", {"BOT_AGENT_CMD": env_tiered["BOT_AGENT_CMD"]}, meta_out=m_fallback, composite=True)
+            self.assertEqual(m_fallback["backend"], "agy (single-fast)")
+
+        rest_env = {"BOT_LLM_API_KEY": "sk-test", "BOT_LLM_MODEL": "model-lite", "BOT_LLM_MODEL_COMPOSITE": "model-pro"}
+        oa_resp = MagicMock()
+        oa_resp.json.return_value = {"choices": [{"message": {"content": "<b>REST</b>"}}]}
+        with patch.object(term.requests, "post", return_value=oa_resp) as mock_post:
+            term.draft_with_backend("P", "C", rest_env, composite=False)
+            self.assertEqual(mock_post.call_args.kwargs["json"]["model"], "model-lite")
+            term.draft_with_backend("P", "C", rest_env, composite=True)
+            self.assertEqual(mock_post.call_args.kwargs["json"]["model"], "model-pro")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shared").mkdir()
+            (root / ".env").write_text(
+                'BOT_AGENT_CMD="agy --model single-fast -p {prompt}"\n'
+                'BOT_AGENT_CMD_COMPOSITE="agy --model composite-pro -p {prompt}"\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PLIST_PREFIX": ""}, clear=True), redirect_stdout(buf):
+                rc_ok = term.run_doctor(root, online=False, color=False)
+            self.assertEqual(rc_ok, 0)
+            out_doc = buf.getvalue()
+            self.assertIn("BOT_AGENT_CMD -> agy (single-fast)", out_doc)
+            self.assertIn("BOT_AGENT_CMD_COMPOSITE -> agy (composite-pro)", out_doc)
+            self.assertIn("dbot ai-daily", out_doc)
+
+            (root / ".env").write_text(
+                'BOT_AGENT_CMD="agy -p {prompt}"\nBOT_AGENT_CMD_COMPOSITE="unclosed\n',
+                encoding="utf-8",
+            )
+            buf_bad = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PLIST_PREFIX": ""}, clear=True), redirect_stdout(buf_bad):
+                rc_bad = term.run_doctor(root, online=False, color=False)
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("BOT_AGENT_CMD_COMPOSITE 语法无效", buf_bad.getvalue())
+
+            for bdir, pfile in (
+                ("AI Daily News Bot", "prompt.md"),
+                ("ai-builder-bot", "prompt.md"),
+                ("github-hn-bot", "prompt.md"),
+            ):
+                (root / bdir / "logs").mkdir(parents=True)
+                (root / bdir / pfile).write_text("P", encoding="utf-8")
+
+            def fake_fetch_all(bkey, extra=None, *, force_run=False, repo_root=root):
+                bdir = root / run_cli.BOTS[bkey]["dir"]
+                (bdir / "logs" / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\ndata\n=== CONTEXT_END ===\n", encoding="utf-8")
+                return 0, "=== FETCH_OK ===\n", ""
+
+            with patch.object(run_cli, "_env_for_bot", return_value=env_tiered), \
+                 patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch_all), \
+                 patch.object(term.subprocess, "run", return_value=fake_proc) as mock_comp_run:
+                buf_ai_daily = io.StringIO()
+                with redirect_stdout(buf_ai_daily):
+                    rc_ad = run_cli.run_terminal_view("ai-daily", ["--fresh", "--plain"], repo_root=root)
+                self.assertEqual(rc_ad, 0)
+                self.assertEqual(mock_comp_run.call_count, 3)
+                for call in mock_comp_run.call_args_list:
+                    self.assertIn("composite-pro", call.args[0])
