@@ -39,6 +39,7 @@ from _bot_core.exa import (  # noqa: E402, F401
     _EXA_MCP_CONFIG_PATH,
     _exa_headers,
     _exa_request,
+    _is_pre_send_network_error,
     _normalize_exa_effort,
     _resolve_exa_proxy_candidates,
     exa_enrich_enabled,

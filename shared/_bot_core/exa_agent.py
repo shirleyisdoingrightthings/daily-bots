@@ -158,8 +158,10 @@ def exa_agent_verify_catalysts(
         json_body=payload,
         timeout=30,
         session=session,
-        # A lost response may already have created a billable run.
+        # Never replay post-send failures (may have created a billable run);
+        # allow 1 retry only for proven pre-send connect/TLS-handshake failures.
         retries=0,
+        connect_retries=1,
         allow_redirects=False,
         op_name="Exa Agent 创建任务",
     )

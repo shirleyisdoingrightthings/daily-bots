@@ -1,6 +1,7 @@
 """Unit tests for Exa enrichment helpers in shared/bot_utils.py and stock_report.py."""
 
 import os
+import ssl
 import sys
 import unittest
 from pathlib import Path
@@ -57,7 +58,23 @@ class TestExaHelpers(unittest.TestCase):
                 self.assertFalse(bot_utils.exa_enrich_enabled())
 
     def test_paid_run_creation_is_never_replayed(self):
-        for outcome in (bot_utils.requests.Timeout(), 503, 307):
+        def _post_send_ssl_eof():
+            def getresponse():
+                raise ssl.SSLEOFError(8, "EOF during response read")
+            try:
+                getresponse()
+            except ssl.SSLEOFError as raw:
+                return bot_utils.requests.exceptions.SSLError(raw)
+
+        for outcome in (
+            bot_utils.requests.Timeout(),
+            bot_utils.requests.ReadTimeout(),
+            bot_utils.requests.exceptions.SSLError("ambiguous ssl error"),
+            _post_send_ssl_eof(),
+            bot_utils.requests.ConnectionError("RemoteDisconnected"),
+            503,
+            307,
+        ):
             session = MagicMock(proxies={"https": "https://proxy.example.org"})
             if isinstance(outcome, Exception):
                 session.request.side_effect = outcome
@@ -72,6 +89,58 @@ class TestExaHelpers(unittest.TestCase):
                 session.request.assert_called_once()
                 self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
                 fallback.assert_not_called()
+
+    def test_paid_run_creation_retries_once_on_pre_send_handshake_eof(self):
+        def _handshake_ssl_eof():
+            def do_handshake():
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            try:
+                do_handshake()
+            except ssl.SSLEOFError as raw:
+                return bot_utils.requests.exceptions.SSLError(raw)
+
+        for pre_send_err in (
+            _handshake_ssl_eof(),
+            bot_utils.requests.ConnectTimeout("connect timed out"),
+            bot_utils.requests.exceptions.ProxyError("tunnel failed"),
+        ):
+            self.assertTrue(bot_utils._is_pre_send_network_error(pre_send_err))
+            proxy_sess = MagicMock(proxies={"https": "http://127.0.0.1:1082"})
+            proxy_sess.request.side_effect = pre_send_err
+
+            direct_sess = MagicMock(proxies={})
+            create_resp = MagicMock(status_code=200)
+            create_resp.json.return_value = {"id": "run_retry_ok", "status": "completed", "output": {"structured": {"items": []}}}
+            direct_sess.request.return_value = create_resp
+
+            with self.subTest(err=type(pre_send_err).__name__), \
+                 patch.dict(os.environ, {"EXA_API_KEY": "test-key"}), \
+                 patch.object(bot_utils, "get_thread_session", return_value=direct_sess) as fallback, \
+                 patch.object(bot_utils.time, "sleep"):
+                result = bot_utils.exa_agent_verify_catalysts(
+                    [{"symbol": "AAA"}], market_label="美股", session_date="2026-11-19", session=proxy_sess,
+                )
+            self.assertEqual(result, [])
+            proxy_sess.request.assert_called_once()
+            fallback.assert_called_once_with(direct=True, proxy_url=None)
+            direct_sess.request.assert_called_once()
+            self.assertFalse(direct_sess.request.call_args.kwargs["allow_redirects"])
+
+    def test_paid_run_creation_caps_pre_send_retries_at_one(self):
+        proxy_sess = MagicMock(proxies={"https": "http://127.0.0.1:1082"})
+        proxy_sess.request.side_effect = bot_utils.requests.ConnectTimeout("proxy connect timeout")
+        direct_sess = MagicMock(proxies={})
+        direct_sess.request.side_effect = bot_utils.requests.ConnectTimeout("direct connect timeout")
+
+        with patch.dict(os.environ, {"EXA_API_KEY": "test-key"}), \
+             patch.object(bot_utils, "get_thread_session", return_value=direct_sess), \
+             patch.object(bot_utils.time, "sleep"):
+            result = bot_utils.exa_agent_verify_catalysts(
+                [{"symbol": "AAA"}], market_label="美股", session_date="2026-11-19", session=proxy_sess,
+            )
+        self.assertEqual(result, [])
+        proxy_sess.request.assert_called_once()
+        direct_sess.request.assert_called_once()
 
     def test_exa_fetch_contents_maps_url_key(self):
         mock_sess = MagicMock()

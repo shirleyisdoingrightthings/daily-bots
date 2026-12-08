@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import sys
 import time
 from pathlib import Path
@@ -123,6 +124,98 @@ def _exa_headers(api_key: str) -> dict[str, str]:
     }
 
 
+_PRE_SEND_EXC_NAMES = frozenset({
+    "ConnectTimeoutError",
+    "NewConnectionError",
+    "NameResolutionError",
+    "ProxyError",
+})
+_TLS_HANDSHAKE_FRAMES = frozenset({
+    "do_handshake",
+    "wrap_socket",
+    "ssl_wrap_socket",
+    "_ssl_wrap_socket_impl",
+    "_ssl_wrap_socket_and_match_hostname",
+    "_validate_conn",
+    "connect",
+})
+_POST_SEND_FRAMES = frozenset({
+    "getresponse",
+    "_read_status",
+    "read",
+    "read1",
+    "readinto",
+    "readline",
+    "recv",
+    "recv_into",
+    "sendall",
+    "putrequest",
+    "_send_request",
+    "_send_output",
+})
+
+
+def _walk_exception_chain(exc: BaseException) -> list[BaseException]:
+    """Traverse linked exceptions (__cause__ / __context__ / .reason / .args) without cycles."""
+    out: list[BaseException] = []
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        cid = id(cur)
+        if cid in seen:
+            continue
+        seen.add(cid)
+        out.append(cur)
+        for nxt in (
+            getattr(cur, "__cause__", None),
+            getattr(cur, "__context__", None),
+            getattr(cur, "reason", None),
+        ):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+        for arg in getattr(cur, "args", ()) or ():
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+    return out
+
+
+def _tb_frame_names(tb) -> list[str]:
+    names: list[str] = []
+    while tb is not None:
+        names.append(tb.tb_frame.f_code.co_name)
+        tb = tb.tb_next
+    return names
+
+
+def _is_pre_send_network_error(exc: BaseException) -> bool:
+    """Return True only when the failure is proven to happen before HTTP request bytes are sent.
+
+    Fail-closed for non-idempotent paid calls (e.g. POST /agent/runs): ReadTimeout,
+    generic Timeout, post-send ConnectionError/SSLError, or ambiguous errors return False.
+    """
+    req_mod = bu_attr("requests", requests)
+    if isinstance(exc, (req_mod.exceptions.ConnectTimeout, req_mod.exceptions.ProxyError)):
+        return True
+
+    chain = _walk_exception_chain(exc)
+    for item in chain:
+        if type(item).__name__ in _PRE_SEND_EXC_NAMES:
+            return True
+
+    if isinstance(exc, req_mod.exceptions.SSLError):
+        for item in chain:
+            if isinstance(item, ssl.SSLError):
+                frames = _tb_frame_names(item.__traceback__)
+                if (
+                    frames
+                    and any(f in _TLS_HANDSHAKE_FRAMES for f in frames)
+                    and not any(f in _POST_SEND_FRAMES for f in frames)
+                ):
+                    return True
+    return False
+
+
 def _exa_request(
     method: str,
     url: str,
@@ -132,11 +225,15 @@ def _exa_request(
     timeout: int = 25,
     session: requests.Session | None = None,
     retries: int = 2,
+    connect_retries: int = 0,
     allow_redirects: bool = True,
     op_name: str = "Exa",
 ) -> requests.Response | None:
     """统一执行 Exa HTTP 请求：自动处理 SSLEOFError / 网络抖动重试与代理↔直连互切，
-    并对 401/402/400/429 给出明确分类告警（非可恢复错误不盲目重试）。"""
+    并对 401/402/400/429 给出明确分类告警（非可恢复错误不盲目重试）。
+
+    connect_retries 允许在 retries=0 的付费请求上，仅对确认发生在发包前的建连/TLS 握手失败
+    安全切链路重试，绝不重放已发出的请求。"""
     os_mod = bu_attr("os", os)
     time_mod = bu_attr("time", time)
     req_mod = bu_attr("requests", requests)
@@ -162,8 +259,9 @@ def _exa_request(
         px = proxy_cands[0]
         cur_sess = _get_thread_session(direct=(px is None), proxy_url=px)
     last_exc: Exception | None = None
+    max_attempts = max(int(retries), int(connect_retries)) + 1
 
-    for attempt in range(retries + 1):
+    for attempt in range(max_attempts):
         try:
             resp = cur_sess.request(
                 method,
@@ -175,21 +273,26 @@ def _exa_request(
             )
         except (req_mod.exceptions.SSLError, req_mod.exceptions.ConnectionError, req_mod.exceptions.Timeout) as exc:
             last_exc = exc
-            if attempt < retries:
+            is_pre_send = (
+                attempt < connect_retries
+                and bu_attr("_is_pre_send_network_error", _is_pre_send_network_error)(exc)
+            )
+            if attempt < retries or is_pre_send:
                 # 发生 SSL/连接异常时切换线程本地 Session，并在代理与直连间切换一次
                 cur_idx = (cur_idx + 1) % len(proxy_cands)
                 px_next = proxy_cands[cur_idx]
                 cur_sess = _get_thread_session(direct=(px_next is None), proxy_url=px_next)
                 wait_s = 1.5 * (attempt + 1)
                 via = px_next or "直连"
+                stage = "建连/握手阶段异常" if (attempt >= retries and is_pre_send) else "连接异常"
                 print(
-                    f"[WARN] {op_name} 第 {attempt + 1} 次连接异常 ({type(exc).__name__})，"
+                    f"[WARN] {op_name} 第 {attempt + 1} 次{stage} ({type(exc).__name__})，"
                     f"{wait_s:.1f}s 后切至 {via} 重试...",
                     file=sys.stderr,
                 )
                 time_mod.sleep(remaining_timeout(wait_s))
                 continue
-            print(f"[WARN] {op_name} 请求失败（已重试 {retries} 次）: {exc}", file=sys.stderr)
+            print(f"[WARN] {op_name} 请求失败（已重试 {attempt} 次）: {exc}", file=sys.stderr)
             return None
         except Exception as exc:
             print(f"[WARN] {op_name} 请求异常: {exc}", file=sys.stderr)
