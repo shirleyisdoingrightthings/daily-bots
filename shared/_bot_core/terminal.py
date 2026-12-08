@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from env_loader import build_bot_env, read_env_value
 from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
 from _notion import NOTION_VERSION
 from _bot_core.network import proxy_ok
+from _bot_core.progress import estimate_tokens
 from _bot_core.runtime import redact_secrets
 
 SINGLE_VIEW_SPECS: dict[str, dict[str, str]] = {
@@ -518,14 +521,225 @@ def _strip_outer_code_fence(text: str) -> str:
     return m.group(1).strip() if m else s
 
 
+def _safe_int(val: Any) -> int:
+    try:
+        return max(0, int(val or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _try_parse_json_envelope(raw_stdout: str) -> dict[str, Any] | None:
+    s = (raw_stdout or "").strip()
+    if not s:
+        return None
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+    for line in reversed(s.splitlines()):
+        cand = line.strip()
+        if cand.startswith("{") and cand.endswith("}"):
+            try:
+                obj = json.loads(cand)
+                if isinstance(obj, dict):
+                    return obj
+            except ValueError:
+                continue
+    return None
+
+
+def _parse_agent_cli_output(
+    raw_stdout: str,
+    *,
+    combined_input: str,
+) -> tuple[str, dict[str, Any]]:
+    """Parse structured JSON envelopes (agy / claude / gemini) or fall back to plain text."""
+    obj = _try_parse_json_envelope(raw_stdout)
+    if obj is not None:
+        # 1. Antigravity CLI (`agy --output-format json`)
+        if ("usage" in obj or "status" in obj) and ("response" in obj or "error" in obj):
+            if str(obj.get("status") or "").upper() == "ERROR" or obj.get("error"):
+                detail = str(obj.get("error") or obj.get("status") or "ERROR")
+                raise RuntimeError(f"BOT_AGENT_CMD 执行失败: {redact_secrets(detail)}")
+            text = _strip_outer_code_fence(str(obj.get("response") or ""))
+            u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+            inp = _safe_int(u.get("input_tokens"))
+            out = _safe_int(u.get("output_tokens"))
+            think = _safe_int(u.get("thinking_tokens"))
+            cache = _safe_int(u.get("cache_read_tokens"))
+            total = _safe_int(u.get("total_tokens")) or (inp + out + think)
+            if total > 0 or inp > 0 or out > 0:
+                return text, {
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "thinking_tokens": think,
+                    "cache_read_tokens": cache,
+                    "total_tokens": total,
+                    "estimated": False,
+                }
+            return text, {
+                "input_tokens": estimate_tokens(combined_input),
+                "output_tokens": estimate_tokens(text),
+                "thinking_tokens": 0,
+                "cache_read_tokens": 0,
+                "total_tokens": estimate_tokens(combined_input) + estimate_tokens(text),
+                "estimated": True,
+            }
+
+        # 2. Claude Code CLI (`claude -p --output-format json`)
+        if "result" in obj and ("usage" in obj or "is_error" in obj):
+            if obj.get("is_error"):
+                detail = str(obj.get("result") or obj.get("error") or "ERROR")
+                raise RuntimeError(f"BOT_AGENT_CMD 执行失败: {redact_secrets(detail)}")
+            text = _strip_outer_code_fence(str(obj.get("result") or ""))
+            u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+            inp = _safe_int(u.get("input_tokens"))
+            out = _safe_int(u.get("output_tokens"))
+            cache = _safe_int(u.get("cache_read_input_tokens") or u.get("cache_read_tokens"))
+            total = _safe_int(u.get("total_tokens")) or (inp + out)
+            usage: dict[str, Any] = {
+                "input_tokens": inp,
+                "output_tokens": out,
+                "thinking_tokens": 0,
+                "cache_read_tokens": cache,
+                "total_tokens": total,
+                "estimated": not bool(total > 0 or inp > 0 or out > 0),
+            }
+            if usage["estimated"]:
+                e_in = estimate_tokens(combined_input)
+                e_out = estimate_tokens(text)
+                usage.update({"input_tokens": e_in, "output_tokens": e_out, "total_tokens": e_in + e_out})
+            if obj.get("total_cost_usd") is not None:
+                try:
+                    usage["cost_usd"] = round(float(obj["total_cost_usd"]), 6)
+                except (TypeError, ValueError):
+                    pass
+            return text, usage
+
+        # 3. Gemini CLI (`gemini -p "..." --output-format json`)
+        if "response" in obj and "stats" in obj:
+            text = _strip_outer_code_fence(str(obj.get("response") or ""))
+            stats = obj.get("stats") if isinstance(obj.get("stats"), dict) else {}
+            models = stats.get("models") if isinstance(stats.get("models"), dict) else {}
+            inp = out = think = cache = total = 0
+            for m_info in models.values():
+                if not isinstance(m_info, dict):
+                    continue
+                toks = m_info.get("tokens") if isinstance(m_info.get("tokens"), dict) else {}
+                inp += _safe_int(toks.get("prompt") or toks.get("input"))
+                out += _safe_int(toks.get("candidates") or toks.get("output"))
+                think += _safe_int(toks.get("thoughts"))
+                cache += _safe_int(toks.get("cached"))
+                total += _safe_int(toks.get("total"))
+            if total <= 0:
+                total = inp + out + think
+            if total > 0 or inp > 0 or out > 0:
+                return text, {
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "thinking_tokens": think,
+                    "cache_read_tokens": cache,
+                    "total_tokens": total,
+                    "estimated": False,
+                }
+
+    # Plain-text CLI output fallback
+    text = _strip_outer_code_fence(raw_stdout)
+    e_in = estimate_tokens(combined_input)
+    e_out = estimate_tokens(text)
+    return text, {
+        "input_tokens": e_in,
+        "output_tokens": e_out,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": e_in + e_out,
+        "estimated": True,
+    }
+
+
+def _extract_gemini_rest_usage(
+    payload: dict[str, Any],
+    prompt_text: str,
+    context_text: str,
+    text_out: str,
+) -> dict[str, Any]:
+    um = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
+    if um:
+        inp = _safe_int(um.get("promptTokenCount"))
+        out = _safe_int(um.get("candidatesTokenCount"))
+        think = _safe_int(um.get("thoughtsTokenCount"))
+        cache = _safe_int(um.get("cachedContentTokenCount"))
+        total = _safe_int(um.get("totalTokenCount")) or (inp + out + think)
+        if total > 0 or inp > 0 or out > 0:
+            return {
+                "input_tokens": inp,
+                "output_tokens": out,
+                "thinking_tokens": think,
+                "cache_read_tokens": cache,
+                "total_tokens": total,
+                "estimated": False,
+            }
+    e_in = estimate_tokens(prompt_text) + estimate_tokens(context_text)
+    e_out = estimate_tokens(text_out)
+    return {
+        "input_tokens": e_in,
+        "output_tokens": e_out,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": e_in + e_out,
+        "estimated": True,
+    }
+
+
+def _extract_openai_rest_usage(
+    payload: dict[str, Any],
+    prompt_text: str,
+    context_text: str,
+    text_out: str,
+) -> dict[str, Any]:
+    u = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    if u:
+        inp = _safe_int(u.get("prompt_tokens"))
+        out = _safe_int(u.get("completion_tokens"))
+        c_det = u.get("completion_tokens_details") if isinstance(u.get("completion_tokens_details"), dict) else {}
+        p_det = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+        think = _safe_int(c_det.get("reasoning_tokens"))
+        cache = _safe_int(p_det.get("cached_tokens"))
+        total = _safe_int(u.get("total_tokens")) or (inp + out)
+        if total > 0 or inp > 0 or out > 0:
+            return {
+                "input_tokens": inp,
+                "output_tokens": out,
+                "thinking_tokens": think,
+                "cache_read_tokens": cache,
+                "total_tokens": total,
+                "estimated": False,
+            }
+    e_in = estimate_tokens(prompt_text) + estimate_tokens(context_text)
+    e_out = estimate_tokens(text_out)
+    return {
+        "input_tokens": e_in,
+        "output_tokens": e_out,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": e_in + e_out,
+        "estimated": True,
+    }
+
+
 def draft_with_backend(
     prompt_text: str,
     context_text: str,
     env: dict[str, str],
     *,
     timeout: int = 180,
+    meta_out: dict[str, Any] | None = None,
 ) -> str:
     """调用可选的本机 Agent CLI（BOT_AGENT_CMD）或自带 Key 的纯 requests REST 完成现场写稿。"""
+    t0 = time.monotonic()
     agent_cmd = (env.get("BOT_AGENT_CMD") or "").strip()
     api_key = (env.get("BOT_LLM_API_KEY") or "").strip()
 
@@ -558,15 +772,22 @@ def draft_with_backend(
         if proc.returncode != 0:
             err_tail = redact_secrets((proc.stderr or proc.stdout or "").strip()[-240:])
             raise RuntimeError(f"BOT_AGENT_CMD 执行失败 (rc={proc.returncode}): {err_tail}")
-        out = _strip_outer_code_fence(proc.stdout)
+        out, usage = _parse_agent_cli_output(proc.stdout, combined_input=combined)
         if not out:
             raise RuntimeError("BOT_AGENT_CMD 返回空输出")
+        if meta_out is not None:
+            backend_name = Path(argv[0]).name if ("/" in argv[0] or "\\" in argv[0]) else argv[0]
+            meta_out.update({
+                "backend": backend_name,
+                "elapsed_s": round(time.monotonic() - t0, 2),
+                "usage": usage,
+            })
         return out
 
     if not api_key:
         raise RuntimeError(
             "现场写稿需要配置 BOT_AGENT_CMD（如 'claude -p' / 'codex exec' / "
-            "'gemini -p \"按输入规范输出\"' / 'agy --disable-slash-commands --output-format text -p {prompt}'）"
+            "'gemini -p \"按输入规范输出\"' / 'agy --disable-slash-commands --output-format json -p {prompt}'）"
             "或 BOT_LLM_API_KEY；若只想零 API Key 看原始行情与热榜，请追加 --raw。"
         )
 
@@ -602,6 +823,7 @@ def draft_with_backend(
             candidates = payload.get("candidates") or []
             parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
             text_out = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+            usage = _extract_gemini_rest_usage(payload, prompt_text, context_text, text_out)
         else:
             resolved_model = model or "gpt-4.1-mini"
             base = base_url or "https://api.openai.com/v1"
@@ -627,12 +849,19 @@ def draft_with_backend(
             choices = payload.get("choices") or []
             msg = choices[0].get("message") if choices else {}
             text_out = str((msg or {}).get("content") or "")
+            usage = _extract_openai_rest_usage(payload, prompt_text, context_text, text_out)
     except Exception as exc:
         raise RuntimeError(f"LLM REST 请求失败: {redact_secrets(str(exc))}") from None
 
     cleaned = _strip_outer_code_fence(text_out)
     if not cleaned:
         raise RuntimeError("LLM REST 返回内容为空")
+    if meta_out is not None:
+        meta_out.update({
+            "backend": resolved_model,
+            "elapsed_s": round(time.monotonic() - t0, 2),
+            "usage": usage,
+        })
     return cleaned
 
 

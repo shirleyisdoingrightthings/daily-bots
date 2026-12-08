@@ -31,12 +31,14 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
 import warnings
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -56,6 +58,7 @@ if not SHARED_DIR.is_dir():
 if str(SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(SHARED_DIR))
 
+from _bot_core.progress import HurdleProgress, merge_token_usage  # noqa: E402
 from _bot_core.runtime import atomic_write_text  # noqa: E402
 
 warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL")
@@ -73,6 +76,7 @@ from _bot_core.terminal import (  # noqa: E402
     run_doctor,
     should_use_color,
 )
+_DEFAULT_DRAFT_WITH_BACKEND = draft_with_backend
 from bot_registry import (  # noqa: E402
     AI_CHAIN_ORDER,
     BOTS,
@@ -678,6 +682,21 @@ def _raw_context_matches_session(bot_dir: Path, sess_key: str) -> bool:
     return actual == sess_key
 
 
+def _describe_drafter_backend(env: dict[str, str]) -> str:
+    agent_cmd = (env.get("BOT_AGENT_CMD") or "").strip()
+    if agent_cmd:
+        try:
+            toks = shlex.split(agent_cmd)
+        except ValueError:
+            toks = []
+        if toks:
+            return Path(toks[0]).name if ("/" in toks[0] or "\\" in toks[0]) else toks[0]
+        return "CLI"
+    if (env.get("BOT_LLM_API_KEY") or "").strip():
+        return (env.get("BOT_LLM_MODEL") or "").strip() or "LLM REST"
+    return "LLM"
+
+
 def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_ROOT) -> int:
     """执行 dbot 终端视图命令（支持已有归档秒看、--raw 零 LLM 实时快览与 --fresh 现场中文写稿）。"""
     normalized = _normalize_view_flags(raw_flags)
@@ -706,6 +725,33 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
     rendered_blocks: list[str] = []
     errors = 0
     fetch_cache: dict[tuple[str, str], tuple[int, str, str]] = {}
+    all_usages: list[dict[str, Any]] = []
+    used_backends: list[str] = []
+    multi_view = len(views) > 1
+    progress: HurdleProgress | None = None
+
+    def _ensure_progress() -> HurdleProgress:
+        nonlocal progress
+        if progress is not None:
+            return progress
+        if multi_view:
+            stages = [(v, v) for v in views]
+            title = f"dbot {cmd}"
+        elif ns.raw:
+            stages = [("fetch", "1.抓数"), ("format", "2.整理")]
+            title = SINGLE_VIEW_SPECS[views[0]]["label"]
+        else:
+            stages = [("fetch", "1.抓数"), ("draft", "2.写稿"), ("render", "3.排版")]
+            title = SINGLE_VIEW_SPECS[views[0]]["label"]
+        progress = HurdleProgress(
+            title,
+            stages,
+            stream=sys.stderr,
+            animate=False if ns.plain else None,
+            color=use_color,
+            enabled=not ns.as_json,
+        )
+        return progress
 
     def _cached_fetch(bkey: str, sess: str, extra: list[str], *, force: bool) -> tuple[int, str, str]:
         cache_key = (bkey, sess)
@@ -713,145 +759,213 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
             fetch_cache[cache_key] = _run_fetch_captured(bkey, extra, force_run=force, repo_root=repo_root)
         return fetch_cache[cache_key]
 
-    for view in views:
-        spec = SINGLE_VIEW_SPECS[view]
-        bot_key = spec["bot"]
-        bot_dir = repo_root / BOTS[bot_key]["dir"]
-        sess_key = spec.get("session", "")
-        fetch_extra = ["--session", sess_key] if sess_key else []
-        ctx_file = bot_dir / "logs" / "last_context.txt"
+    try:
+        for view_idx, view in enumerate(views):
+            spec = SINGLE_VIEW_SPECS[view]
+            bot_key = spec["bot"]
+            bot_dir = repo_root / BOTS[bot_key]["dir"]
+            sess_key = spec.get("session", "")
+            fetch_extra = ["--session", sess_key] if sess_key else []
+            ctx_file = bot_dir / "logs" / "last_context.txt"
 
-        if ns.raw:
-            need_fetch = ns.fresh or not ctx_file.is_file()
-            if not need_fetch:
-                try:
-                    mdate = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
-                    need_fetch = (mdate != today_str) or not _raw_context_matches_session(bot_dir, sess_key)
-                except OSError:
-                    need_fetch = True
-            fetch_failed = False
-            if need_fetch:
-                rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=ns.fresh)
-                if "=== SKIP_PROXY ===" in out:
-                    if ns.fresh or not ctx_file.is_file():
-                        print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
-                        errors += 1
-                        continue
-                    fetch_failed = True
-                elif "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
-                    if not ctx_file.is_file():
-                        print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
-                        continue
-                elif rc != 0:
-                    fetch_failed = True
-                    if not ctx_file.is_file():
-                        msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
-                        print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
-                        errors += 1
-                        continue
-            if not ctx_file.is_file():
-                print(f"[{view}] 暂无可用原始上下文", file=sys.stderr)
-                errors += 1
-                continue
-            if sess_key and not _raw_context_matches_session(bot_dir, sess_key):
-                print(f"[{view}] 暂无匹配场次 ({sess_key}) 的原始上下文", file=sys.stderr)
-                if fetch_failed:
+            if ns.raw:
+                need_fetch = ns.fresh or not ctx_file.is_file()
+                if not need_fetch:
+                    try:
+                        mdate = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
+                        need_fetch = (mdate != today_str) or not _raw_context_matches_session(bot_dir, sess_key)
+                    except OSError:
+                        need_fetch = True
+                fetch_failed = False
+                prog = _ensure_progress() if (need_fetch or progress is not None) else None
+                if prog is not None:
+                    prog.start_stage(view_idx if multi_view else 0, f"正在抓取 {spec['label']} 原始数据...")
+                if need_fetch:
+                    rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=ns.fresh)
+                    if "=== SKIP_PROXY ===" in out:
+                        if prog is not None and not multi_view:
+                            prog.complete_stage(0, status="failed", detail="代理不可用")
+                        if ns.fresh or not ctx_file.is_file():
+                            if prog is not None and multi_view:
+                                prog.complete_stage(view_idx, status="failed", detail=f"{spec['label']} 代理不可用")
+                            print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
+                            errors += 1
+                            continue
+                        fetch_failed = True
+                    elif "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                        if not ctx_file.is_file():
+                            if prog is not None:
+                                prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 暂未更新")
+                            print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
+                            continue
+                    elif rc != 0:
+                        fetch_failed = True
+                        if not ctx_file.is_file():
+                            if prog is not None:
+                                prog.complete_stage(view_idx if multi_view else 0, status="failed", detail=f"{spec['label']} 抓取失败")
+                            msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
+                            print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
+                            errors += 1
+                            continue
+                if prog is not None and not multi_view:
+                    prog.complete_stage(0, status="done")
+                    prog.start_stage(1, f"正在整理 {spec['label']} 原始输出...")
+                if not ctx_file.is_file():
+                    if prog is not None:
+                        prog.complete_stage(view_idx if multi_view else 1, status="failed")
+                    print(f"[{view}] 暂无可用原始上下文", file=sys.stderr)
                     errors += 1
+                    continue
+                if sess_key and not _raw_context_matches_session(bot_dir, sess_key):
+                    if prog is not None:
+                        prog.complete_stage(view_idx if multi_view else 1, status="skipped" if not fetch_failed else "failed")
+                    print(f"[{view}] 暂无匹配场次 ({sess_key}) 的原始上下文", file=sys.stderr)
+                    if fetch_failed:
+                        errors += 1
+                    continue
+                cache_date = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
+                raw_txt = format_raw_context(view, ctx_file.read_text(encoding="utf-8", errors="replace"))
+                raw_note = "raw" if cache_date == today_str else f"最近缓存 ({cache_date})"
+                records.append({"view": view, "bot": bot_key, "date": cache_date, "note": raw_note, "raw_html": "", "text": raw_txt})
+                hdr_suffix = "" if cache_date == today_str else f"（最近缓存 {cache_date}）"
+                hdr = f"=== {spec['label']} · 原始快览{hdr_suffix} ==="
+                rendered_blocks.append(f"{hdr}\n\n{raw_txt}")
+                if prog is not None:
+                    prog.complete_stage(view_idx if multi_view else 1, status="done")
                 continue
-            cache_date = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
-            raw_txt = format_raw_context(view, ctx_file.read_text(encoding="utf-8", errors="replace"))
-            raw_note = "raw" if cache_date == today_str else f"最近缓存 ({cache_date})"
-            records.append({"view": view, "bot": bot_key, "date": cache_date, "note": raw_note, "raw_html": "", "text": raw_txt})
-            hdr_suffix = "" if cache_date == today_str else f"（最近缓存 {cache_date}）"
-            hdr = f"=== {spec['label']} · 原始快览{hdr_suffix} ==="
-            rendered_blocks.append(f"{hdr}\n\n{raw_txt}")
-            continue
 
-        raw_html: str | None = None
-        info: dict[str, str] = {"bot": bot_key, "view": view, "date": ns.date or today_str, "note": ""}
+            raw_html: str | None = None
+            info: dict[str, str] = {"bot": bot_key, "view": view, "date": ns.date or today_str, "note": ""}
 
-        if not ns.fresh:
-            raw_html, info = find_report_text(repo_root, view, date_str=ns.date)
+            if not ns.fresh:
+                raw_html, info = find_report_text(repo_root, view, date_str=ns.date)
 
-        env = _env_for_bot(BOTS[bot_key], repo_root)
-        has_drafter = bool((env.get("BOT_AGENT_CMD") or "").strip() or (env.get("BOT_LLM_API_KEY") or "").strip())
+            env = _env_for_bot(BOTS[bot_key], repo_root)
+            has_drafter = bool((env.get("BOT_AGENT_CMD") or "").strip() or (env.get("BOT_LLM_API_KEY") or "").strip())
+            view_meta: dict[str, Any] = {}
 
-        if (ns.fresh or (raw_html is None and ns.date is None and has_drafter)):
-            if not has_drafter:
+            will_draft = bool(ns.fresh or (raw_html is None and ns.date is None and has_drafter))
+            if will_draft:
+                if not has_drafter:
+                    print(
+                        f"[{view}] 现场生成中文稿件需要配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY；"
+                        f"若需零 API Key 看原始行情与热榜，请运行 `dbot {view} --raw`。",
+                        file=sys.stderr,
+                    )
+                    errors += 1
+                    continue
+                prog = _ensure_progress()
+                backend_label = _describe_drafter_backend(env)
+                prog.start_stage(view_idx if multi_view else 0, f"正在抓取 {spec['label']} 一手素材...")
+                rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=True)
+                if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
+                    prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 今日休市")
+                    print(f"[{view}] 今日休市或无新交易日场次，跳过生成", file=sys.stderr)
+                    continue
+                if "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                    prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 暂无新素材")
+                    print(
+                        f"[{view}] 今日暂无新增素材，跳过现场生成（可直接运行 `dbot {view}` 查看已归档稿件）",
+                        file=sys.stderr,
+                    )
+                    continue
+                if "=== SKIP_PROXY ===" in out:
+                    prog.complete_stage(view_idx if multi_view else 0, status="failed", detail=f"{spec['label']} 代理不可用")
+                    print(f"[{view}] 代理不可用，无法抓取", file=sys.stderr)
+                    errors += 1
+                    continue
+                if rc != 0 or not ctx_file.is_file():
+                    prog.complete_stage(view_idx if multi_view else 0, status="failed", detail=f"{spec['label']} 抓取失败")
+                    msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
+                    print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
+                    errors += 1
+                    continue
+                if multi_view:
+                    prog.update_detail(f"正在调用 {backend_label} 写稿 ({spec['label']})...")
+                else:
+                    prog.complete_stage(0, status="done")
+                    prog.start_stage(1, f"正在调用 {backend_label} 现场写稿...")
+                ctx_text = ctx_file.read_text(encoding="utf-8", errors="replace")
+                use_weekly = bool(spec.get("weekly_prompt")) and (
+                    "=== WEEKLY_OK ===" in out or "=== WEEKLY_OK ===" in ctx_text
+                )
+                prompt_p = bot_dir / (spec["weekly_prompt"] if use_weekly else spec["prompt"])
+                prompt_text = prompt_p.read_text(encoding="utf-8") if prompt_p.is_file() else ""
+                try:
+                    if draft_with_backend is _DEFAULT_DRAFT_WITH_BACKEND:
+                        drafted = draft_with_backend(prompt_text, ctx_text, env, meta_out=view_meta)
+                    else:
+                        drafted = draft_with_backend(prompt_text, ctx_text, env)
+                except Exception as exc:
+                    prog.complete_stage(view_idx if multi_view else 1, status="failed", detail=f"{spec['label']} 写稿失败")
+                    print(f"[{view}] {exc}", file=sys.stderr)
+                    errors += 1
+                    continue
+                if view_meta.get("usage"):
+                    all_usages.append(view_meta["usage"])
+                used_backends.append(str(view_meta.get("backend") or backend_label))
+                if not multi_view:
+                    prog.complete_stage(1, status="done")
+                    prog.start_stage(2, "正在排版并输出终端视图...")
+                draft_target = _draft_target_for_view(bot_dir, view)
+                atomic_write_text(draft_target, drafted + "\n")
+                raw_html = drafted
+                info = {"bot": bot_key, "view": view, "date": today_str, "source_file": str(draft_target), "note": "现场生成"}
+            elif progress is not None and multi_view:
+                progress.start_stage(view_idx, f"读取 {spec['label']} 归档...")
+
+            if raw_html is None:
+                if progress is not None and multi_view:
+                    progress.complete_stage(view_idx, status="failed")
+                hint = f"日期 {ns.date}" if ns.date else "今日"
                 print(
-                    f"[{view}] 现场生成中文稿件需要配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY；"
-                    f"若需零 API Key 看原始行情与热榜，请运行 `dbot {view} --raw`。",
+                    f"[{view}] 未找到{hint}已生成稿件；可运行 `dbot {view} --raw` 秒看原始数据，"
+                    f"或配置 BOT_AGENT_CMD / BOT_LLM_API_KEY 后运行 `dbot {view} --fresh`。",
                     file=sys.stderr,
                 )
                 errors += 1
                 continue
-            rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=True)
-            if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
-                print(f"[{view}] 今日休市或无新交易日场次，跳过生成", file=sys.stderr)
-                continue
-            if "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
-                print(
-                    f"[{view}] 今日暂无新增素材，跳过现场生成（可直接运行 `dbot {view}` 查看已归档稿件）",
-                    file=sys.stderr,
-                )
-                continue
-            if "=== SKIP_PROXY ===" in out:
-                print(f"[{view}] 代理不可用，无法抓取", file=sys.stderr)
-                errors += 1
-                continue
-            if rc != 0 or not ctx_file.is_file():
-                msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
-                print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
-                errors += 1
-                continue
-            ctx_text = ctx_file.read_text(encoding="utf-8", errors="replace")
-            use_weekly = bool(spec.get("weekly_prompt")) and (
-                "=== WEEKLY_OK ===" in out or "=== WEEKLY_OK ===" in ctx_text
-            )
-            prompt_p = bot_dir / (spec["weekly_prompt"] if use_weekly else spec["prompt"])
-            prompt_text = prompt_p.read_text(encoding="utf-8") if prompt_p.is_file() else ""
-            try:
-                drafted = draft_with_backend(prompt_text, ctx_text, env)
-            except Exception as exc:
-                print(f"[{view}] {exc}", file=sys.stderr)
-                errors += 1
-                continue
-            draft_target = _draft_target_for_view(bot_dir, view)
-            atomic_write_text(draft_target, drafted + "\n")
-            raw_html = drafted
-            info = {"bot": bot_key, "view": view, "date": today_str, "source_file": str(draft_target), "note": "现场生成"}
 
-        if raw_html is None:
-            hint = f"日期 {ns.date}" if ns.date else "今日"
-            print(
-                f"[{view}] 未找到{hint}已生成稿件；可运行 `dbot {view} --raw` 秒看原始数据，"
-                f"或配置 BOT_AGENT_CMD / BOT_LLM_API_KEY 后运行 `dbot {view} --fresh`。",
-                file=sys.stderr,
+            filtered = filter_report_sections(
+                raw_html,
+                view,
+                full=ns.full,
+                include_familiar=ns.all,
             )
-            errors += 1
-            continue
-
-        filtered = filter_report_sections(
-            raw_html,
-            view,
-            full=ns.full,
-            include_familiar=ns.all,
-        )
-        rendered = render_html_for_terminal(filtered, color=use_color, hyperlinks=use_color)
-        records.append({
-            "view": view,
-            "bot": bot_key,
-            "date": info.get("date", today_str),
-            "note": info.get("note", ""),
-            "raw_html": filtered,
-            "text": rendered,
-        })
-        note = info.get("note") or ""
-        if note and note != "今日草稿":
-            prefix = f"[{spec['label']} · {note}]\n"
-            rendered_blocks.append(prefix + rendered)
-        else:
-            rendered_blocks.append(rendered)
+            rendered = render_html_for_terminal(filtered, color=use_color, hyperlinks=use_color)
+            rec: dict[str, Any] = {
+                "view": view,
+                "bot": bot_key,
+                "date": info.get("date", today_str),
+                "note": info.get("note", ""),
+                "raw_html": filtered,
+                "text": rendered,
+            }
+            if view_meta:
+                if view_meta.get("elapsed_s") is not None:
+                    rec["elapsed_s"] = view_meta["elapsed_s"]
+                if view_meta.get("usage"):
+                    rec["usage"] = view_meta["usage"]
+            records.append(rec)
+            note = info.get("note") or ""
+            if note and note != "今日草稿":
+                prefix = f"[{spec['label']} · {note}]\n"
+                rendered_blocks.append(prefix + rendered)
+            else:
+                rendered_blocks.append(rendered)
+            if progress is not None:
+                progress.complete_stage(view_idx if multi_view else 2, status="done")
+    finally:
+        if progress is not None:
+            merged_usage = merge_token_usage(all_usages)
+            backend_summary = ""
+            if used_backends:
+                backend_summary = ", ".join(dict.fromkeys(used_backends))
+            progress.finish(
+                usage=merged_usage,
+                backend=backend_summary,
+                failed=(errors > 0 and not records),
+            )
 
     if ns.as_json:
         print(json.dumps(records, ensure_ascii=False, indent=2))

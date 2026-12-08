@@ -60,7 +60,8 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
 | `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log` and `run.jsonl` (default: `15`) |
 | `BOT_ARCHIVE_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `logs/archive/*.txt` (default: `7`) |
-| `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command for on-demand drafting via stdin (`"claude -p"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin"'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format text -p {prompt}"`) |
+| `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command for on-demand drafting via stdin (`"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format json -p {prompt}"`) |
+| `BOT_NO_ANIM` | Optional (`dbot`) | Set `1` to disable animated terminal hurdle progress and emit only a one-line timing/token summary |
 | `BOT_LLM_API_KEY` | Optional (`dbot --fresh`) | Direct REST API key (OpenAI-compatible or Gemini) when not using `BOT_AGENT_CMD` |
 | `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, model name (`gpt-4.1-mini` / `gemini-2.5-flash`), or explicit `gemini` provider |
 | `BOT_LOCAL_ONLY` | Optional (all bots) | Set `1` (or pass `--local-only` to `run.py <bot> send`) to skip Feishu and save/archive locally |
@@ -78,9 +79,10 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
   - **macOS / Linux (`zsh` / `bash`)**: append `alias dbot='python3 /path/to/daily-bots/run.py'` to `~/.zshrc` (or `~/.bashrc`), then run `source ~/.zshrc`. Remove the line and run `unalias dbot` to revert.
   - **Windows (PowerShell)**: add `function dbot { python C:\path\to\daily-bots\run.py @args }` to `$PROFILE`.
 - **Multiple Python versions / PEP 668 / `$PATH`**: always install and execute `dbot` using the same `python3` (or inside a `.venv`). If `dbot` prints `command not found`, add `python3 -m site --user-base`/bin to your `$PATH`.
-- **Configuring `BOT_AGENT_CMD` for `dbot <cmd> --fresh`**:
-  - **Stdin-based CLIs**: `BOT_AGENT_CMD="claude -p"`, `BOT_AGENT_CMD="codex exec"`, or `BOT_AGENT_CMD='gemini -p "Follow the instructions from stdin"'`.
-  - **Argument-based CLIs (such as `agy`)**: include `{prompt}` so `run.py` passes the prompt+context argument directly instead of via stdin: `BOT_AGENT_CMD="agy --disable-slash-commands --output-format text -p {prompt}"`.
+- **Configuring `BOT_AGENT_CMD` & progress telemetry for `dbot <cmd> --fresh`**:
+  - **Stdin-based CLIs**: `BOT_AGENT_CMD="claude -p --output-format json"`, `BOT_AGENT_CMD="codex exec"`, or `BOT_AGENT_CMD='gemini -p "Follow the instructions from stdin" --output-format json'`.
+  - **Argument-based CLIs (such as `agy`)**: include `{prompt}` so `run.py` passes the prompt+context argument directly instead of via stdin: `BOT_AGENT_CMD="agy --disable-slash-commands --output-format json -p {prompt}"`.
+  - Using `--output-format json` lets `dbot` surface exact `input`/`output`/`thinking`/`cache` token counts alongside stage timings and the retro hurdle progress bar; plain-text CLIs automatically fall back to `~` token estimates (`BOT_NO_ANIM=1` or `--plain` disables live animation).
 
 ---
 

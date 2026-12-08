@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -20,6 +20,7 @@ if str(SHARED_DIR) not in sys.path:
 
 import bot_utils  # noqa: E402
 import run as run_cli  # noqa: E402
+from _bot_core import progress as prog_mod  # noqa: E402
 from _bot_core import terminal as term  # noqa: E402
 
 
@@ -622,3 +623,200 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
                 rc2 = run_cli.run_terminal_view("ai", ["--fresh", "--plain"], repo_root=root)
             self.assertEqual(rc2, 0)
             mock_draft.assert_not_called()
+
+
+class TestHurdleProgressAndTokenUsage(unittest.TestCase):
+    def test_progress_display_width_and_render_frames(self):
+        self.assertEqual(prog_mod.display_width("1.抓数 4.2s"), 11)
+        self.assertEqual(prog_mod.display_width("\x1b[1;32m|✓|\x1b[0m"), 3)
+        self.assertEqual(prog_mod.format_duration(4.23), "4.2s")
+        self.assertEqual(prog_mod.format_duration(65.4), "1m05.4s")
+
+        for stages in (
+            [("fetch", "1.抓数"), ("format", "2.整理")],
+            [("fetch", "1.抓数"), ("draft", "2.写稿"), ("render", "3.排版")],
+            [(v, v) for v in ("ai", "x", "gh-hn", "us", "us-news", "cn")],
+        ):
+            hp = prog_mod.HurdleProgress("测试任务", stages, stream=io.StringIO(), animate=False, color=False)
+            hp.start_stage(0, "正在抓取...")
+            lines = hp.render_frame()
+            self.assertEqual(len(lines), 6)
+            for ln in lines:
+                self.assertLessEqual(prog_mod.display_width(ln), 72)
+            self.assertIn("o_>", lines[2])
+            self.assertIn("|>".rstrip(), lines[2])
+            self.assertIn("\\_/", lines[3])
+
+            hp._jump_x = hp.hurdle_centers[0] - 1
+            hp._jump_y = 1
+            jump_lines = hp.render_frame()
+            self.assertIn("o_>", jump_lines[1])
+            self.assertIn("\\_/^^", jump_lines[2])
+            hp._jump_x = None
+            hp._jump_y = 0
+
+            hp.complete_stage(0, status="done")
+            done_lines = hp.render_frame()
+            self.assertIn("|✓|", done_lines[3])
+
+            final = hp.render_final(
+                usage={"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500, "estimated": False},
+                backend="agy",
+            )
+            self.assertEqual(len(final), 3)
+            self.assertIn("总耗时", final[2])
+            self.assertIn("Tokens 1,500 (in 1,200 / out 300)", final[2])
+            self.assertIn("agy", final[2])
+
+    def test_progress_plain_summary_and_json_silence(self):
+        err_buf = io.StringIO()
+        hp = prog_mod.HurdleProgress(
+            "HN 热榜",
+            [("fetch", "1.抓数"), ("draft", "2.写稿"), ("render", "3.排版")],
+            stream=err_buf,
+            animate=False,
+            color=False,
+            enabled=True,
+        )
+        hp.start_stage(0, "抓数")
+        hp.complete_stage(0, status="done")
+        hp.start_stage(1, "写稿")
+        hp.complete_stage(1, status="done")
+        hp.start_stage(2, "排版")
+        hp.complete_stage(2, status="done")
+        hp.finish(
+            usage={"input_tokens": 500, "output_tokens": 200, "total_tokens": 700, "estimated": True},
+            backend="claude",
+        )
+        summary = err_buf.getvalue()
+        self.assertIn("✓ [HN 热榜]", summary)
+        self.assertIn("总耗时", summary)
+        self.assertIn("Tokens ~700 (估算: in ~500 / out ~200)", summary)
+        self.assertIn("claude", summary)
+        self.assertNotIn("\x1b", summary)
+
+        silent_buf = io.StringIO()
+        hp_off = prog_mod.HurdleProgress("Silent", [("fetch", "1.抓数")], stream=silent_buf, enabled=False)
+        hp_off.start_stage(0)
+        hp_off.complete_stage(0)
+        hp_off.finish()
+        self.assertEqual(silent_buf.getvalue(), "")
+
+    def test_parse_agent_cli_output_and_rest_usage_extraction(self):
+        agy_json = json.dumps({
+            "status": "SUCCESS",
+            "response": "```html\n<b>HN 早报</b>\n```",
+            "usage": {
+                "input_tokens": 18000,
+                "output_tokens": 900,
+                "thinking_tokens": 300,
+                "cache_read_tokens": 12000,
+                "total_tokens": 19200,
+            },
+        })
+        fake_proc = MagicMock(returncode=0, stdout=agy_json, stderr="")
+        meta: dict[str, object] = {}
+        with patch.object(term.subprocess, "run", return_value=fake_proc):
+            out = term.draft_with_backend(
+                "PROMPT",
+                "CTX",
+                {"BOT_AGENT_CMD": "agy --disable-slash-commands --output-format json -p {prompt}"},
+                meta_out=meta,
+            )
+        self.assertEqual(out, "<b>HN 早报</b>")
+        self.assertEqual(meta["backend"], "agy")
+        self.assertFalse(meta["usage"]["estimated"])
+        self.assertEqual(meta["usage"]["total_tokens"], 19200)
+        self.assertEqual(meta["usage"]["thinking_tokens"], 300)
+        self.assertEqual(meta["usage"]["cache_read_tokens"], 12000)
+
+        agy_err = MagicMock(returncode=0, stdout=json.dumps({"status": "ERROR", "error": "quota"}), stderr="")
+        with patch.object(term.subprocess, "run", return_value=agy_err):
+            with self.assertRaises(RuntimeError):
+                term.draft_with_backend("PROMPT", "CTX", {"BOT_AGENT_CMD": "agy -p {prompt}"})
+
+        claude_json = json.dumps({
+            "result": "<b>Claude 稿件</b>",
+            "is_error": False,
+            "total_cost_usd": 0.042,
+            "usage": {"input_tokens": 4000, "output_tokens": 800, "cache_read_input_tokens": 1500},
+        })
+        txt_cl, u_cl = term._parse_agent_cli_output(claude_json, combined_input="PROMPT CTX")
+        self.assertEqual(txt_cl, "<b>Claude 稿件</b>")
+        self.assertFalse(u_cl["estimated"])
+        self.assertEqual(u_cl["cache_read_tokens"], 1500)
+        self.assertAlmostEqual(u_cl["cost_usd"], 0.042, places=4)
+
+        gem_cli_json = json.dumps({
+            "response": "<b>Gemini CLI</b>",
+            "stats": {"models": {"gemini-2.5-pro": {"tokens": {"prompt": 3000, "candidates": 600, "thoughts": 100, "cached": 500, "total": 3700}}}},
+        })
+        txt_gc, u_gc = term._parse_agent_cli_output(gem_cli_json, combined_input="PROMPT CTX")
+        self.assertEqual(txt_gc, "<b>Gemini CLI</b>")
+        self.assertFalse(u_gc["estimated"])
+        self.assertEqual(u_gc["total_tokens"], 3700)
+
+        txt_plain, u_plain = term._parse_agent_cli_output("<b>纯文本输出</b>", combined_input="PROMPT 中文素材")
+        self.assertEqual(txt_plain, "<b>纯文本输出</b>")
+        self.assertTrue(u_plain["estimated"])
+        self.assertGreater(u_plain["total_tokens"], 0)
+
+        gem_resp = MagicMock()
+        gem_resp.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "<b>GEM</b>"}]}}],
+            "usageMetadata": {"promptTokenCount": 2100, "candidatesTokenCount": 420, "thoughtsTokenCount": 80, "totalTokenCount": 2600},
+        }
+        gem_meta: dict[str, object] = {}
+        with patch.object(term.requests, "post", return_value=gem_resp):
+            term.draft_with_backend("PROMPT", "CTX", {"BOT_LLM_API_KEY": "gm-test", "BOT_LLM_MODEL": "gemini-2.5-flash"}, meta_out=gem_meta)
+        self.assertEqual(gem_meta["usage"]["total_tokens"], 2600)
+        self.assertFalse(gem_meta["usage"]["estimated"])
+
+        oa_resp = MagicMock()
+        oa_resp.json.return_value = {
+            "choices": [{"message": {"content": "<b>OA</b>"}}],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 250, "total_tokens": 1250},
+        }
+        oa_meta: dict[str, object] = {}
+        with patch.object(term.requests, "post", return_value=oa_resp):
+            term.draft_with_backend("PROMPT", "CTX", {"BOT_LLM_API_KEY": "sk-test", "BOT_LLM_MODEL": "gpt-4.1-mini"}, meta_out=oa_meta)
+        self.assertEqual(oa_meta["usage"]["total_tokens"], 1250)
+        self.assertFalse(oa_meta["usage"]["estimated"])
+
+    def test_run_terminal_view_fresh_plain_summary_and_json_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ai_dir = root / "AI Daily News Bot"
+            (ai_dir / "logs").mkdir(parents=True)
+            (ai_dir / "prompt.md").write_text("AI PROMPT", encoding="utf-8")
+
+            def fake_fetch(bkey, extra=None, *, force_run=False, repo_root=root):
+                (ai_dir / "logs" / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\nai\n=== CONTEXT_END ===\n", encoding="utf-8")
+                return 0, "=== FETCH_OK ===\n", ""
+
+            agy_stdout = json.dumps({
+                "status": "SUCCESS",
+                "response": "<b>🤖 AI 产业日报 · 2026-12-08</b>\n正文",
+                "usage": {"input_tokens": 1500, "output_tokens": 300, "total_tokens": 1800},
+            })
+            fake_proc = MagicMock(returncode=0, stdout=agy_stdout, stderr="")
+
+            with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "agy --output-format json -p {prompt}"}), \
+                 patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch), \
+                 patch.object(term.subprocess, "run", return_value=fake_proc):
+                out_plain, err_plain = io.StringIO(), io.StringIO()
+                with redirect_stdout(out_plain), redirect_stderr(err_plain):
+                    rc_p = run_cli.run_terminal_view("ai", ["--fresh", "--plain"], repo_root=root)
+                self.assertEqual(rc_p, 0)
+                self.assertIn("AI 产业日报", out_plain.getvalue())
+                self.assertIn("总耗时", err_plain.getvalue())
+                self.assertIn("Tokens 1,800 (in 1,500 / out 300)", err_plain.getvalue())
+                self.assertNotIn("\x1b", err_plain.getvalue())
+
+                out_json, err_json = io.StringIO(), io.StringIO()
+                with redirect_stdout(out_json), redirect_stderr(err_json):
+                    rc_j = run_cli.run_terminal_view("ai", ["--fresh", "--json"], repo_root=root)
+                self.assertEqual(rc_j, 0)
+                self.assertEqual(err_json.getvalue(), "")
+                payload = json.loads(out_json.getvalue())
+                self.assertEqual(payload[0]["usage"]["total_tokens"], 1800)

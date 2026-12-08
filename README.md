@@ -6,7 +6,9 @@
 
 🌐 **English** | [简体中文](./README.zh-CN.md)
 
-`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines**, automating source fetching, cross-bot deduplication, verification, and Chinese briefing generation across **AI News, X (Twitter) Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and A-Share Premarket & Close**, delivered via the zero-setup **`dbot` Terminal CLI** or automated **Feishu (Lark) Card 2.0** and **Notion** pipelines. Built with zero LLM vendor lock-in, every Python script (`*_report.py`) handles only deterministic fetching, deduplication, HTML sanitization, delivery, and archiving with no hardcoded LLM SDK calls, while all editorial and analytical rules stay in pure Markdown (`prompt*.md` and `SKILL.md`) compatible with any AI agent.
+`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines** across **AI News, X Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and China A-Shares**. Built with zero LLM vendor lock-in, Python scripts (`*_report.py`) handle deterministic fetching, deduplication, and delivery while editorial rules live in pure Markdown (`prompt*.md`), output either to the **`dbot` Terminal CLI** or automated **Feishu Card 2.0 + Notion** pipelines.
+
+> **Jump to**: [System Architecture](#system-architecture) · [Pipelines](#pipelines) · [Repository Layout](#repository-layout) · [Quickstart & Showcase](#quickstart) · [Engineering Docs](#engineering--reference-docs)
 
 ---
 
@@ -49,7 +51,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
 ├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 233 Python + 4 JS tests)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 237 Python + 4 JS tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -91,31 +93,36 @@ Pick the workflow that fits your setup:
 3. **Three Running Modes** *(replace `<cmd>` with `us`, `cn`, `ai`, `x`, `gh-hn`, etc.)*:
    - **`dbot <cmd>` (Default — Instant Local Archive)**: zero network, zero LLM; reads today's archive/draft (or latest archive) in milliseconds. Ideal after Option 2 scheduled runs or to re-read today's `--fresh` output.
    - **`dbot <cmd> --raw` (Zero-Key Live Data)**: `0` LLM / `0` API keys (except `dbot x`); fetches live quotes, quant metrics, headlines, or trending lists straight to your terminal.
-   - **`dbot <cmd> --fresh` (On-Demand Fetch + Live Chinese Briefing)**: skips old archives, scrapes fresh data, and writes a complete Chinese briefing directly in your terminal (saves the local draft only — does not push to Feishu, archive to Notion, or write the cross-bot ledger). Configure **either** backend in `.env`:
-     - **Reuse a local CLI subscription (no extra API fee)**: set `BOT_AGENT_CMD` — e.g. `"claude -p"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin"'`, or `"agy --disable-slash-commands --output-format text -p {prompt}"`;
-     - **Direct LLM REST (no CLI required)**: set `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`).
+   - **`dbot <cmd> --fresh` (On-Demand Fetch + Live Chinese Briefing)**: skips old archives, scrapes fresh data, displays a retro dino hurdle progress animation with per-stage elapsed time & token telemetry (`BOT_NO_ANIM=1` or `--plain` disables live animation), and writes a complete Chinese briefing directly in your terminal (saves the local draft only — does not push to Feishu, archive to Notion, or write the cross-bot ledger). Configure **either** backend in `.env`:
+     - **Reuse a local CLI subscription (no extra API fee)**: set `BOT_AGENT_CMD` — e.g. `"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`, or `"agy --disable-slash-commands --output-format json -p {prompt}"` (`--output-format json` surfaces exact token usage; plain text CLIs fall back to `~` estimates);
+     - **Direct LLM REST (no CLI required)**: set `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`; reports exact API token usage).
    - *Optional modifiers*: `--full` (expand status ruler & watchlist), `--date YYYY-MM-DD`, `--plain` (plain text with visible URLs), `--json`.
 
 <details>
-<summary><strong>📸 Terminal CLI Showcase (Click to Expand · Zero Feishu / Notion)</strong></summary>
+<summary><strong>📸 Terminal CLI Showcase (Click to Expand · Zero Feishu / Notion · 6 Captures)</strong></summary>
 
-> **`--fresh` 3-step copy-paste run** (renders live Chinese briefings on demand via your local CLI subscription or REST key):
+> **`--fresh` 3-step copy-paste run** (renders live Chinese briefings on demand with stage timings & token usage):
 > ```bash
-> # 1. Set either BOT_AGENT_CMD (e.g. "agy --disable-slash-commands --output-format text -p {prompt}") or BOT_LLM_API_KEY in .env
+> # 1. Set either BOT_AGENT_CMD (e.g. "agy --disable-slash-commands --output-format json -p {prompt}") or BOT_LLM_API_KEY in .env
 > dbot doctor        # 2. Confirm [2] Drafting layer shows [OK]
-> dbot hn --fresh    # 3. Fetch live HN Top 8 and output the Chinese briefing directly in your terminal
+> dbot us --fresh    # 3. Fetch live market & crypto data and output the Chinese briefing directly in your terminal
 > ```
 > All cyan titles and inline links emit standard OSC 8 clickable hyperlinks (`⌘+Click` / `Ctrl+Click` in modern terminals such as iTerm2, Warp, Ghostty, VS Code, or Windows Terminal; pass `--plain` for visible plain URLs).
 
-| 🤖 AI Industry News (`dbot ai`) | 🔥 X Hotspots & AI Builder (`dbot x`) |
+| 🩺 Environment Check & Cheat Sheet (`dbot doctor`) | 🗽 US Stock & Crypto (`dbot us --fresh` & `--full`) |
 | :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
+| <img src="./docs/assets/screenshots/terminal-doctor-preview.webp" alt="Terminal CLI dbot doctor Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="Terminal CLI dbot us --fresh Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-doctor-full.webp) | [View full capture (`--fresh` + `--full`)](./docs/assets/screenshots/terminal-us-stock-full.webp) |
 
-| 🐙 GitHub & HN (`dbot gh-hn`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
+| 🔥 X Hotspots & AI Builder (`dbot x --fresh`) | 🐙 GitHub & HN (`dbot gh-hn --fresh`) |
 | :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
+| <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn --fresh Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) | [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) |
+
+| 🤖 AI Industry News (`dbot ai`) | 🇨🇳 China A-Share Close (`dbot cn -close`) |
+| :---: | :---: |
+| <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-a-share-close-preview.webp" alt="Terminal CLI dbot cn -close Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-a-share-close-full.webp) |
 
 </details>
 
@@ -192,7 +199,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(233 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(237 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 
