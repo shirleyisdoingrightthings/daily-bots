@@ -582,3 +582,43 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             (us_logs / "report_news.txt").write_text("n", encoding="utf-8")
             paths = run_cli._draft_paths_for_run("us-stock", root / "us stock bot", [])
             self.assertEqual([p.name for p in paths], ["report_market.txt", "report_news.txt"])
+
+    def test_draft_with_backend_prompt_placeholder_doctor_basename_and_no_news_fresh(self):
+        fake_proc = MagicMock(returncode=0, stdout="<b>HN 早报</b>", stderr="")
+        with patch.object(term.subprocess, "run", return_value=fake_proc) as mock_run:
+            out = term.draft_with_backend(
+                "PROMPT",
+                "CTX",
+                {"BOT_AGENT_CMD": "/opt/local/bin/agy --disable-slash-commands -p {prompt}"},
+            )
+        self.assertEqual(out, "<b>HN 早报</b>")
+        call_argv = mock_run.call_args.args[0]
+        self.assertEqual(call_argv[0], "/opt/local/bin/agy")
+        self.assertEqual(call_argv[2], "-p")
+        self.assertIn("PROMPT", call_argv[3])
+        self.assertIn("禁止调用工具", call_argv[3])
+        self.assertEqual(mock_run.call_args.kwargs["input"], "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "shared").mkdir()
+            (root / ".env").write_text(
+                'BOT_AGENT_CMD="/opt/local/bin/agy --disable-slash-commands -p {prompt}"\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"BOT_PLIST_PREFIX": ""}, clear=True), redirect_stdout(buf):
+                rc = term.run_doctor(root, online=False, color=False)
+            self.assertEqual(rc, 0)
+            doctor_out = buf.getvalue()
+            self.assertIn("BOT_AGENT_CMD -> agy)", doctor_out)
+            self.assertNotIn("/opt/local/bin/agy", doctor_out)
+
+            ai_dir = root / "AI Daily News Bot"
+            (ai_dir / "logs").mkdir(parents=True)
+            with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "fake-cli"}), \
+                 patch.object(run_cli, "_run_fetch_captured", return_value=(0, "=== NO_NEWS ===\n", "")), \
+                 patch.object(run_cli, "draft_with_backend") as mock_draft:
+                rc2 = run_cli.run_terminal_view("ai", ["--fresh", "--plain"], repo_root=root)
+            self.assertEqual(rc2, 0)
+            mock_draft.assert_not_called()

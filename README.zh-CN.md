@@ -49,7 +49,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
 ├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、232 项 Python + 4 项 JS 单测）
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、233 项 Python + 4 项 JS 单测）
 └── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
 ```
 
@@ -66,25 +66,16 @@ daily-bots/
 
 ### 方案一：终端直出 `dbot`（零飞书 / 零 Notion 快速上手）
 
-直接在终端查看已归档日报，或零 LLM 实时拉取行情与热榜：
-
-1. **一次安装**（安装后会永久注册 `dbot` 命令，无需每次配 alias；不安装也可直接 `python3 run.py <命令>`）：
+1. **一次安装**（默认永久注册 `dbot` 命令；不再需要时运行 `python3 -m pip uninstall -y daily-bots` 即可永久移除，保留仓库与本地归档）：
    ```bash
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
    python3 -m pip install -e .
    dbot doctor
    ```
-   ```bash
-   # 如不再需要 `dbot` 全局入口，随时卸载（仅移除命令入口，不会删除仓库与本地 logs/ 归档）
-   python3 -m pip uninstall daily-bots
-   ```
-   > **免安装别名（临时 vs 永久）与多 Python 版本提醒：**
-   > - **临时别名**（仅当前终端窗口生效）：`alias dbot='python3 /path/to/daily-bots/run.py'`（取消用 `unalias dbot`）。
-   > - **免安装永久别名**：将同一行追加到 Shell 配置文件——macOS/zsh 执行 `echo "alias dbot='python3 /path/to/daily-bots/run.py'" >> ~/.zshrc && source ~/.zshrc`；Linux/bash 追加到 `~/.bashrc`；Windows PowerShell 写入 `$PROFILE` 函数 `function dbot { python C:\path\to\daily-bots\run.py @args }`。
-   > - 若本机存在多个 Python 版本（或遇 Homebrew/Debian PEP 668 限制），请确保安装和运行时使用同一个 `python3`（或先进入 `.venv`）；若安装后提示找不到 `dbot`，检查 `python3 -m site --user-base`/bin 是否已加入 `$PATH`。（`dbot doctor` 已内置全套快捷指令速查表。）
-2. **零 Key 即刻体验**：运行 `dbot doctor` 检查本地环境并自动弹出指令与工作流对照表；随后可直接执行 `dbot us --raw` / `dbot gh-hn --raw` 秒看实时报价、要闻与榜单。
-3. **可选 `--fresh` 现场出中文精读稿**：配置 `BOT_AGENT_CMD`（复用本机 `"claude -p"` / `"codex exec"` / `"gemini -p"`）或 `BOT_LLM_API_KEY` 后，运行 `dbot us --fresh` / `dbot today --fresh`。
+   > 不想安装时可直接在仓库内运行 `python3 run.py <指令>`；多 Python 环境、PEP 668 或免安装永久别名配置见 [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup)。
+
+2. **指令清单**：
 
 | 快捷命令 | 对应栏目与默认输出板块 | 补充参数说明 |
 | :--- | :--- | :--- |
@@ -97,11 +88,23 @@ daily-bots/
 | `dbot market` / `dbot today` | 市场联播（`us` + `us-news` + `cn`） / 今日全部 5 栏目总览 | 批量终端排版输出 |
 | `dbot status` / `dbot doctor` | 5 个 Bot 今日运行与归档状态 / 分层环境自检（`--online`） | 附内置快捷指令速查表；严格脱敏，绝不打印密钥 |
 
-- **常用参数**：`--fresh`（强制重抓并现场出稿）、`--raw`（0 LLM 秒看原始行情/新闻标题/热榜）、`--full`（完整版含状态标尺与明细）、`--date YYYY-MM-DD`、`--plain`（去色纯文本）、`--json`。
+3. **三种运行模式** *（将 `<cmd>` 替换为 `us`、`cn`、`ai`、`x`、`gh-hn` 等）*：
+   - **`dbot <cmd>`（默认 · 秒读本地存档）**：0 网络 / 0 LLM，毫秒级读取今日归档或草稿（无今日稿时自动回退最近归档），适合已接入方案二定时推送或刚跑完 `--fresh` 后随时回看。
+   - **`dbot <cmd> --raw`（零 Key · 实时原始数据）**：0 LLM / 0 API Key（`dbot x` 除外），实时联网拉取一手报价、量化指标、新闻标题或热榜并直出终端。
+   - **`dbot <cmd> --fresh`（按需现抓 · 现场出中文精读稿）**：忽略旧归档，现场抓取当日数据并调用写稿后端输出完整中文精读稿（仅终端展示并留存当日草稿，不推飞书、不归档 Notion、不写跨 Bot 去重账本）。后端在 `.env` 中二选一：
+     - **复用本机订阅 CLI（推荐，无额外 API 账单）**：配置 `BOT_AGENT_CMD`（如 `"claude -p"`、`"codex exec"`、`'gemini -p "按输入规范输出"'` 或 `"agy --disable-slash-commands --output-format text -p {prompt}"`）；
+     - **直连大模型 REST（免装 CLI）**：配置 `BOT_LLM_API_KEY`（+ 可选 `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`）。
+   - *常用修饰参数*：`--full`（展开状态标尺与明细）、`--date YYYY-MM-DD`（查看指定日期）、`--plain`（去色纯文本展开 URL）、`--json`。
 
 <details>
 <summary><strong>📸 终端 CLI 实拍效果预览（点击展开 · `dbot` 零飞书 / 零 Notion）</strong></summary>
 
+> **`--fresh` 三步复制即跑示例**（直接用本机订阅 CLI 或 REST Key 按需现抓现写中文精读稿）：
+> ```bash
+> # 1. 在 .env 二选一配置 BOT_AGENT_CMD（如 "agy --disable-slash-commands --output-format text -p {prompt}"）或 BOT_LLM_API_KEY
+> dbot doctor        # 2. 确认 [2] 终端写稿层 显示 [OK]
+> dbot hn --fresh    # 3. 现场抓取今日 HN Top 8 并直接在终端输出中文精读稿
+> ```
 > 所有青色标题与行内链接均已内置标准 OSC 8 可点击超链接（在 iTerm2、Warp、Ghostty、VS Code 或 Windows Terminal 中按 `⌘+单击` / `Ctrl+单击` 即可直接跳转；在 macOS 自带 Terminal 中加 `--plain` 可展开明文 URL）。
 
 | 🤖 AI 产业日报（`dbot ai`） | 🔥 X 热点 & AI Builder（`dbot x`） |
@@ -178,7 +181,7 @@ daily-bots/
 | 分层 | 零 Key / 免费方案 | 可选配置 / 付费接口 |
 | :--- | :--- | :--- |
 | **抓取层（Fetch）** | `ai-news`、`gh`/`hn`、`us-stock`、`a-share`（4/5 模块全部免费直抓，0 API Key） | `TWITTERAPI_IO_KEY` + `X_LIST_ID`（仅 `ai-builder` / `dbot x` 必需）；可选 `EXA_API_KEY` + `ENABLE_EXA_ENRICH=1`（美股/A 股异动龙头催化补盲核查） |
-| **写稿层（Drafting）** | 读已有归档或 `dbot <cmd> --raw` 为 `0` LLM Key；`BOT_AGENT_CMD` 直接复用本机订阅 CLI（`"claude -p"` / `"codex exec"` / `"gemini -p"`） | `BOT_LLM_API_KEY`（+ 可选 `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`）走纯 `requests` REST |
+| **写稿层（Drafting）** | 读已有归档或 `dbot <cmd> --raw` 为 `0` LLM Key；`BOT_AGENT_CMD` 直接复用本机订阅 CLI（`"claude -p"` / `"codex exec"` / `'gemini -p "..."'` / `"agy -p {prompt}"`） | `BOT_LLM_API_KEY`（+ 可选 `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`）走纯 `requests` REST |
 | **推送层（Delivery）** | `run.py <bot> send --local-only` 跳过飞书与 Notion，仅本地归档 | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN`（可选 HMAC 加签密钥）、`NOTION_ARCHIVE_API_KEY` + `NOTION_ARCHIVE_DATABASE_ID` |
 
 > 完整环境变量、Notion 6 字段建表规范、极简 Python 写稿适配器与运维测试命令：**[配置与运维参考指南](./docs/SETUP.md)** · **[调度器 `SKILL.md` 编排规范](./shared/scheduled-tasks/README.md)**
@@ -189,7 +192,7 @@ daily-bots/
 
 - **核心工程特性与共享运行时** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *（并发预取与有界超时、跨进程原子账本锁、发稿新鲜度与脱敏闸门、飞书卡片 2.0 分页加签、幂等 Notion 归档、Exa 三态核查）*
 - **环境配置、Notion 建表与自部署指南** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *（Agent 引导配置清单、飞书 Webhook、`twitterapi.io` 与 X List、Notion 6 字段建表规范、自定义 LLM 适配器）*
-- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（232 项离线 Python 单测 + 4 项 JS 看板测试、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
+- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（233 项离线 Python 单测 + 4 项 JS 看板测试、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
 

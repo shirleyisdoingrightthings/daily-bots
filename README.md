@@ -49,7 +49,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
 ├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 232 Python + 4 JS tests)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 233 Python + 4 JS tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -66,25 +66,16 @@ Pick the workflow that fits your setup:
 
 ### Option 1 — Terminal CLI (`dbot`, No Feishu / Notion Required)
 
-Read existing briefings or pull zero-LLM real-time market & trending data straight in your terminal:
-
-1. **Install once** (registers `dbot` persistently across terminal sessions; or skip installing and run `python3 run.py <cmd>`):
+1. **Install once** (permanently registers `dbot` across terminal sessions; remove permanently with `python3 -m pip uninstall -y daily-bots`):
    ```bash
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
    python3 -m pip install -e .
    dbot doctor
    ```
-   ```bash
-   # Uninstall the `dbot` command entrypoint (keeps the cloned repo & local logs/ archives)
-   python3 -m pip uninstall daily-bots
-   ```
-   > **Zero-install alias (temporary vs. permanent) & multi-Python note:**
-   > - **Temporary** (current shell session only): `alias dbot='python3 /path/to/daily-bots/run.py'` (remove with `unalias dbot`).
-   > - **Permanent without `pip install`**: append that line to `~/.zshrc` (macOS/zsh: `echo "alias dbot='python3 /path/to/daily-bots/run.py'" >> ~/.zshrc && source ~/.zshrc`), `~/.bashrc` (Linux/bash), or your PowerShell `$PROFILE` on Windows (`Set-Alias` / function `dbot { python C:\path\to\daily-bots\run.py @args }`).
-   > - On systems with multiple Python versions (or Homebrew/Debian PEP 668), always run install and execution with the same `python3` (or inside a `.venv`), and ensure `python3 -m site --user-base`/bin is in `$PATH` if `dbot` reports `command not found`. (`dbot doctor` already prints the full command cheat sheet.)
-2. **Instant zero-key preview**: `dbot doctor` checks local status and prints the built-in command-to-workflow cheat sheet; then run `dbot us --raw` / `dbot gh-hn --raw` for live raw quotes, headlines, and trending lists.
-3. **Optional live Chinese briefings (`--fresh`)**: set `BOT_AGENT_CMD` (e.g., `"claude -p"`, `"codex exec"`, `"gemini -p"`) or `BOT_LLM_API_KEY`, then run `dbot us --fresh` / `dbot today --fresh`.
+   > Don't want to install? Run `python3 run.py <cmd>` inside the repo, or see [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup) for zero-install permanent aliases and multi-Python / PEP 668 setup.
+
+2. **Commands**:
 
 | Command | Channel / Default Sections | Notes |
 | :--- | :--- | :--- |
@@ -97,11 +88,23 @@ Read existing briefings or pull zero-LLM real-time market & trending data straig
 | `dbot market` / `dbot today` | Market Chain (`us` + `us-news` + `cn`) / All 5 Channels | Batch terminal output |
 | `dbot status` / `dbot doctor` | 5-Bot daily run & archive table / tiered config check (`--online`) | Prints built-in command cheat sheet; never prints secrets |
 
-- **Flags**: `--fresh` (force live fetch + draft), `--raw` (zero-LLM raw quotes/headlines/trending), `--full` (keep status ruler & watchlist details), `--date YYYY-MM-DD`, `--plain` (no ANSI/OSC8), `--json`.
+3. **Three Running Modes** *(replace `<cmd>` with `us`, `cn`, `ai`, `x`, `gh-hn`, etc.)*:
+   - **`dbot <cmd>` (Default — Instant Local Archive)**: zero network, zero LLM; reads today's archive/draft (or latest archive) in milliseconds. Ideal after Option 2 scheduled runs or to re-read today's `--fresh` output.
+   - **`dbot <cmd> --raw` (Zero-Key Live Data)**: `0` LLM / `0` API keys (except `dbot x`); fetches live quotes, quant metrics, headlines, or trending lists straight to your terminal.
+   - **`dbot <cmd> --fresh` (On-Demand Fetch + Live Chinese Briefing)**: skips old archives, scrapes fresh data, and writes a complete Chinese briefing directly in your terminal (saves the local draft only — does not push to Feishu, archive to Notion, or write the cross-bot ledger). Configure **either** backend in `.env`:
+     - **Reuse a local CLI subscription (no extra API fee)**: set `BOT_AGENT_CMD` — e.g. `"claude -p"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin"'`, or `"agy --disable-slash-commands --output-format text -p {prompt}"`;
+     - **Direct LLM REST (no CLI required)**: set `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`).
+   - *Optional modifiers*: `--full` (expand status ruler & watchlist), `--date YYYY-MM-DD`, `--plain` (plain text with visible URLs), `--json`.
 
 <details>
 <summary><strong>📸 Terminal CLI Showcase (Click to Expand · Zero Feishu / Notion)</strong></summary>
 
+> **`--fresh` 3-step copy-paste run** (renders live Chinese briefings on demand via your local CLI subscription or REST key):
+> ```bash
+> # 1. Set either BOT_AGENT_CMD (e.g. "agy --disable-slash-commands --output-format text -p {prompt}") or BOT_LLM_API_KEY in .env
+> dbot doctor        # 2. Confirm [2] Drafting layer shows [OK]
+> dbot hn --fresh    # 3. Fetch live HN Top 8 and output the Chinese briefing directly in your terminal
+> ```
 > All cyan titles and inline links emit standard OSC 8 clickable hyperlinks (`⌘+Click` / `Ctrl+Click` in modern terminals such as iTerm2, Warp, Ghostty, VS Code, or Windows Terminal; pass `--plain` for visible plain URLs).
 
 | 🤖 AI Industry News (`dbot ai`) | 🔥 X Hotspots & AI Builder (`dbot x`) |
@@ -178,7 +181,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 | Layer | Zero-Key / Free Path | Optional Keys & Paid Sources |
 | :--- | :--- | :--- |
 | **Fetch Layer** | `ai-news`, `gh`/`hn`, `us-stock`, `a-share` (`4/5` bots use 100% free public feeds/APIs) | `TWITTERAPI_IO_KEY` + `X_LIST_ID` (only `ai-builder` / `dbot x`); optional `EXA_API_KEY` + `ENABLE_EXA_ENRICH=1` for US/A-share uncovered mover verification |
-| **Drafting Layer** | Existing archives & `dbot <cmd> --raw` require `0` LLM keys; `BOT_AGENT_CMD` reuses local CLI subscriptions (`claude -p` / `codex exec` / `gemini -p`) | `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`) via pure `requests` REST |
+| **Drafting Layer** | Existing archives & `dbot <cmd> --raw` require `0` LLM keys; `BOT_AGENT_CMD` reuses local CLI subscriptions (`claude -p` / `codex exec` / `gemini -p "..."` / `agy -p {prompt}`) | `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`) via pure `requests` REST |
 | **Delivery Layer** | `run.py <bot> send --local-only` skips Feishu & Notion cleanly | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` (+ optional HMAC secrets), `NOTION_ARCHIVE_API_KEY` + `NOTION_ARCHIVE_DATABASE_ID` |
 
 > Full environment reference, Notion 6-property schema, custom LLM adapter, and operations commands: **[Setup & Operations Guide](./docs/SETUP.md)** · **[Scheduler `SKILL.md` Specs](./shared/scheduled-tasks/README.md)**
@@ -189,7 +192,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(232 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(233 offline Python unit tests + 4 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

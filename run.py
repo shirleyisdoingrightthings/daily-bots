@@ -789,6 +789,12 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
             if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
                 print(f"[{view}] 今日休市或无新交易日场次，跳过生成", file=sys.stderr)
                 continue
+            if "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                print(
+                    f"[{view}] 今日暂无新增素材，跳过现场生成（可直接运行 `dbot {view}` 查看已归档稿件）",
+                    file=sys.stderr,
+                )
+                continue
             if "=== SKIP_PROXY ===" in out:
                 print(f"[{view}] 代理不可用，无法抓取", file=sys.stderr)
                 errors += 1

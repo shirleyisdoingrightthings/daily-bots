@@ -11,7 +11,7 @@ The central shared infrastructure used by all **5 active bots** in `daily-bots`,
 ```mermaid
 flowchart LR
     CLI["run.py / dbot CLI<br/>status · doctor · fetch<br/>render · send · reconcile"] --> REG["bot_registry.py &amp; env_loader.py<br/>5-Bot Metadata · .env / Plist"]
-    Specs["scheduled-tasks/ (3 SKILL.md)<br/>tests/ (232 Python + 4 JS)"] -.-> PyCore
+    Specs["scheduled-tasks/ (3 SKILL.md)<br/>tests/ (233 Python + 4 JS)"] -.-> PyCore
     subgraph PyCore["shared/ Python Core"]
         direction LR
         BU["bot_utils.py -&gt; _bot_core/<br/>network · runtime · ledger · feishu<br/>delivery · terminal · exa"]
@@ -40,7 +40,7 @@ flowchart LR
 | **`market_holidays.py` & `report_prefixes.py`** | Shared NYSE/China holiday sets (`NYSE_HOLIDAYS`, `CN_HOLIDAYS`) used by status/health checks, and canonical section/metric label constants shared by Notion block/table formatting. |
 | **`notion_reconcile.py`** | Scans local `*/logs/archive/` drafts against `run.jsonl` to find and backfill any reports whose Notion sync previously failed (`--dry-run` and `--force` supported). |
 | **[`scheduled-tasks/`](./scheduled-tasks/README.md)** | Version-controlled `SKILL.md` agent scheduling specs for all 3 chronological pipelines covering all 5 active bots. |
-| **`tests/`** | Fully offline test suite (**232 Python tests** across 16 test modules + **4 Node.js dashboard tests** in `dashboard.test.cjs`: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_delivery_recovery.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_log_retention.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_rendering_boundaries.py`, `test_stock_report_early_skip.py`, `test_terminal_cli.py`, `test_web_boundaries.py`). |
+| **`tests/`** | Fully offline test suite (**233 Python tests** across 16 test modules + **4 Node.js dashboard tests** in `dashboard.test.cjs`: `test_a_share_bot.py`, `test_ai_daily_pipeline.py`, `test_date_and_type_alignment.py`, `test_delivery_recovery.py`, `test_exa_enrichment.py`, `test_fetch_characterization_ai.py`, `test_fetch_characterization_markets.py`, `test_github_hn_bot.py`, `test_log_retention.py`, `test_notion_archive.py`, `test_notion_reconcile.py`, `test_pipeline_prefetch.py`, `test_rendering_boundaries.py`, `test_stock_report_early_skip.py`, `test_terminal_cli.py`, `test_web_boundaries.py`). |
 
 ---
 
@@ -51,7 +51,7 @@ flowchart LR
 - **Freshness & Secret-Redaction Send Gates**: Blocks stale drafts via mtime/date/bot-identity checks and scrubs webhook tokens, proxy credentials, and API keys from error logs and `curl -K -` stdin config before writing.
 - **Resilient Feishu Card 2.0 Delivery**: Whitelisted HTML (`<b>`, `<a href>`), optional per-webhook `FEISHU_SECRET` / `FEISHU_SECRET_CN` HMAC-SHA256 signing, balanced auto-pagination under Feishu's ~20KB card limit, rate-limit (`11232`/`9499`) retry backoff, and `pending_messages.json` failed-payload snapshots for recovery.
 - **Idempotent Notion Knowledge Base & Non-Blocking Sync**: Upserts in place by `(Date, Source, Type)` with POST retry ambiguity guards, parallelizes rate-limited old-block deletes (`_TokenBucket`), auto-fits 2-column market tables, embeds collapsible interactive charts for US & A-Share pages, folds recurring GitHub repos into H3 toggles, supports background `--async-notion` offloading, and includes `shared/notion_reconcile.py` for offline backfill.
-- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **232 offline Python tests + 4 JS dashboard tests** and Python `3.9 / 3.11 / 3.12 / 3.13` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
+- **Modular Runtime & Anti-Hallucination Exa Verification**: Clean shared facades (`shared/_bot_core/`, `shared/_notion/`, `quant_utils.py`, `env_loader.py`, `bot_registry.py`) backed by **233 offline Python tests + 4 JS dashboard tests** and Python `3.9 / 3.11 / 3.12 / 3.13` + Ruff CI checks; optional Exa verification (`confirmed` / `absent` / `cannot_verify`) guards uncovered stock movers.
 
 ---
 

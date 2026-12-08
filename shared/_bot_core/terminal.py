@@ -539,12 +539,15 @@ def draft_with_backend(
         combined = (
             f"{prompt_text.strip()}\n\n---\n\n"
             "请严格按上述写稿规范，基于以下今日原始素材直接输出最终 HTML 报告正文"
-            "（禁止输出额外说明或 Markdown 代码块围栏）：\n\n"
+            "（仅直接输出最终 HTML 正文文本，禁止调用工具、禁止读写文件、禁止输出额外说明或 Markdown 代码块围栏）：\n\n"
             f"{context_text.strip()}\n"
         )
+        uses_placeholder = any("{prompt}" in tok for tok in argv)
+        run_argv = [tok.replace("{prompt}", combined) for tok in argv] if uses_placeholder else argv
+        stdin_payload = "" if uses_placeholder else combined
         proc = subprocess.run(
-            argv,
-            input=combined,
+            run_argv,
+            input=stdin_payload,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -562,7 +565,8 @@ def draft_with_backend(
 
     if not api_key:
         raise RuntimeError(
-            "现场写稿需要配置 BOT_AGENT_CMD（如 'claude -p' / 'codex exec' / 'gemini -p'）"
+            "现场写稿需要配置 BOT_AGENT_CMD（如 'claude -p' / 'codex exec' / "
+            "'gemini -p \"按输入规范输出\"' / 'agy --disable-slash-commands --output-format text -p {prompt}'）"
             "或 BOT_LLM_API_KEY；若只想零 API Key 看原始行情与热榜，请追加 --raw。"
         )
 
@@ -832,7 +836,8 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
             hard_fail = True
             argv = []
         if argv:
-            print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {argv[0]})")
+            cmd_bin = Path(argv[0]).name if ("/" in argv[0] or "\\" in argv[0]) else argv[0]
+            print(f"  {_tag('OK')} 本机 Agent CLI 钩子已配置 (BOT_AGENT_CMD -> {cmd_bin})")
         elif not hard_fail:
             print(f"  {_tag('FAIL')} BOT_AGENT_CMD 为空")
             hard_fail = True
