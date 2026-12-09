@@ -93,7 +93,7 @@ daily-bots/
 3. **三种运行模式** *（将 `<cmd>` 替换为 `us`、`cn`、`ai`、`x`、`gh-hn`、`ai-daily` 等）*：
    - **`dbot <cmd>`（默认 · 秒读本地存档）**：0 网络 / 0 LLM，毫秒级读取今日归档或草稿（无今日稿时自动回退最近归档），适合已接入方案二定时推送或刚跑完 `--fresh` 后随时回看。
    - **`dbot <cmd> --raw`（零 Key · 实时原始数据）**：0 LLM / 0 API Key（`dbot x` 除外），实时联网拉取一手报价、量化指标、新闻标题或热榜并直出终端。
-   - **`dbot <cmd> --fresh`（按需现抓 · 现场出中文精读稿）**：忽略旧归档，现场抓取当日数据（等待期间展示复古恐龙跳栏杆动画、各阶段耗时与 Token 消耗，设 `BOT_NO_ANIM=1` 或 `--plain` 可关闭动态刷新），并调用写稿后端输出完整中文精读稿（仅终端展示并留存当日草稿，不推飞书、不归档 Notion、不写跨 Bot 去重账本）。后端在 `.env` 中二选一：
+   - **`dbot <cmd> --fresh`（按需现抓 · 现场出中文精读稿）**：忽略旧归档，现场抓取当日数据，并调用写稿后端输出完整中文精读稿（仅终端展示并留存当日草稿，不推飞书、不归档 Notion、不写跨 Bot 去重账本）。后端在 `.env` 中二选一：
      - **复用本机订阅 CLI（推荐，无额外 API 账单）**：配置 `BOT_AGENT_CMD`（如 `"claude -p --output-format json"`、`"codex exec"`、`'gemini -p "按输入规范输出" --output-format json'` 或 `"agy --disable-slash-commands --output-format json -p {prompt}"`；可选 `BOT_AGENT_CMD_COMPOSITE` 为 `ai-daily` / `market` / `today` 等复合视图单独指定更强主控模型、单栏目走轻量高速模型，带 `--output-format json` 时展示精确 Token 消耗，纯文本 CLI 自动估算并标注 `~`）；
      - **直连大模型 REST（免装 CLI）**：配置 `BOT_LLM_API_KEY`（+ 可选 `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`，返回精确 API Token 用量）。
    - *常用修饰参数*：`--full`（展开状态标尺与明细）、`--date YYYY-MM-DD`（查看指定日期）、`--plain`（去色纯文本展开 URL）、`--json`。
@@ -101,11 +101,11 @@ daily-bots/
 <details>
 <summary><strong>📸 终端 CLI 实拍效果预览（点击展开 · <code>dbot</code> 零飞书 / 零 Notion · 环境自检 + 全 6 栏目全景）</strong></summary>
 
-> **`--fresh` 三步复制即跑示例**（直接用本机订阅 CLI 或 REST Key 按需现抓现写，并实时汇报各步耗时与 Token 用量）：
+> **`--fresh` 示例**（直接用本机订阅 CLI 或 REST Key 按需现抓现写，并实时汇报各步耗时与 Token 用量）：
 > ```bash
 > # 1. 在 .env 二选一配置 BOT_AGENT_CMD（如 "agy --disable-slash-commands --output-format json -p {prompt}"）或 BOT_LLM_API_KEY
 > dbot doctor        # 2. 确认 [2] 终端写稿层 显示 [OK]
-> dbot ai --fresh    # 3. 现场抓取最新 AI 产业新闻（或运行 dbot us --fresh / dbot us-news --fresh）直出中文精读稿
+> dbot ai --fresh    # 3. 现场抓取最新 AI 产业新闻直出中文精读稿
 > ```
 > 所有青色标题与行内链接均已内置标准 OSC 8 可点击超链接（在 iTerm2、Warp、Ghostty、VS Code 或 Windows Terminal 中按 `⌘+单击` / `Ctrl+单击` 即可直接跳转；在 macOS 自带 Terminal 中加 `--plain` 可展开明文 URL）。
 
