@@ -26,6 +26,7 @@ from _bot_core.raw_cache import validate_raw_cache  # noqa: E402, F401
 from _bot_core.delivery import (  # noqa: E402, F401
     archive_and_sync_notion, notion_log_tag,
     deliver_report,
+    finalize_notion_and_log,
     extract_report_date,
     select_a_share_draft,
     validate_a_share_draft_session,

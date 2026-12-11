@@ -21,7 +21,7 @@ import requests
 from requests.adapters import HTTPAdapter, TimeoutSauce
 
 from _bot_core import bu_attr
-from _bot_core.runtime import DEFAULT_BROWSER_UA
+from _bot_core.runtime import DEFAULT_BROWSER_UA, redact_secrets
 from _bot_core.web_urls import http_url_parts
 
 _THREAD_LOCAL = threading.local()
@@ -157,26 +157,80 @@ def parallel_map(
 
 
 _RSS_UA = DEFAULT_BROWSER_UA
+_RSS_MAX_BYTES = 5 * 1024 * 1024
 
 
-def fetch_rss(feed_url: str, limit: int = 10, timeout: int = 30,
-              retries: int = 2) -> list:
+def fetch_rss(
+    feed_url: str,
+    limit: int = 10,
+    timeout: int = 30,
+    retries: int = 2,
+    max_bytes: int = _RSS_MAX_BYTES,
+) -> list:
     last_exc = None
     sess_fn = bu_attr("get_thread_session", get_thread_session)
     fp_mod = bu_attr("feedparser", feedparser)
+    cap = max(1024, int(max_bytes))
     for attempt in range(retries + 1):
+        resp = None
         try:
-            resp = sess_fn().get(feed_url, headers={"User-Agent": _RSS_UA},
-                                 timeout=timeout)
+            resp = sess_fn().get(
+                feed_url,
+                headers={"User-Agent": _RSS_UA},
+                timeout=remaining_timeout(timeout),
+                stream=True,
+            )
             resp.raise_for_status()
-            parsed = fp_mod.parse(resp.content)
+            headers = getattr(resp, "headers", None) or {}
+            cl_raw = headers.get("Content-Length") if hasattr(headers, "get") else None
+            if cl_raw is not None:
+                cl_str = str(cl_raw).strip()
+                if cl_str.isdigit() and int(cl_str) > cap:
+                    raise ValueError(f"RSS 响应超过 {cap} 字节上限")
+
+            raw_bytes = b""
+            iter_fn = getattr(resp, "iter_content", None)
+            if callable(iter_fn):
+                chunks: list[bytes] = []
+                total = 0
+                saw_bytes = False
+                for chunk in iter_fn(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    if not isinstance(chunk, (bytes, bytearray)):
+                        chunks = []
+                        saw_bytes = False
+                        break
+                    saw_bytes = True
+                    total += len(chunk)
+                    if total > cap:
+                        raise ValueError(f"RSS 响应超过 {cap} 字节上限")
+                    chunks.append(bytes(chunk))
+                if saw_bytes:
+                    raw_bytes = b"".join(chunks)
+
+            if not raw_bytes:
+                fallback = getattr(resp, "content", b"") or b""
+                if isinstance(fallback, (bytes, bytearray)):
+                    if len(fallback) > cap:
+                        raise ValueError(f"RSS 响应超过 {cap} 字节上限")
+                    raw_bytes = bytes(fallback)
+
+            parsed = fp_mod.parse(raw_bytes)
             entries = list(parsed.entries or [])
             return entries[:limit] if limit else entries
         except Exception as exc:
             last_exc = exc
             if attempt < retries:
                 retry_sleep(3 * (attempt + 1))
-    print(f"[bot_utils] fetch_rss 失败：{feed_url} → {last_exc}", file=sys.stderr)
+        finally:
+            close_fn = getattr(resp, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+    print(f"[bot_utils] fetch_rss 失败：{redact_secrets(feed_url)} → {redact_secrets(str(last_exc))}", file=sys.stderr)
     return []
 
 

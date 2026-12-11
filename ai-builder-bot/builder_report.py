@@ -27,8 +27,6 @@ import sys
 import threading
 import time
 import traceback
-import concurrent.futures
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -55,6 +53,7 @@ from bot_utils import (already_ran_today, load_sent_urls, url_key,
                        load_daily_ledger, record_daily_ledger,
                        format_ledger_context,
                        format_recent_self_headlines,
+                       parallel_map,
                        redact_secrets)
 from env_loader import build_bot_env
 
@@ -773,54 +772,53 @@ def _fetch_x_list_twitterapi(
             def _fetch_ext_blog(ext_u: str):
                 return fetch_article_text(ext_u, 10, _EXT_BLOG_EXCERPT_CHARS, 180)
 
-            pool = ThreadPoolExecutor(max_workers=8)
-            try:
-                art_futs = [(r, pool.submit(_fetch_article_limited, r)) for r in article_rows]
-                rep_futs = [(r, pool.submit(_fetch_replies_limited, r)) for r in reply_candidates]
-                ext_futs = [(r, u, pool.submit(_fetch_ext_blog, u)) for r, u in ext_tasks]
-                all_futs = [f for _, f in art_futs] + [f for _, f in rep_futs] + [f for _, _, f in ext_futs]
-                done, not_done = concurrent.futures.wait(all_futs, timeout=45)
-                for fut in not_done:
-                    fut.cancel()
+            tasks: list[tuple[str, dict, str]] = (
+                [("article", r, "") for r in article_rows]
+                + [("replies", r, "") for r in reply_candidates]
+                + [("ext", r, u) for r, u in ext_tasks]
+            )
 
-                for r, fut in art_futs:
-                    if fut not in done:
-                        print(f"  [WARN] 拉取 X Article 详情超时 ({r['url']})", file=sys.stderr)
-                        continue
-                    try:
-                        a_title, full_art = fut.result()
-                        if full_art:
-                            r["article_full_text"] = full_art[:_ARTICLE_EXCERPT_CHARS]
-                            if a_title and not r.get("article_title"):
-                                r["article_title"] = a_title
-                            enriched_articles += 1
-                    except Exception as exc:
-                        print(f"  [WARN] 拉取 X Article 详情失败 ({r['url']}): {exc}", file=sys.stderr)
+            def _run_enrich_task(task: tuple[str, dict, str]):
+                kind, row_obj, ext_u = task
+                if kind == "article":
+                    return _fetch_article_limited(row_obj)
+                if kind == "replies":
+                    return _fetch_replies_limited(row_obj)
+                return _fetch_ext_blog(ext_u)
 
-                for r, fut in rep_futs:
-                    if fut not in done:
-                        print(f"  [WARN] 拉取高赞评论超时 ({r['url']})", file=sys.stderr)
-                        continue
-                    try:
-                        reps = fut.result() or []
-                        if reps:
-                            r["top_replies"] = reps
-                            enriched_replies += 1
-                    except Exception as exc:
-                        print(f"  [WARN] 拉取高赞评论失败 ({r['url']}): {exc}", file=sys.stderr)
+            def _on_enrich_err(task: tuple[str, dict, str], exc: Exception) -> None:
+                kind, row_obj, _ = task
+                if kind == "article":
+                    print(f"  [WARN] 拉取 X Article 详情失败 ({row_obj['url']}): {redact_secrets(str(exc))}", file=sys.stderr)
+                elif kind == "replies":
+                    print(f"  [WARN] 拉取高赞评论失败 ({row_obj['url']}): {redact_secrets(str(exc))}", file=sys.stderr)
 
-                for r, u, fut in ext_futs:
-                    if fut not in done:
-                        continue
-                    try:
-                        txt = (fut.result() or "").strip()
-                        if txt:
-                            r["ext_excerpts"].append((u, txt))
-                            enriched_blogs += 1
-                    except Exception:
-                        pass
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
+            enrich_results = parallel_map(
+                _run_enrich_task,
+                tasks,
+                max_workers=8,
+                total_timeout=45,
+                default=None,
+                on_error=_on_enrich_err,
+            )
+            for (kind, row_obj, ext_u), res in zip(tasks, enrich_results):
+                if not res:
+                    continue
+                if kind == "article":
+                    a_title, full_art = res
+                    if full_art:
+                        row_obj["article_full_text"] = full_art[:_ARTICLE_EXCERPT_CHARS]
+                        if a_title and not row_obj.get("article_title"):
+                            row_obj["article_title"] = a_title
+                        enriched_articles += 1
+                elif kind == "replies":
+                    row_obj["top_replies"] = res
+                    enriched_replies += 1
+                else:
+                    txt = str(res).strip()
+                    if txt:
+                        row_obj["ext_excerpts"].append((ext_u, txt))
+                        enriched_blogs += 1
 
     stats = {
         "backend": "twitterapi.io",

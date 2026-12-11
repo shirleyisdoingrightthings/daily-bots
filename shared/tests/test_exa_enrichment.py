@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "shared"))
 sys.path.insert(0, str(ROOT / "us stock bot"))
 
 import bot_utils
+import feedparser
 import stock_report
 
 
@@ -455,7 +456,7 @@ class TestAShareBotHelpers(unittest.TestCase):
         ] + [["2026-12-10", "5240", "5260", "5270", "5230", "2500000"]]
         with patch.object(stock_report, "fetch_gtimg_kline_bars", return_value=bars):
             ma_lag, rv_lag = stock_report.fetch_us_ma_trends_detail("2026-12-11")
-            ma_cur, rv_cur = stock_report.fetch_us_ma_trends_detail("2026-12-10")
+            _, rv_cur = stock_report.fetch_us_ma_trends_detail("2026-12-10")
         self.assertIn("⚠️K线滞后(2026-12-10)", ma_lag[".SPX"])
         self.assertNotIn(".SPX", rv_lag)
         self.assertIn(".SPX", rv_cur)
@@ -491,6 +492,48 @@ class TestAShareBotHelpers(unittest.TestCase):
             self.assertIn("12-16 FOMC", brief)
             self.assertIn("12-17 MU", brief)
             self.assertNotIn("CPI 2.7%", brief)
+
+    def test_us_stock_run_news_raw_is_readonly_and_emits_marker(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from datetime import datetime, timezone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            fake_entry = feedparser.util.FeedParserDict(
+                title="Weekend Treasury Auction Preview",
+                link="https://www.cnbc.com/2026/12/12/treasury-preview.html",
+                summary="Investors watch next week auction sizing and Fed speeches carefully across curve.",
+                published_parsed=datetime.now(timezone.utc).timetuple(),
+            )
+
+            stdout_buf = io.StringIO()
+            with patch.object(stock_report, "_proxy_ok", return_value=True), \
+                 patch.object(stock_report, "load_custom_watchlist", return_value=None), \
+                 patch.object(stock_report, "load_daily_ledger", return_value={"urls": set()}), \
+                 patch.object(stock_report, "SENT_URLS", tdir / "sent_urls.json"), \
+                 patch.object(stock_report, "LAST_SESSION", tdir / ".last_session"), \
+                 patch.object(stock_report, "FETCH_META", tdir / "fetch_meta.json"), \
+                 patch.object(stock_report, "LAST_CONTEXT", tdir / "last_context.txt"), \
+                 patch.object(stock_report, "ZERO_STREAK", tdir / ".zero_streak.json"), \
+                 patch.object(stock_report, "LOG_FILE", tdir / "run.log"), \
+                 patch.object(stock_report, "fetch_rss", side_effect=[[fake_entry], [], [], [], [], []]), \
+                 patch.object(
+                     stock_report,
+                     "fetch_article_text",
+                     return_value="Detailed live weekend market update covering Treasury auction sizing, curve steepening, and upcoming Federal Reserve remarks.",
+                 ), \
+                 redirect_stdout(stdout_buf):
+                rc = stock_report.run_news_raw()
+            self.assertEqual(rc, 0)
+            out = stdout_buf.getvalue()
+            self.assertIn("=== NEWS_RAW_OK ===", out)
+            self.assertIn("Weekend Treasury Auction Preview", out)
+            self.assertFalse((tdir / ".last_session").exists())
+            self.assertFalse((tdir / "fetch_meta.json").exists())
+            self.assertFalse((tdir / "last_context.txt").exists())
+            self.assertFalse((tdir / "run.log").exists())
 
 
 if __name__ == "__main__":

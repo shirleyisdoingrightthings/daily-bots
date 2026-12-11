@@ -933,7 +933,7 @@ class TestArchiveToNotionHttp(unittest.TestCase):
         def fake_req(method, url, **kwargs):
             calls.append((method, url))
             if url.endswith("/query"):
-                q_count = sum(1 for m, u in calls if u.endswith("/query"))
+                q_count = sum(1 for _, u in calls if u.endswith("/query"))
                 r = MagicMock(status_code=200)
                 if q_count == 1:
                     r.json.return_value = {"results": []}
