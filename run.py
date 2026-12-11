@@ -31,7 +31,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -627,14 +626,15 @@ def run_prune_logs(
     return 0
 
 
-def _run_fetch_captured(
+def _run_bot_mode_captured(
     bot_key: str,
+    mode: str,
     extra_args: list[str] | None = None,
     *,
     force_run: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> tuple[int, str, str]:
-    prepared = _prepare_bot_invocation(bot_key, "fetch", extra_args, repo_root=repo_root)
+    prepared = _prepare_bot_invocation(bot_key, mode, extra_args, repo_root=repo_root)
     if prepared is None:
         return 1, "", "找不到对应脚本"
     _, bot_dir, cmd, env = prepared
@@ -651,6 +651,16 @@ def _run_fetch_captured(
         errors="replace",
     )
     return int(proc.returncode or 0), (proc.stdout or ""), (proc.stderr or "")
+
+
+def _run_fetch_captured(
+    bot_key: str,
+    extra_args: list[str] | None = None,
+    *,
+    force_run: bool = False,
+    repo_root: Path = REPO_ROOT,
+) -> tuple[int, str, str]:
+    return _run_bot_mode_captured(bot_key, "fetch", extra_args, force_run=force_run, repo_root=repo_root)
 
 
 def _draft_target_for_view(bot_dir: Path, view: str) -> Path:
@@ -801,6 +811,26 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                             continue
                         fetch_failed = True
                     elif any(m in out for m in _SKIP_EMPTY_MARKERS) or any(m in out for m in _NO_CONTENT_MARKERS):
+                        if view == "us-news" and "=== SKIP_NO_NEW_SESSION ===" in out:
+                            live_rc, live_out, _ = _run_bot_mode_captured(
+                                bot_key, "news-raw", repo_root=repo_root,
+                            )
+                            if live_rc == 0 and "=== NEWS_RAW_OK ===" in live_out:
+                                live_body = live_out.split("=== NEWS_RAW_OK ===", 1)[1].strip()
+                                live_txt = format_raw_context(view, live_body)
+                                records.append({
+                                    "view": view, "bot": bot_key, "date": today_str,
+                                    "note": "休市日实时新闻", "raw_html": "", "text": live_txt,
+                                })
+                                rendered_blocks.append(f"=== {spec['label']} · 休市日实时新闻 ===\n\n{live_txt}")
+                                if prog is not None:
+                                    if multi_view:
+                                        prog.complete_stage(view_idx, status="done")
+                                    else:
+                                        prog.complete_stage(0, status="done")
+                                        prog.start_stage(1, f"正在整理 {spec['label']} 原始输出...")
+                                        prog.complete_stage(1, status="done")
+                                continue
                         if not ctx_file.is_file():
                             if prog is not None:
                                 prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 暂未更新")

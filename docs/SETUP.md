@@ -75,7 +75,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 
 ## Terminal CLI Setup
 
-`python3 -m pip install -e .` registers `dbot` permanently across terminal sessions, and `python3 -m pip uninstall -y daily-bots` removes it completely while keeping the repository and local `logs/` archives intact.
+`python3 -m pip install -e .` registers `dbot` permanently across terminal sessions, and `python3 -m pip uninstall -y daily-bots` removes it completely while keeping the repository and local `logs/` archives intact. Editable (`-e`) source-tree installation only — non-editable wheel builds are intentionally unsupported because the bots resolve sibling directories relative to the repository root.
 
 - **Zero-install permanent aliases** (if you skip `pip install -e .`):
   - **macOS / Linux (`zsh` / `bash`)**: append `alias dbot='python3 /path/to/daily-bots/run.py'` to `~/.zshrc` (or `~/.bashrc`), then run `source ~/.zshrc`. Remove the line and run `unalias dbot` to revert.
@@ -128,6 +128,9 @@ ruff check .
 
 # Syntax-check all Python modules cleanly (Python 3.9+)
 python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .
+
+# Verify tracked Markdown links, secret/path hygiene & deterministic zero-LLM-SDK imports
+python3 shared/check_repo_hygiene.py
 
 # Concurrently prefetch all network sources for the 09:00 AI pipeline
 python3 run.py prefetch ai-daily

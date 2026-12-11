@@ -49,9 +49,9 @@ daily-bots/
 ├── AI Daily News Bot/      # 09:00 Stage 1: Global AI Industry News
 ├── ai-builder-bot/         # 09:00 Stage 2: X Hotspots & AI Builder (Public X List)
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
-├── us stock bot/           # 09:05 Stage 1: US Equities Close + 24h Crypto + Watchlist
-├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 255 Python + 5 JS tests)
+├── us stock bot/           # 09:05 Stage 1: US Close + 24h Crypto (`us_catalog` / `us_sources` / `us_context` / `market_events`)
+├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close (`cn_catalog` / `cn_sources` / `market_context_cn`)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 258 Python + 5 JS tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -75,7 +75,7 @@ Pick the workflow that fits your setup:
    python3 -m pip install -e .
    dbot doctor
    ```
-   > Don't want to install? Run `python3 run.py <cmd>` inside the repo, or see [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup) for zero-install permanent aliases and multi-Python / PEP 668 setup.
+   > `pip install -e .` is intentionally editable/source-tree-only because bots resolve sibling directories relative to the repository root (non-editable wheel installs are unsupported). Don't want to install? Run `python3 run.py <cmd>` inside the repo, or see [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup) for zero-install permanent aliases and multi-Python / PEP 668 setup.
 
 2. **Commands**:
 
@@ -92,7 +92,7 @@ Pick the workflow that fits your setup:
 
 3. **Three Running Modes** *(replace `<cmd>` with `us`, `cn`, `ai`, `x`, `gh-hn`, `ai-daily`, etc.)*:
    - **`dbot <cmd>` (Default — Instant Local Archive)**: zero network, zero LLM; reads today's archive/draft (or latest archive) in milliseconds. Ideal after Option 2 scheduled runs or to re-read today's `--fresh` output.
-   - **`dbot <cmd> --raw` (Zero-Key Live Data)**: `0` LLM / `0` API keys (except `dbot x`); fetches live quotes, quant metrics, headlines, or trending lists straight to your terminal.
+   - **`dbot <cmd> --raw` (Zero-Key Live Data)**: `0` LLM / `0` Antigravity quota / `0` API keys (except `dbot x`); fetches live quotes, quant metrics, headlines, or trending lists straight to your terminal. On market holidays, `dbot us --raw` and `dbot cn --raw` display the prior session's cached close quotes, while `dbot us-news --raw` fetches live US financial RSS headlines read-only (`--mode news-raw`).
    - **`dbot <cmd> --fresh` (On-Demand Fetch + Live Chinese Briefing)**: skips old archives, scrapes fresh data and writes a complete Chinese briefing directly in your terminal (saves the local draft only — does not push to Feishu, archive to Notion, or write the cross-bot ledger). Configure **either** backend in `.env`:
      - **Reuse a local CLI subscription (no extra API fee)**: set `BOT_AGENT_CMD` — e.g. `"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`, or `"agy --disable-slash-commands --output-format json -p {prompt}"` (optional `BOT_AGENT_CMD_COMPOSITE` routes `ai-daily` / `market` / `today` to a stronger orchestrator while single channels stay fast; `--output-format json` surfaces exact tokens);
      - **Direct LLM REST (no CLI required)**: set `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`; reports exact API token usage).
@@ -209,7 +209,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(255 offline Python unit tests + 5 Node dashboard tests, `compileall`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(258 offline Python unit tests + 5 Node dashboard tests, `compileall`, `check_repo_hygiene.py`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

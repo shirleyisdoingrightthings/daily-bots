@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
@@ -1000,3 +1001,40 @@ class TestAuditCliAndSafetyFixes(unittest.TestCase):
                         rc = run_cli.run_terminal_view("ai", ["--fresh", "--plain"], repo_root=root)
                     self.assertEqual(rc, expected_rc)
                     mock_draft.assert_not_called()
+
+    def test_us_news_raw_uses_live_news_on_holiday_without_llm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot_dir = root / "us stock bot"
+            (bot_dir / "logs").mkdir(parents=True)
+            ctx_path = bot_dir / "logs" / "last_context.txt"
+            ctx_path.write_text("OLD_CLOSE_CONTEXT", encoding="utf-8")
+            old_ts = time.time() - 86400 * 2
+            os.utime(ctx_path, (old_ts, old_ts))
+
+            calls = []
+
+            def fake_mode(bot_key, mode, extra=None, *, force_run=False, repo_root=root):
+                calls.append((bot_key, mode))
+                if mode == "fetch":
+                    return 0, "=== SKIP_NO_NEW_SESSION === 2026-12-11\n", ""
+                if mode == "news-raw":
+                    return (
+                        0,
+                        "=== NEWS_RAW_OK ===\n[原始英文标题] Weekend Fed Remarks\n[发布日期] 2026-12-12\n"
+                        "[链接] https://cnbc.com/live1\n[媒体] www.cnbc.com/100003114\n[正文/摘要（正文）] Live weekend update.\n----\n",
+                        "",
+                    )
+                raise AssertionError(f"Unexpected mode: {mode}")
+
+            out_buf = io.StringIO()
+            with patch.object(run_cli, "_run_bot_mode_captured", side_effect=fake_mode), \
+                 patch.object(run_cli, "draft_with_backend") as mock_draft, \
+                 redirect_stdout(out_buf):
+                rc = run_cli.run_terminal_view("us-news", ["--raw", "--plain"], repo_root=root)
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, [("us-stock", "fetch"), ("us-stock", "news-raw")])
+            mock_draft.assert_not_called()
+            self.assertIn("休市日实时新闻", out_buf.getvalue())
+            self.assertIn("Weekend Fed Remarks", out_buf.getvalue())
+            self.assertEqual(ctx_path.read_text(encoding="utf-8"), "OLD_CLOSE_CONTEXT")

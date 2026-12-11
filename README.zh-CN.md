@@ -49,9 +49,9 @@ daily-bots/
 ├── AI Daily News Bot/      # 09:00 第 1 棒：全球 AI 产业日报
 ├── ai-builder-bot/         # 09:00 第 2 棒：X 热点 & AI Builder（纯自建 X List）
 ├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
-├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情 + AI 自选股
-├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股开盘前瞻与收盘复盘
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、255 项 Python + 5 项 JS 单测）
+├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情（`us_catalog` / `us_sources` / `us_context` / `market_events`）
+├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股前瞻与复盘（`cn_catalog` / `cn_sources` / `market_context_cn`）
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、258 项 Python + 5 项 JS 单测）
 └── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
 ```
 
@@ -75,7 +75,7 @@ daily-bots/
    python3 -m pip install -e .
    dbot doctor
    ```
-   > 不想安装时可直接在仓库内运行 `python3 run.py <指令>`；多 Python 环境、PEP 668 或免安装永久别名配置见 [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup)。
+   > `pip install -e .` 仅限源码目录 editable 安装（各模块按仓库相对路径定位同级目录，不支持非 editable wheel 打包运行）。不想安装时可直接在仓库内运行 `python3 run.py <指令>`；多 Python 环境、PEP 668 或免安装永久别名配置见 [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup)。
 
 2. **指令清单**：
 
@@ -92,7 +92,7 @@ daily-bots/
 
 3. **三种运行模式** *（将 `<cmd>` 替换为 `us`、`cn`、`ai`、`x`、`gh-hn`、`ai-daily` 等）*：
    - **`dbot <cmd>`（默认 · 秒读本地存档）**：0 网络 / 0 LLM，毫秒级读取今日归档或草稿（无今日稿时自动回退最近归档），适合已接入方案二定时推送或刚跑完 `--fresh` 后随时回看。
-   - **`dbot <cmd> --raw`（零 Key · 实时原始数据）**：0 LLM / 0 API Key（`dbot x` 除外），实时联网拉取一手报价、量化指标、新闻标题或热榜并直出终端。
+   - **`dbot <cmd> --raw`（零 Key · 实时原始数据）**：`0` LLM / `0` Antigravity 订阅额度 / `0` API Key（`dbot x` 除外），实时联网拉取一手报价、量化指标、新闻标题或热榜并直出终端；遇市场休市日，`dbot us --raw` 与 `dbot cn --raw` 展示上一交易日收盘缓存，`dbot us-news --raw` 则自动只读直抓实时美股 RSS 要闻（`--mode news-raw`，不写磁盘、不动订阅额度）。
    - **`dbot <cmd> --fresh`（按需现抓 · 现场出中文精读稿）**：忽略旧归档，现场抓取当日数据，并调用写稿后端输出完整中文精读稿（仅终端展示并留存当日草稿，不推飞书、不归档 Notion、不写跨 Bot 去重账本）。后端在 `.env` 中二选一：
      - **复用本机订阅 CLI（推荐，无额外 API 账单）**：配置 `BOT_AGENT_CMD`（如 `"claude -p --output-format json"`、`"codex exec"`、`'gemini -p "按输入规范输出" --output-format json'` 或 `"agy --disable-slash-commands --output-format json -p {prompt}"`；可选 `BOT_AGENT_CMD_COMPOSITE` 为 `ai-daily` / `market` / `today` 等复合视图单独指定更强主控模型、单栏目走轻量高速模型，带 `--output-format json` 时展示精确 Token 消耗，纯文本 CLI 自动估算并标注 `~`）；
      - **直连大模型 REST（免装 CLI）**：配置 `BOT_LLM_API_KEY`（+ 可选 `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`，返回精确 API Token 用量）。
@@ -209,7 +209,7 @@ daily-bots/
 
 - **核心工程特性与共享运行时** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *（并发预取与有界超时、跨进程原子账本锁、发稿新鲜度与脱敏闸门、飞书卡片 2.0 分页加签、幂等 Notion 归档、Exa 三态核查）*
 - **环境配置、Notion 建表与自部署指南** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *（Agent 引导配置清单、飞书 Webhook、`twitterapi.io` 与 X List、Notion 6 字段建表规范、自定义 LLM 适配器）*
-- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（255 项离线 Python 单测 + 5 项 JS 看板测试、`compileall`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
+- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（258 项离线 Python 单测 + 5 项 JS 看板测试、`compileall`、`check_repo_hygiene.py`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
 

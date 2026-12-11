@@ -7,13 +7,18 @@ name = "daily-bots"
 version = "1.1.0"
 requires-python = ">=3.9"
 dependencies = [
-    "requests>=2.32.4",
-    "feedparser>=6.0.11",
+    "requests>=2.32.5; python_version < '3.10'",
+    "requests>=2.33.0; python_version >= '3.10'",
+    "urllib3>=2.6.3",
+    "feedparser>=6.0.12",
 ]
 
 [project.scripts]
 dbot = "run:main"
 
+# Contract: editable / source-tree installs only (`pip install -e .`).
+# `run.py` resolves `shared/` and bot directories from the repository root
+# (or `DAILY_BOTS_HOME`); standalone non-editable wheel builds are intentionally unsupported.
 [tool.setuptools]
 py-modules = ["run"]
 
@@ -28,4 +33,3 @@ select = ["E9", "F", "W6"]
 [tool.ruff.lint.per-file-ignores]
 "shared/bot_utils.py" = ["F401"]
 "shared/notion_archive.py" = ["F401"]
-"shared/tests/*.py" = ["F841"]

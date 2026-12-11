@@ -337,6 +337,7 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             # Valid drafts with bare `< 6000` must reach archive_and_sync_notion sanitized
             dm.write_text("<b>📊 美股收盘 & 加密行情 · 2026-11-13</b>\n若标普 < 6000 则防守", encoding="utf-8")
             dn.write_text('<b>📋 美股要闻 · 2026-11-13</b>\n<a href="https://cnbc.com/1"><b>头条</b></a>', encoding="utf-8")
+            ledger_file = tdir / "daily_topic_ledger.json"
             with patch.object(self.us_mod, "DRAFT_MARKET", dm), patch.object(
                 self.us_mod, "DRAFT_NEWS", dn
             ), patch.object(self.us_mod, "LOG_FILE", tdir / "run.log"), patch.object(
@@ -350,12 +351,17 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             ), patch.object(self.us_mod, "save_pending"), patch.object(
                 self.us_mod, "record_sent_urls", return_value=1
             ), patch.object(self.us_mod, "MARKET_MEMORY", tdir / "market_memory.json"), patch.object(
+                bot_utils, "DAILY_LEDGER_FILE", ledger_file
+            ), patch.object(
                 self.us_mod, "write_log"
             ), patch.object(
                 self.us_mod, "archive_and_sync_notion", return_value={"notion_ok": True, "notion_url": "https://notion.so/us"}
             ) as mock_arch, patch.dict(os.environ, {"FORCE_RUN": "1"}):
                 rc_ok = self.us_mod.run_send()
             self.assertEqual(rc_ok, 0)
+            self.assertTrue(ledger_file.exists())
+            ledger_data = json.loads(ledger_file.read_text(encoding="utf-8"))
+            self.assertTrue(any("🗽 美股与加密" in day_bucket for day_bucket in ledger_data.values()))
             archived_text = mock_arch.call_args[0][0]
             self.assertIn("&lt; 6000", archived_text)
             self.assertEqual((tdir / ".last_session").read_text(encoding="utf-8"), "2026-11-13")
@@ -375,6 +381,7 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
                 stack.enter_context(patch.object(us, name, root / filename))
             for name in ("write_log", "save_pending", "record_sent_urls", "archive_and_sync_notion"):
                 stack.enter_context(patch.object(us, name))
+            stack.enter_context(patch.object(bot_utils, "DAILY_LEDGER_FILE", root / "daily_topic_ledger.json"))
             stack.enter_context(patch.object(us, "already_ran_today", return_value=False))
             stack.enter_context(patch.object(us, "FEISHU_WEBHOOK", "https://hook.local"))
             stack.enter_context(patch.object(bot_utils, "datetime", _FakeDatetimeNov14))

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import requests
 
+import bot_utils
 from _bot_core import network
 from _bot_core.feishu import html_to_lark_md, sanitize_html
 from _bot_core.runtime import make_logger
@@ -213,3 +214,32 @@ class TestSecurityRedactionAndParallelBudget(unittest.TestCase):
         self.assertEqual(len(inner_budgets), 1)
         self.assertIsNotNone(inner_budgets[0])
         self.assertLess(inner_budgets[0], 3.9)
+
+    def test_fetch_rss_enforces_max_bytes_and_redacts_url_credentials(self):
+        import io
+        from contextlib import redirect_stderr
+
+        sess = MagicMock()
+        cl_resp = MagicMock(headers={"Content-Length": "4096"}, status_code=200, content=b"<rss/>")
+        cl_resp.raise_for_status.return_value = None
+        stream_overflow = MagicMock(headers={}, status_code=200)
+        stream_overflow.iter_content.return_value = [b"x" * 700, b"y" * 700]
+        stream_overflow.raise_for_status.return_value = None
+
+        err_buf = io.StringIO()
+        sess.get.side_effect = [cl_resp, stream_overflow]
+        with patch.object(bot_utils, "get_thread_session", return_value=sess), \
+             patch.object(network, "get_thread_session", return_value=sess), \
+             redirect_stderr(err_buf):
+            out_cl = network.fetch_rss("https://user:topsecret@feed.example/rss", retries=0, max_bytes=1024)
+            out_chunk = network.fetch_rss("https://user:topsecret@feed.example/rss2", retries=0, max_bytes=1024)
+        self.assertEqual(out_cl, [])
+        self.assertEqual(out_chunk, [])
+        self.assertEqual(sess.get.call_count, 2)
+        self.assertTrue(sess.get.call_args.kwargs.get("stream"))
+        cl_resp.close.assert_called_once()
+        stream_overflow.close.assert_called_once()
+        err_text = err_buf.getvalue()
+        self.assertIn("超过 1024 字节上限", err_text)
+        self.assertIn("***:***@feed.example", err_text)
+        self.assertNotIn("topsecret", err_text)

@@ -301,6 +301,53 @@ def send_with_pending(report, *, save_pending, send, cache_file, on_error):
     return sent
 
 
+def finalize_notion_and_log(
+    report_text: str,
+    *,
+    source_name: str,
+    date_str: str,
+    archive_dir: Path,
+    archive_filename: str,
+    report_type: str = "日报",
+    skip_notion_if_unconfigured: bool | None = None,
+    archive_and_sync_notion_fn=None,
+    write_log,
+    log_prefix: str,
+    base_metrics: dict | None = None,
+    extra_metrics: dict | None = None,
+    started_at: float,
+    local_only: bool = False,
+    time_fn=None,
+) -> dict:
+    """Archive report, sync Notion, compute duration/metrics, and write the OK journal entry."""
+    _archive = archive_and_sync_notion_fn or bu_attr("archive_and_sync_notion", archive_and_sync_notion)
+    archive_kwargs = {
+        "date_str": date_str,
+        "archive_dir": archive_dir,
+        "archive_filename": archive_filename,
+        "report_type": report_type,
+    }
+    if skip_notion_if_unconfigured is not None:
+        archive_kwargs["skip_notion_if_unconfigured"] = skip_notion_if_unconfigured
+    notion_meta = _archive(
+        report_text,
+        source_name,
+        **archive_kwargs,
+    )
+    notion_tag = notion_log_tag(notion_meta)
+    duration = round((time_fn or bu_attr("time", time).time)() - started_at, 1)
+    final_metrics = {
+        **(base_metrics or {}),
+        **notion_meta,
+        **(extra_metrics or {}),
+        "duration_s": duration,
+    }
+    if local_only:
+        final_metrics["local_only"] = True
+    write_log("OK", f"{log_prefix}{notion_tag}", metrics=final_metrics)
+    return final_metrics
+
+
 @serialize_delivery(lambda *args, log_file, **kwargs: log_file)
 def deliver_report(
     draft_path,
@@ -443,23 +490,6 @@ def deliver_report(
     _record_ledger(source_name, report, hrefs, date_str=doc_date)
 
     resolved_type = report_type(meta) if callable(report_type) else report_type
-    _archive = archive_and_sync_notion_fn or bu_attr("archive_and_sync_notion", archive_and_sync_notion)
-    archive_kwargs = {
-        "date_str": doc_date,
-        "archive_dir": archive_dir or (draft_path.parent / "archive"),
-        "archive_filename": f"{doc_date}.txt",
-        "report_type": resolved_type,
-    }
-    if local_only and archive_and_sync_notion_fn is None:
-        archive_kwargs["skip_notion_if_unconfigured"] = True
-    notion_meta = _archive(
-        report,
-        source_name,
-        **archive_kwargs,
-    )
-    notion_tag = notion_log_tag(notion_meta)
-
-    duration = round(time_mod.time() - t0, 1)
     raw_meta_metrics = meta.get("metrics", {}) or {}
     if exclude_meta_metric_keys:
         base_metrics = {
@@ -467,25 +497,28 @@ def deliver_report(
         }
     else:
         base_metrics = dict(raw_meta_metrics)
-    final_metrics = {
-        **base_metrics,
-        **notion_meta,
-        **(extra_metrics or {}),
-        "duration_s": duration,
-        "report_chars": len(report),
-    }
-    if local_only:
-        final_metrics["local_only"] = True
+    merged_extra = {**(extra_metrics or {}), "report_chars": len(report)}
     if require_x_links:
-        final_metrics["x_links"] = len(x_links)
+        merged_extra["x_links"] = len(x_links)
 
     x_part = f" / {len(x_links)} 条{link_label}" if require_x_links else ""
     delivery_status = "本地归档成功（--local-only，跳过飞书" if local_only else f"飞书推送成功（{sent} 条"
-    write_log(
-        "OK",
-        f"AI写稿 → {meta.get('log_summary', '')} → {delivery_status}"
-        f" / {len(report)}字{x_part}）{notion_tag}",
-        metrics=final_metrics,
+    finalize_notion_and_log(
+        report,
+        source_name=source_name,
+        date_str=doc_date,
+        archive_dir=archive_dir or (draft_path.parent / "archive"),
+        archive_filename=f"{doc_date}.txt",
+        report_type=resolved_type,
+        skip_notion_if_unconfigured=True if (local_only and archive_and_sync_notion_fn is None) else None,
+        archive_and_sync_notion_fn=archive_and_sync_notion_fn,
+        write_log=write_log,
+        log_prefix=f"AI写稿 → {meta.get('log_summary', '')} → {delivery_status} / {len(report)}字{x_part}）",
+        base_metrics=base_metrics,
+        extra_metrics=merged_extra,
+        started_at=t0,
+        local_only=local_only,
+        time_fn=time_mod.time,
     )
     return 0
 
