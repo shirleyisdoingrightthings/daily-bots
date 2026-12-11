@@ -9,6 +9,7 @@ import json
 import math
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +138,16 @@ def _resolve_memory_close(row: dict[str, Any], close_field: str) -> float | None
         return None
 
 
+def _parse_iso_date_opt(val: Any):
+    s = str(val or "").strip()[:10]
+    if len(s) != 10:
+        return None
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
 def compute_signal_calibration(
     rows: list[dict[str, Any]],
     *,
@@ -151,6 +162,7 @@ def compute_signal_calibration(
     t1: dict[str, list[float]] = {"green": [], "yellow": [], "red": []}
     t5: dict[str, list[float]] = {"green": [], "yellow": [], "red": []}
     closes = [_resolve_memory_close(r, close_field) for r in ordered]
+    dates = [_parse_iso_date_opt(r.get(id_field)) for r in ordered]
     for i, row in enumerate(ordered):
         c0 = closes[i]
         if c0 is None or c0 <= 0:
@@ -160,13 +172,18 @@ def compute_signal_calibration(
             color = classify_signal_color(row.get("signal", ""))
         if color not in t1:
             continue
+        d0 = dates[i]
         if i + 1 < len(ordered):
             c1 = closes[i + 1]
-            if c1 is not None and c1 > 0:
+            d1 = dates[i + 1]
+            gap_ok = (d0 is None or d1 is None or (d1 - d0).days <= 12)
+            if gap_ok and c1 is not None and c1 > 0:
                 t1[color].append((c1 / c0 - 1.0) * 100.0)
         if i + 5 < len(ordered):
             c5 = closes[i + 5]
-            if c5 is not None and c5 > 0:
+            d5 = dates[i + 5]
+            gap_ok = (d0 is None or d5 is None or (d5 - d0).days <= 25)
+            if gap_ok and c5 is not None and c5 > 0:
                 t5[color].append((c5 / c0 - 1.0) * 100.0)
     return {
         "t1": t1,
@@ -395,7 +412,10 @@ def fetch_cls_kline_bars(
             close_px = row.get("close_px")
             high_px = row.get("high_px")
             low_px = row.get("low_px")
-            if close_px is None or float(close_px) <= 0:
+            try:
+                if close_px is None or float(close_px) <= 0:
+                    continue
+            except (TypeError, ValueError):
                 continue
             vol = row.get("business_amount") or 0
             bal = row.get("business_balance") or 0

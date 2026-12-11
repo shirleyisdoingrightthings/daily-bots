@@ -185,8 +185,9 @@ def _extract_us_market_brief(market_text: str) -> str:
                         out_items.append(t)
                 return _sort_dated_events(out_items)
 
-            earn_m = re.search(r"财报预告[:：]\s*(.+?)(?=\s*\|\s*宏观日程[:：]|$)", events_line)
-            macro_m = re.search(r"宏观日程[:：]\s*(.+?)(?=\s*\|\s*财报预告[:：]|$)", events_line)
+            _ev_next = r"(?=\s*\|\s*(?:当日宏观实际|宏观日程|财报预告)[:：]|$)"
+            earn_m = re.search(rf"财报预告[:：]\s*(.+?){_ev_next}", events_line)
+            macro_m = re.search(rf"宏观日程[:：]\s*(.+?){_ev_next}", events_line)
             ev_dated: list[tuple[tuple[int, int], str]] = []
             if macro_m:
                 m_raw = macro_m.group(1).strip()

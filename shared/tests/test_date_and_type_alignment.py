@@ -391,11 +391,11 @@ class TestStockSendGatesAndSanitization(unittest.TestCase):
             send = stack.enter_context(patch.object(us, "send_report",
                                                     side_effect=[1, RuntimeError("timeout"), 1]))
             self.assertEqual(us.run_send(), 1)
-            self.assertEqual(json.loads(us.FETCH_META.read_text())["market_sent_session"], "2026-11-13")
+            self.assertEqual(json.loads(us.FETCH_META.read_text(encoding="utf-8"))["market_sent_session"], "2026-11-13")
             os.utime(us.FETCH_META, (recent + 30,) * 2)
             self.assertEqual(us.run_send(), 0)
             self.assertEqual([call.args[0] for call in send.call_args_list], [market, news, news])
-            self.assertEqual(us.LAST_SESSION.read_text(), "2026-11-13")
+            self.assertEqual(us.LAST_SESSION.read_text(encoding="utf-8"), "2026-11-13")
 
     def test_stale_fetch_and_draft_rejected_even_if_their_business_dates_match(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bot_utils, "datetime", _FakeDatetimeNov14), patch.dict(os.environ, {"FORCE_RUN": ""}):

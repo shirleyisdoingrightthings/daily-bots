@@ -76,6 +76,7 @@ from _bot_core.terminal import (  # noqa: E402
     resolve_view,
     run_doctor,
     should_use_color,
+    split_agent_cmd,
 )
 _DEFAULT_DRAFT_WITH_BACKEND = draft_with_backend
 from bot_registry import (  # noqa: E402
@@ -103,6 +104,9 @@ CHAINS: dict[str, list[tuple[str, list[str]]]] = {
 }
 
 _MARKER_RE = re.compile(r"===\s*[A-Z0-9_]+\s*===")
+_SKIP_EMPTY_MARKERS = ("=== SKIP_NO_NEW_SESSION ===", "=== SKIP_NON_TRADING_DAY ===", "=== SKIP_EXPIRED ===")
+_NO_CONTENT_MARKERS = ("=== NO_NEWS ===", "=== NO_TWEETS ===", "=== NO_DATA ===", "=== SKIP_NO_DATA ===", "=== SKIP_NO_QUOTES ===")
+_FETCH_SUCCESS_MARKERS = ("=== FETCH_OK ===", "=== WEEKLY_OK ===", "=== FETCH_PREMARKET_OK ===", "=== FETCH_CLOSE_OK ===")
 
 
 def _normalize_bot_extra_args(bot_key: str, mode: str, extra: list[str]) -> list[str]:
@@ -572,6 +576,7 @@ def run_prune_logs(
     *,
     keep_days: int | None = None,
     archive_keep_days: int | None = None,
+    reference_date: str | None = None,
     dry_run: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> int:
@@ -595,6 +600,7 @@ def run_prune_logs(
             logs_dir,
             keep_days=log_days,
             archive_keep_days=arch_days,
+            reference_date=reference_date,
             dry_run=dry_run,
         )
         cutoff_shown = str(res["cutoff"])
@@ -687,7 +693,7 @@ def _describe_drafter_backend(env: dict[str, str], *, composite: bool = False) -
     agent_cmd = ((env.get("BOT_AGENT_CMD_COMPOSITE") or "") if composite else "").strip() or (env.get("BOT_AGENT_CMD") or "").strip()
     if agent_cmd:
         try:
-            toks = shlex.split(agent_cmd)
+            toks = split_agent_cmd(agent_cmd)
         except ValueError:
             toks = []
         if toks:
@@ -794,13 +800,13 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                             errors += 1
                             continue
                         fetch_failed = True
-                    elif "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out or "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                    elif any(m in out for m in _SKIP_EMPTY_MARKERS) or any(m in out for m in _NO_CONTENT_MARKERS):
                         if not ctx_file.is_file():
                             if prog is not None:
                                 prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 暂未更新")
                             print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
                             continue
-                    elif rc != 0:
+                    elif rc != 0 or "=== FEED_ERROR ===" in out:
                         fetch_failed = True
                         if not ctx_file.is_file():
                             if prog is not None:
@@ -864,11 +870,11 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                 backend_label = _describe_drafter_backend(env, composite=multi_view)
                 prog.start_stage(view_idx if multi_view else 0, f"正在抓取 {spec['label']} 一手素材...")
                 rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=True)
-                if "=== SKIP_NO_NEW_SESSION ===" in out or "=== SKIP_NON_TRADING_DAY ===" in out:
+                if any(m in out for m in _SKIP_EMPTY_MARKERS):
                     prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 今日休市")
                     print(f"[{view}] 今日休市或无新交易日场次，跳过生成", file=sys.stderr)
                     continue
-                if "=== NO_NEWS ===" in out or "=== NO_TWEETS ===" in out:
+                if any(m in out for m in _NO_CONTENT_MARKERS):
                     prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 暂无新素材")
                     print(
                         f"[{view}] 今日暂无新增素材，跳过现场生成（可直接运行 `dbot {view}` 查看已归档稿件）",
@@ -880,7 +886,12 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                     print(f"[{view}] 代理不可用，无法抓取", file=sys.stderr)
                     errors += 1
                     continue
-                if rc != 0 or not ctx_file.is_file():
+                if (
+                    rc != 0
+                    or "=== FEED_ERROR ===" in out
+                    or not ctx_file.is_file()
+                    or (_MARKER_RE.search(out) and not any(m in out for m in _FETCH_SUCCESS_MARKERS))
+                ):
                     prog.complete_stage(view_idx if multi_view else 0, status="failed", detail=f"{spec['label']} 抓取失败")
                     msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
                     print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)

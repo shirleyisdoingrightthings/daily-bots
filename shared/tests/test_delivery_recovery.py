@@ -3,6 +3,7 @@
 import json
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -74,7 +75,7 @@ class DeliveryRecoveryTests(unittest.TestCase):
             (archive / f"{day}.txt").write_text("Daily report", encoding="utf-8")
             journal = logs / "run.jsonl"
             pending = {"status": "ARCHIVE_PENDING", "notion_attempt": "offline",
-                       "notion_async": True, "notion_started_at": datetime.now().timestamp(),
+                       "notion_async": True, "notion_started_at": time.time(),
                        "notion_ok": None, "notion_date": day}
             result = {"status": "ARCHIVE", "notion_attempt": "offline", "notion_ok": False}
             journal.write_text(json.dumps(pending) + "\n", encoding="utf-8")
@@ -102,3 +103,55 @@ class DeliveryRecoveryTests(unittest.TestCase):
                 "us-stock", now_dt=datetime(2026, 12, 6, 17),
                 missing_wait_sec=0, missed_lookback=0, repo_root=root,
             ), 0)
+
+    def test_clock_skew_tolerance_and_corrupted_delivery_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = root / "AI Daily News Bot" / "logs"
+            archive = logs / "archive"
+            archive.mkdir(parents=True)
+            day = datetime.now().date().isoformat()
+            (archive / f"{day}.txt").write_text("Daily report", encoding="utf-8")
+
+            journal = logs / "run.jsonl"
+            now_ts = time.time()
+            journal.write_text(
+                json.dumps({
+                    "status": "ARCHIVE_PENDING",
+                    "notion_attempt": "async",
+                    "notion_async": True,
+                    "notion_started_at": now_ts + 5,
+                    "notion_ok": None,
+                    "notion_date": day,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(load_jsonl_rows(journal)[0]["notion_ok"])
+            self.assertEqual(collect_reconcile_tasks(bots_root=root, target_dates={day}), [])
+
+            for bad_ts in (now_ts + 120, now_ts - 1801):
+                with self.subTest(bad_ts=bad_ts):
+                    journal.write_text(
+                        json.dumps({
+                            "status": "ARCHIVE_PENDING",
+                            "notion_attempt": "async",
+                            "notion_async": True,
+                            "notion_started_at": bad_ts,
+                            "notion_ok": None,
+                            "notion_date": day,
+                        }) + "\n",
+                        encoding="utf-8",
+                    )
+                    rows = load_jsonl_rows(journal)
+                    self.assertFalse(rows[0]["notion_ok"])
+                    self.assertEqual(len(collect_reconcile_tasks(bots_root=root, target_dates={day})), 1)
+
+            log_path = root / "delivery" / "run.log"
+            log_path.parent.mkdir(parents=True)
+            (log_path.parent / "delivery_state.json").write_text("{corrupt", encoding="utf-8")
+            send = serialize_delivery(lambda: log_path)(
+                lambda: bu.send_feishu("report", "https://example.test/hook")
+            )
+            with self.assertRaises(ValueError) as ctx:
+                send()
+            self.assertIn("投递状态文件", str(ctx.exception))

@@ -426,6 +426,72 @@ class TestAShareBotHelpers(unittest.TestCase):
         rsi_up = asr._calc_wilder_rsi([float(100 + i) for i in range(30)], 14)
         self.assertEqual(rsi_up, 100.0)
 
+    def test_us_stock_rss_disambiguation_tip_aliases_rvol_lag_and_exa_filter(self):
+        from _bot_core import exa_agent
+        from _notion import summary as notion_summary
+
+        self.assertEqual(
+            stock_report._rss_source_label("https://www.cnbc.com/id/15839135/device/rss/rss.html"),
+            "www.cnbc.com/15839135",
+        )
+        self.assertEqual(
+            stock_report._rss_source_label("https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+            "www.cnbc.com/100003114",
+        )
+        self.assertEqual(
+            stock_report._rss_source_label("https://feeds.content.dowjones.io/public/rss/WSJcomUSBusiness"),
+            "feeds.content.dowjones.io/WSJcomUSBusiness",
+        )
+        self.assertEqual(
+            stock_report.fmt_quote({"symbol": "US10YTIP", "last": "2.10%", "change": "+0.05", "change_pct": "+2.4%"}),
+            "2.10% (+5.0bp)",
+        )
+        for sym in ("T", "MS", "DE", "CL", "DD", "D"):
+            self.assertIn(sym, stock_report._US_BRAND_ALIASES)
+
+        bars = [
+            [f"2026-11-{i + 1:02d}", "5000", f"{5000 + i * 10}", f"{5010 + i * 10}", f"{4990 + i * 10}", "1000000"]
+            for i in range(24)
+        ] + [["2026-12-10", "5240", "5260", "5270", "5230", "2500000"]]
+        with patch.object(stock_report, "fetch_gtimg_kline_bars", return_value=bars):
+            ma_lag, rv_lag = stock_report.fetch_us_ma_trends_detail("2026-12-11")
+            ma_cur, rv_cur = stock_report.fetch_us_ma_trends_detail("2026-12-10")
+        self.assertIn("⚠️K线滞后(2026-12-10)", ma_lag[".SPX"])
+        self.assertNotIn(".SPX", rv_lag)
+        self.assertIn(".SPX", rv_cur)
+
+        create_resp = MagicMock()
+        create_resp.json.return_value = {
+            "id": "run-1",
+            "status": "completed",
+            "output": {"structured": {"items": [
+                {"symbol": "NVDA", "verdict": "confirmed", "catalyst_type": "earnings", "catalyst_summary": "MarketBeat analyst note", "source_url": "https://www.marketbeat.com/stocks/NVDA"},
+                {"symbol": "NVDA", "verdict": "confirmed", "catalyst_type": "earnings", "catalyst_summary": "Motley Fool opinion piece", "source_url": "https://www.fool.com/investing/nvda"},
+                {"symbol": "NVDA", "verdict": "confirmed", "catalyst_type": "earnings", "catalyst_summary": "Reuters confirms quarterly guidance raise", "source_url": "https://www.reuters.com/technology/nvda"},
+            ]}},
+        }
+        with patch.dict(os.environ, {"EXA_API_KEY": "test-key"}), \
+             patch("bot_utils._exa_request", return_value=create_resp):
+            verified = exa_agent.exa_agent_verify_catalysts(
+                [{"symbol": "NVDA", "name": "英伟达", "pct_change": "+5.1%"}],
+                market_label="美股",
+                session_date="2026-12-12",
+            )
+        self.assertEqual([item["source_url"] for item in verified], ["https://www.reuters.com/technology/nvda"])
+
+        brief_a = notion_summary._extract_us_market_brief(
+            "📊 核心指数：标普500 6000 (+1.0%)\n"
+            "📅 Financial Events：财报预告：12-17 MU | 宏观日程：12-16 FOMC | 当日宏观实际：12-12 CPI 2.7%\n"
+        )
+        brief_b = notion_summary._extract_us_market_brief(
+            "📊 核心指数：标普500 6000 (+1.0%)\n"
+            "📅 Financial Events：宏观日程：12-16 FOMC | 财报预告：12-17 MU | 当日宏观实际：12-12 CPI 2.7%\n"
+        )
+        for brief in (brief_a, brief_b):
+            self.assertIn("12-16 FOMC", brief)
+            self.assertIn("12-17 MU", brief)
+            self.assertNotIn("CPI 2.7%", brief)
+
 
 if __name__ == "__main__":
     unittest.main()

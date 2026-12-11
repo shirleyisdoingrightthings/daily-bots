@@ -186,7 +186,9 @@
           for (const row of rows.slice().reverse()) {
             const ms = parseInt(row[0], 10);
             const d = new Date(ms);
-            const timeKey = cfg.intraday ? Math.floor(ms / 1000) : d.toISOString().slice(0, 10);
+            const timeKey = cfg.intraday
+              ? Math.floor(ms / 1000) - d.getTimezoneOffset() * 60
+              : d.toISOString().slice(0, 10);
             if (seen.has(timeKey)) continue;
             seen.add(timeKey);
             out.push({
@@ -216,10 +218,20 @@
             const map = new Map();
             for (const row of rows) {
               const d = new Date(row[0]);
-              const tk = isIntra ? Math.floor(row[0] / 1000) : d.toISOString().slice(0, 10);
-              map.set(tk, {
+              const tk = isIntra
+                ? Math.floor(row[0] / 1000) - d.getTimezoneOffset() * 60
+                : d.toISOString().slice(0, 10);
+              const bar = {
                 time: tk, labelTime: isIntra ? localTimeLabel(d) : tk, open: row[1], high: row[2], low: row[3], close: row[4], volume: 0, intraday: isIntra
-              });
+              };
+              const prev = map.get(tk);
+              if (prev && !isIntra) {
+                prev.high = Math.max(prev.high, bar.high);
+                prev.low = Math.min(prev.low, bar.low);
+                prev.close = bar.close;
+              } else {
+                map.set(tk, bar);
+              }
             }
             return Array.from(map.values()).sort((a, b) => (a.time > b.time ? 1 : -1));
           }
@@ -353,6 +365,7 @@
 
     function resolveIntradayRefBase(item, bars) {
       const first = bars[0];
+      if (item && item.kind === "okx") return first ? first.open : 0;
       if (first && first.preClose) return first.preClose;
       const pc = prevCloseMap.get(`${item.kind}:${item.sym}`);
       if (pc && activeRangeId === "1D") {

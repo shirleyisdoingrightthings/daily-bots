@@ -47,7 +47,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `FEISHU_UNCERTAIN_ACTION` | Optional (All / recovery) | Single-run resolution for an unconfirmed Feishu card (`report:2:confirmed` or `report:2:retry`, see below) |
 | `TWITTERAPI_IO_KEY` | X Hotspots & AI Builder | Paid API key from [twitterapi.io](https://twitterapi.io/) for public X List fetching |
 | `X_LIST_ID` | X Hotspots & AI Builder | Numeric X List ID or full `https://x.com/i/lists/<id>` URL |
-| `BUILDER_WINDOW_H` / `BUILDER_PER_ACCOUNT_CAP` / `BUILDER_MAX_CONTEXT_TWEETS` / `BUILDER_LIST_SCAN_LIMIT` / `BUILDER_INCLUDE_REPLIES` | Optional (X Hotspots) | Tune X List lookback hours (`24`), per-builder cap (`2`), context pool size (`40`), scan limit (`300`), and author reply inclusion (`0`) |
+| `BUILDER_WINDOW_H` / `BUILDER_PER_ACCOUNT_CAP` / `BUILDER_MAX_CONTEXT_TWEETS` / `BUILDER_LIST_SCAN_LIMIT` / `BUILDER_INCLUDE_REPLIES` / `BUILDER_REPLY_THREADS` / `BUILDER_MIN_REPLIES_FOR_COMMENTS` | Optional (X Hotspots) | Tune X List lookback hours (`24`), per-builder cap (`2`), context pool size (`40`), scan limit (`300`), author reply inclusion (`0`), deep-reply thread quota (`12`), and min replies threshold (`5`) |
 | `NOTION_ARCHIVE_API_KEY` | Optional (all bots) | Notion Internal Integration token for daily archiving |
 | `NOTION_ARCHIVE_DATABASE_ID` | Optional (all bots) | Target Notion database ID (see 6-property schema above) |
 | `BOT_ASYNC_NOTION` | Optional (all bots) | Set `1` (or pass `--async-notion` to `run.py <bot> send`) to run Notion sync in background after Feishu delivery. Each worker records its result in `logs/run.jsonl`. Use `run.py reconcile --only-failed` for failures or attempts still unconfirmed after 30 minutes |

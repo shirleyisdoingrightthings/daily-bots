@@ -9,6 +9,7 @@
 | [`ai-daily/SKILL.md`](./ai-daily/SKILL.md) | `ai-daily` | 每天 `09:00`（`0 9 * * *`） | **AI 三合一串行流水线**：`1. AI 产业日报 → 2. X 热点 & AI Builder（纯 X List）→ 3. GitHub & HN 早报`（共享账本 `daily_topic_ledger.json` 跨 Bot 去重） |
 | [`morning-catchup-daily-bots/SKILL.md`](./morning-catchup-daily-bots/SKILL.md) | `morning-catchup-daily-bots` | 周一至周六 `09:05`（`5 9 * * 1-6`，09:30 前完成） | **早间行情串行流水线**：`1. 美股收盘 & 加密行情日报（周二至周六）→ 2. 🇨🇳 A 股开盘前瞻（周一至周五）` |
 | [`a-share-close/SKILL.md`](./a-share-close/SKILL.md) | `a-share-close` | 周一至周五 `16:15`（`15 16 * * 1-5`） | **🇨🇳 A 股收盘复盘**：输出量化盘面与主线轮动，沉淀 `market_memory.json` 与收盘归档供次日盘前联动 |
+| [`repo-reviewer/SKILL.md`](./repo-reviewer/SKILL.md) | `repo-reviewer` | 每周日 `21:00`（`0 21 * * 0`，维护） | **独立仓库审计与维护（Reviewer）**：巡检 CI/代码/语义契约/上游信源健康，worktree 隔离修复高把握项并上报待决策清单 |
 
 > 所有 Bot 均通过根目录统一跨平台 CLI [`run.py`](../../run.py) 执行（支持 `prefetch <chain>` 并发预抓取、`render <bot>` `<50ms` 本地组装及 `send --async-notion` 后台异步归档，且兼容传统单步 `fetch` / `send`）。手动强制补发当天已有草稿示例：`FORCE_RUN=1 python3 run.py ai-news send`。
 

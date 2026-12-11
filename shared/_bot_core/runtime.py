@@ -227,7 +227,7 @@ def make_pending_saver(cache_file):
     """返回绑定到指定路径的 save_pending(messages)。
 
     推送失败时的兜底副本，**不做自动重发**——跨天重发旧稿比丢一次更糟，
-    当天补救由 health_check → claude_catchup 重走完整流程负责。"""
+    当天补救由 run.py health / chain-health 重走完整流程负责。"""
     cache_file = Path(cache_file)
 
     def save_pending(messages: list) -> None:

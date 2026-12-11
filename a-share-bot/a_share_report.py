@@ -448,23 +448,41 @@ def fetch_sina_macro_and_futures() -> dict[str, dict[str, Any]]:
 
 
 def fetch_btc_realtime() -> dict[str, Any] | None:
-    """直连 OKX 公共行情抓取 24h 实时 BTC 报价（避免美股休市日或周一照抄 26–60h 前过期旧稿）。"""
-    try:
-        r = _direct_session().get(
-            "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT",
-            headers={"User-Agent": _UA},
-            timeout=6,
-        )
-        r.raise_for_status()
-        rows = (r.json() or {}).get("data") or []
-        if rows:
-            last = _safe_float(rows[0].get("last"))
-            o24 = _safe_float(rows[0].get("open24h"))
+    """直连 OKX 公共行情抓取 24h 实时 BTC 报价（直连受阻时自动回退代理与 CoinGecko）。"""
+    sessions = [_direct_session()]
+    if _PROXY:
+        sessions.append(get_thread_session(proxy_url=_PROXY))
+    for sess in sessions:
+        try:
+            r = sess.get(
+                "https://www.okx.com/api/v5/market/ticker?instId=BTC-USDT",
+                headers={"User-Agent": _UA},
+                timeout=6,
+            )
+            r.raise_for_status()
+            rows = (r.json() or {}).get("data") or []
+            if rows:
+                last = _safe_float(rows[0].get("last"))
+                o24 = _safe_float(rows[0].get("open24h"))
+                if last > 0:
+                    pct = ((last - o24) / o24 * 100.0) if o24 > 0 else 0.0
+                    return {"last": last, "pct": pct}
+        except Exception:
+            continue
+    for sess in sessions:
+        try:
+            r = sess.get(
+                "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_24hr_change=true",
+                headers={"User-Agent": _UA},
+                timeout=6,
+            )
+            r.raise_for_status()
+            btc = (r.json() or {}).get("bitcoin") or {}
+            last = _safe_float(btc.get("usd"))
             if last > 0:
-                pct = ((last - o24) / o24 * 100.0) if o24 > 0 else 0.0
-                return {"last": last, "pct": pct}
-    except Exception:
-        pass
+                return {"last": last, "pct": _safe_float(btc.get("usd_24h_change"))}
+        except Exception:
+            continue
     return None
 
 
@@ -1419,12 +1437,14 @@ def fetch_sina_telegraph(
         except Exception as exc:
             print(f"[WARN] 华尔街见闻 7x24 备用电报抓取异常: {exc}", file=sys.stderr)
 
-    # 先保底 Tier-0 政策重磅（最多 10 条），再按高优与时间倒序补齐
-    tier0 = sorted([c for c in collected if c[0] == 2], key=lambda x: (x[1], x[2]), reverse=True)[:12]
+    # 先保底 Tier-0 政策重磅，再按高优与时间倒序补齐（若不足 limit 条，允许第 13+ 条 Tier-0 顺延补位）
+    tier0_all = sorted([c for c in collected if c[0] == 2], key=lambda x: (x[1], x[2]), reverse=True)
+    tier0 = tier0_all[:12]
     t0_set = {c[3] for c in tier0}
+    tier0_extra = [c for c in tier0_all[12:] if c[3] not in t0_set]
     rest_high = sorted([c for c in collected if c[0] == 1 and c[3] not in t0_set], key=lambda x: (x[1], x[2]), reverse=True)
     rest_low = sorted([c for c in collected if c[0] == 0 and c[3] not in t0_set], key=lambda x: (x[1], x[2]), reverse=True)
-    picked = (tier0 + rest_high + rest_low)[:limit]
+    picked = (tier0 + rest_high + rest_low + tier0_extra)[:limit]
     # 输出按 Tier-0 置顶 + 各自时间倒序，确保国常会/央行等核心政策永远位于最上方
     picked.sort(key=lambda x: (1 if x[0] == 2 else 0, x[1], x[2]), reverse=True)
     return [line for _, _, _, line in picked]
@@ -2475,11 +2495,15 @@ _validate_draft_session = validate_a_share_draft_session
 def run_send(session_override: str | None = None) -> int:
     t0 = time.time()
     meta_path = _session_meta_path(session_override) if session_override else FETCH_META
-    if not meta_path.exists():
+    used_fallback_meta = False
+    if session_override and not meta_path.exists():
         meta_path = FETCH_META
+        used_fallback_meta = True
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
     except Exception:
+        meta = {}
+    if used_fallback_meta and meta.get("metrics", {}).get("session") != session_override:
         meta = {}
     sess_mode = session_override or meta.get("metrics", {}).get("session") or "close"
 
@@ -2498,22 +2522,33 @@ def run_send(session_override: str | None = None) -> int:
         write_log("FAIL", f"A股稿件缺失（{sess_mode}；未找到 {draft_path.name}）", metrics={"session": sess_mode})
         return 1
 
-    # 校验草稿新鲜度（非强制模式下草稿必须不早于本次 fetch 元数据）
+    # 校验草稿新鲜度（非强制模式下草稿必须不早于本次 fetch 元数据，且 fetch 元数据须为今日同场次）
     if os.getenv("FORCE_RUN") != "1":
         try:
             draft_mtime = draft_path.stat().st_mtime
             if datetime.fromtimestamp(draft_mtime).date() != datetime.now().date():
                 write_log("FAIL", f"A股草稿非今日更新（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
                 return 1
-            if meta_path.exists() and draft_mtime + 2.0 < meta_path.stat().st_mtime:
+            if not meta_path.exists() or (used_fallback_meta and meta.get("metrics", {}).get("session") != sess_mode):
+                write_log("FAIL", f"缺少今日 {sess_mode} fetch 元数据，拒绝发送（可用 FORCE_RUN=1 强制发送）", metrics={"session": sess_mode})
+                return 1
+            meta_stat = meta_path.stat()
+            if datetime.fromtimestamp(meta_stat.st_mtime).date() != datetime.now().date():
+                write_log("FAIL", f"A股 fetch 元数据非今日更新（{sess_mode}），疑似旧稿，已拦截发送", metrics={"session": sess_mode})
+                return 1
+            if meta.get("fetch_date") and meta["fetch_date"] != datetime.now().strftime("%Y-%m-%d"):
+                write_log("FAIL", f"A股 fetch 日期 ({meta['fetch_date']}) 非今日（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
+                return 1
+            if draft_mtime + 2.0 < meta_stat.st_mtime:
                 write_log(
                     "FAIL",
                     f"草稿 {draft_path.name} 早于本次 fetch 快照（疑似旧场次残留草稿，{sess_mode}），已拦截发送",
                     metrics={"session": sess_mode},
                 )
                 return 1
-        except OSError:
-            pass
+        except OSError as exc:
+            write_log("FAIL", f"无法核实草稿或 fetch 元数据时间（{sess_mode}）: {exc}", metrics={"session": sess_mode})
+            return 1
 
     text_cn = draft_path.read_text(encoding="utf-8").strip()
     if not text_cn:

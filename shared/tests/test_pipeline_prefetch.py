@@ -682,6 +682,140 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             self.assertEqual(env.get("BOT_ASYNC_NOTION"), "1")
             self.assertNotIn("--async-notion", cmd)
 
+    def test_builder_reply_conversation_id_render_cap_backfill_and_empty_cache_cleanup(self):
+        br = _load_module("test_pf_audit_builder", BOTS_DIR / "ai-builder-bot", "builder_report.py")
+
+        replies_resp = {
+            "tweets": [
+                {
+                    "id": "201",
+                    "isReply": True,
+                    "conversationId": "100",
+                    "likeCount": 12,
+                    "replyCount": 1,
+                    "text": "Good thread insight with real benchmarks and reproducible latency",
+                    "author": {"userName": "bob", "name": "Bob"},
+                },
+                {
+                    "id": "202",
+                    "isReply": True,
+                    "conversationId": "999",
+                    "likeCount": 50,
+                    "replyCount": 5,
+                    "text": "Unrelated thread noise with plenty of characters to pass filter",
+                    "author": {"userName": "carol", "name": "Carol"},
+                },
+            ],
+            "has_next_page": False,
+        }
+        mock_replies_resp = MagicMock(status_code=200)
+        mock_replies_resp.json.return_value = replies_resp
+        with patch.object(br, "_twitterapi_get", return_value=mock_replies_resp):
+            top_reps = br._fetch_tweet_top_replies("200", "alice", "api-key", conversation_id="100")
+        self.assertEqual([r["handle"] for r in top_reps], ["bob"])
+
+        def _row(tid: int, handle: str, likes: int, *, enriched: bool = False):
+            return {
+                "id": tid,
+                "conversation_id": str(tid),
+                "handle": handle,
+                "name": handle,
+                "bio": "builder",
+                "date": "12-12 08:00",
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+                "url": f"https://x.com/{handle.lower()}/status/{tid}",
+                "text": f"Post {tid}",
+                "likes": likes,
+                "replies": 5,
+                "retweets": 2,
+                "quotes": 1,
+                "heat_score": float(likes),
+                "has_article": enriched,
+                "isQuote": False,
+                "article_title": "Art" if enriched else "",
+                "article_full_text": "Full article text" if enriched else "",
+                "ext_excerpts": [("https://example.com/blog", "excerpt")] if enriched else [],
+                "top_replies": [{"handle": "bob", "likes": 5, "replies": 1, "text": "nice"}] if enriched else [],
+                "urls": [],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = Path(tmp)
+            logs = bdir / "logs"
+            logs.mkdir()
+            raw_cache = logs / "raw_cache.json"
+            raw_cache.write_text('{"stale": true}', encoding="utf-8")
+            last_ctx = logs / "last_context.txt"
+            fetch_meta = logs / "fetch_meta.json"
+            sent_urls = logs / "sent_urls.json"
+            raw_rows = [
+                _row(1001, "Alice", 500, enriched=True),
+                _row(1002, "Alice", 400, enriched=False),
+                _row(1003, "alice", 300, enriched=False),
+                _row(1004, "alice", 200, enriched=False),
+            ]
+            raw_stats = {
+                "list_id": "12345",
+                "fetched_at": datetime.now(timezone.utc),
+                "builders": 2,
+                "scanned": 10,
+                "dropped_rt": 0,
+                "dropped_reply": 0,
+                "dropped_old": 0,
+                "dropped_dup": 0,
+                "dropped_cap": 0,
+                "enriched_articles": 1,
+                "enriched_blogs": 1,
+                "enriched_replies": 1,
+                "window_h": 24,
+            }
+            with patch.object(br, "BASE", bdir), \
+                 patch.object(br, "LOG_FILE", logs / "run.log"), \
+                 patch.object(br, "JSONL_FILE", logs / "run.jsonl"), \
+                 patch.object(br, "RAW_CACHE", raw_cache), \
+                 patch.object(br, "LAST_CONTEXT", last_ctx), \
+                 patch.object(br, "FETCH_META", fetch_meta), \
+                 patch.object(br, "SENT_URLS", sent_urls), \
+                 patch.object(br, "write_log"), \
+                 patch.object(br, "_load_plist_env_if_needed"), \
+                 patch.object(br, "_proxy_ok", return_value=True), \
+                 patch.object(br, "already_ran_today", return_value=False), \
+                 patch.object(br, "_parse_list_id", return_value="12345"), \
+                 patch.object(br, "PER_BUILDER_CAP", 2), \
+                 patch.dict(os.environ, {"FORCE_RUN": ""}, clear=False):
+                with patch.object(br, "_fetch_x_list", return_value=([], dict(raw_stats))):
+                    buf_empty = io.StringIO()
+                    with redirect_stdout(buf_empty):
+                        rc_empty = br.run_raw_fetch()
+                self.assertEqual(rc_empty, 0)
+                self.assertIn("=== NO_TWEETS ===", buf_empty.getvalue())
+                self.assertFalse(raw_cache.exists())
+
+                with patch.object(br, "_fetch_x_list", return_value=(raw_rows, dict(raw_stats))) as mock_fetch:
+                    buf_raw = io.StringIO()
+                    with redirect_stdout(buf_raw):
+                        rc_raw = br.run_raw_fetch()
+                self.assertEqual(rc_raw, 0)
+                self.assertEqual(mock_fetch.call_args.kwargs["per_builder_cap"], 4)
+
+                with patch.object(
+                    br,
+                    "load_daily_ledger",
+                    return_value={"urls": set(), "x_status_ids": {"1001"}, "titles": set(), "date": datetime.now().strftime("%Y-%m-%d")},
+                ):
+                    buf_ren = io.StringIO()
+                    with redirect_stdout(buf_ren):
+                        rc_ren = br.run_render()
+                self.assertEqual(rc_ren, 0)
+                meta = json.loads(fetch_meta.read_text(encoding="utf-8"))["metrics"]
+                self.assertEqual(meta["tweets"], 2)
+                self.assertEqual(meta["builders"], 1)
+                self.assertEqual(meta["dropped_dup"], 1)
+                self.assertEqual(meta["dropped_cap"], 1)
+                self.assertEqual(meta["enriched_articles"], 0)
+                self.assertEqual(meta["enriched_blogs"], 0)
+                self.assertEqual(meta["enriched_replies"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

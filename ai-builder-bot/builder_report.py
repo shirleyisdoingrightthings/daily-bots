@@ -100,6 +100,7 @@ def _load_plist_env_if_needed() -> None:
     """直接运行 test-list / archive-only 时补全环境变量，优先级与 env_loader 严格一致：
     shell env > bot/.env > plist > shared/.env > repo/.env。"""
     global _PROXY, FEISHU_WEBHOOK, PER_BUILDER_CAP, WINDOW_H, LIST_SCAN_LIMIT, INCLUDE_REPLIES, MAX_CONTEXT_TWEETS
+    global _TOP_REPLY_FETCH_LIMIT, _TOP_REPLY_MIN_REPLIES
     merged = build_bot_env(BASE, "ai-builder-bot", repo_root=BASE.parent)
     for k, v in merged.items():
         if k not in os.environ:
@@ -111,6 +112,8 @@ def _load_plist_env_if_needed() -> None:
     LIST_SCAN_LIMIT = int(os.getenv("BUILDER_LIST_SCAN_LIMIT", str(LIST_SCAN_LIMIT)))
     INCLUDE_REPLIES = os.getenv("BUILDER_INCLUDE_REPLIES", "0") == "1"
     MAX_CONTEXT_TWEETS = int(os.getenv("BUILDER_MAX_CONTEXT_TWEETS", str(MAX_CONTEXT_TWEETS)))
+    _TOP_REPLY_FETCH_LIMIT = int(os.getenv("BUILDER_REPLY_THREADS", str(_TOP_REPLY_FETCH_LIMIT)))
+    _TOP_REPLY_MIN_REPLIES = int(os.getenv("BUILDER_MIN_REPLIES_FOR_COMMENTS", str(_TOP_REPLY_MIN_REPLIES)))
 
 
 def _iso(s: str):
@@ -415,13 +418,15 @@ def _select_diverse_context_rows(rows: list[dict], *, limit: int | None = None) 
 def _pick_diverse_reply_candidates(
     rows: list[dict],
     *,
-    limit: int = _TOP_REPLY_FETCH_LIMIT,
-    min_replies: int = _TOP_REPLY_MIN_REPLIES,
+    limit: int | None = None,
+    min_replies: int | None = None,
 ) -> list[dict]:
     """广度优先挑选深抓评论区的高讨论帖：第 1 轮每人至多 1 槽，余量在第 2 轮补第 2 槽。"""
+    eff_limit = _TOP_REPLY_FETCH_LIMIT if limit is None else int(limit)
+    eff_min = _TOP_REPLY_MIN_REPLIES if min_replies is None else int(min_replies)
     eligible = [
         r for r in rows
-        if r.get("replies", 0) >= min_replies and not r.get("is_repeat_ext") and not r.get("is_icymi")
+        if r.get("replies", 0) >= eff_min and not r.get("is_repeat_ext") and not r.get("is_icymi")
     ]
     picked: list[dict] = []
     picked_ids: set[int] = set()
@@ -434,7 +439,7 @@ def _pick_diverse_reply_candidates(
         author_cnt[ah] = 1
         picked.append(r)
         picked_ids.add(idx)
-        if len(picked) >= limit:
+        if len(picked) >= eff_limit:
             return picked
 
     for idx, r in enumerate(eligible):
@@ -445,7 +450,7 @@ def _pick_diverse_reply_candidates(
             continue
         author_cnt[ah] = author_cnt.get(ah, 0) + 1
         picked.append(r)
-        if len(picked) >= limit:
+        if len(picked) >= eff_limit:
             break
 
     return picked
@@ -457,6 +462,7 @@ def _fetch_tweet_top_replies(
     api_key: str,
     *,
     max_replies: int = 4,
+    conversation_id: str | None = None,
 ) -> list[dict]:
     """通过 twitterapi.io /twitter/tweet/replies/v2 (Relevance) 拉取高赞/高价值评论区交锋。"""
     resp = _twitterapi_get(
@@ -482,7 +488,8 @@ def _fetch_tweet_top_replies(
         if not item.get("isReply") and not item.get("inReplyToId"):
             continue
         conv_id = str(item.get("conversationId") or "").strip()
-        if conv_id and conv_id != str(tweet_id):
+        expected_conv = str(conversation_id or tweet_id).strip()
+        if conv_id and conv_id not in (str(tweet_id), expected_conv):
             continue
         seen_ids.add(rid)
         author = item.get("author") or {}
@@ -552,6 +559,7 @@ def _fetch_x_list_twitterapi(
     api_key: str,
     ledger_x_ids: set | None = None,
     enrich_details: bool = True,
+    per_builder_cap: int | None = None,
 ) -> tuple[list, dict]:
     """通过 twitterapi.io /twitter/list/tweets 抓取公开 X List 过去 WINDOW_H 小时推文（零封号风险）。"""
     now = datetime.now(timezone.utc)
@@ -648,7 +656,10 @@ def _fetch_x_list_twitterapi(
             has_art = _has_x_article_twitterapi(t)
             art_obj = t.get("article") if isinstance(t.get("article"), dict) else None
             art_title = (art_obj.get("title") or "").strip() if art_obj else ""
-            art_has_blocks = bool(art_obj and (art_obj.get("contents") or (isinstance(art_obj.get("contentState"), dict) and art_obj["contentState"].get("blocks"))))
+            art_cs = art_obj.get("contentState") if isinstance(art_obj, dict) else None
+            if not isinstance(art_cs, dict) and isinstance(art_obj, dict):
+                art_cs = art_obj.get("content_state")
+            art_has_blocks = bool(art_obj and (art_obj.get("contents") or (isinstance(art_cs, dict) and art_cs.get("blocks"))))
             _, initial_full = _extract_article_text_twitterapi(art_obj) if art_has_blocks else ("", "")
 
             formatted_text = _format_tweet_text_twitterapi(t)
@@ -669,6 +680,7 @@ def _fetch_x_list_twitterapi(
 
             row_obj = {
                 "id": int(t_id) if t_id.isdigit() else t_id,
+                "conversation_id": str(t.get("conversationId") or t_id).strip(),
                 "handle": handle,
                 "name": (author.get("name") or handle).strip(),
                 "bio": (author.get("description") or "").replace("\n", " ").strip()[:80],
@@ -706,7 +718,10 @@ def _fetch_x_list_twitterapi(
     candidates: list[dict] = []
     for handle_rows in by_author.values():
         candidates.extend(handle_rows)
-    rows, funnel_drops = _apply_quality_funnel(candidates, per_builder_cap=PER_BUILDER_CAP)
+    rows, funnel_drops = _apply_quality_funnel(
+        candidates,
+        per_builder_cap=(PER_BUILDER_CAP if per_builder_cap is None else per_builder_cap),
+    )
     dropped_low_signal = funnel_drops["dropped_low_signal"]
     dropped_cluster = funnel_drops["dropped_cluster"]
     dropped_cap = funnel_drops["dropped_cap"]
@@ -748,7 +763,12 @@ def _fetch_x_list_twitterapi(
 
             def _fetch_replies_limited(row_obj: dict):
                 with twitter_sem:
-                    return _fetch_tweet_top_replies(str(row_obj["id"]), row_obj["handle"], api_key)
+                    return _fetch_tweet_top_replies(
+                        str(row_obj["id"]),
+                        row_obj["handle"],
+                        api_key,
+                        conversation_id=str(row_obj.get("conversation_id") or row_obj["id"]),
+                    )
 
             def _fetch_ext_blog(ext_u: str):
                 return fetch_article_text(ext_u, 10, _EXT_BLOG_EXCERPT_CHARS, 180)
@@ -828,6 +848,7 @@ def _fetch_x_list(
     *,
     ledger_x_ids: set | None = None,
     enrich_details: bool = True,
+    per_builder_cap: int | None = None,
 ) -> tuple[list, dict]:
     """通过 twitterapi.io 抓取自建 X List 过去 WINDOW_H 小时推文。"""
     api_key = (os.getenv("TWITTERAPI_IO_KEY") or "").strip()
@@ -835,12 +856,17 @@ def _fetch_x_list(
         raise RuntimeError(
             "未配置 TWITTERAPI_IO_KEY：请在环境变量、.env 或 LaunchAgent plist 中填入 TWITTERAPI_IO_KEY"
         )
+    kwargs: dict[str, Any] = {
+        "api_key": api_key,
+        "ledger_x_ids": ledger_x_ids,
+        "enrich_details": enrich_details,
+    }
+    if per_builder_cap is not None:
+        kwargs["per_builder_cap"] = per_builder_cap
     return _fetch_x_list_twitterapi(
         list_id,
         sent_before,
-        api_key=api_key,
-        ledger_x_ids=ledger_x_ids,
-        enrich_details=enrich_details,
+        **kwargs,
     )
 
 
@@ -1051,6 +1077,7 @@ def run_raw_fetch() -> int:
             sent_before,
             ledger_x_ids=None,
             enrich_details=True,
+            per_builder_cap=PER_BUILDER_CAP + 2,
         )
     except Exception as e:
         safe_err = redact_secrets(str(e))
@@ -1058,6 +1085,12 @@ def run_raw_fetch() -> int:
         print(f"拉取 X List 失败：{safe_err}")
         write_log("FAIL", f"X List 拉取失败，未发送：{safe_err}")
         return 1
+
+    if len(rows) == 0:
+        RAW_CACHE.unlink(missing_ok=True)
+        print("=== NO_TWEETS ===")
+        write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
+        return 0
 
     now_local = datetime.now()
     stats_serial = dict(stats)
@@ -1075,11 +1108,6 @@ def run_raw_fetch() -> int:
         },
         indent=2,
     )
-
-    if len(rows) == 0:
-        print("=== NO_TWEETS ===")
-        write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
-        return 0
 
     print(f"=== RAW_FETCH_OK === builder {stats['builders']} 位 / 推文 {len(rows)} 条（X List 直连）")
     return 0
@@ -1133,11 +1161,26 @@ def run_render() -> int:
         filtered_rows.append(r)
     filtered_rows.sort(key=_discussion_rank)
 
+    capped_rows: list[dict] = []
+    author_cnt: dict[str, int] = {}
+    dropped_cap_extra = 0
+    for r in filtered_rows:
+        hl = str(r.get("handle") or "").strip().lower()
+        if author_cnt.get(hl, 0) >= PER_BUILDER_CAP:
+            dropped_cap_extra += 1
+            continue
+        author_cnt[hl] = author_cnt.get(hl, 0) + 1
+        capped_rows.append(r)
+
     stats = dict(cache_data["stats"])
     stats["dropped_dup"] = int(stats.get("dropped_dup", 0)) + dropped_extra
-    stats["builders"] = len({r.get("handle") for r in filtered_rows if r.get("handle")})
+    stats["dropped_cap"] = int(stats.get("dropped_cap", 0)) + dropped_cap_extra
+    stats["builders"] = len({str(r.get("handle") or "").lower() for r in capped_rows if r.get("handle")})
+    stats["enriched_articles"] = sum(1 for r in capped_rows if r.get("has_article") and r.get("article_full_text"))
+    stats["enriched_blogs"] = sum(len(r.get("ext_excerpts") or []) for r in capped_rows)
+    stats["enriched_replies"] = sum(1 for r in capped_rows if r.get("top_replies"))
 
-    context, metrics = _assemble_context_and_metrics(filtered_rows, stats)
+    context, metrics = _assemble_context_and_metrics(capped_rows, stats)
     return _emit_fetch_success(context, metrics)
 
 
@@ -1151,7 +1194,7 @@ def run_test_list() -> int:
         print("ERROR: 未检测到有效的 X_LIST_ID（请在环境变量或 LaunchAgent plist 中设置）", file=sys.stderr)
         return 2
     if not _proxy_ok():
-        print(f"ERROR: 代理不可用：{_PROXY}", file=sys.stderr)
+        print(f"ERROR: 代理不可用：{redact_secrets(_PROXY)}", file=sys.stderr)
         return 2
 
     rows, stats = _fetch_x_list(list_id, set(), enrich_details=False)

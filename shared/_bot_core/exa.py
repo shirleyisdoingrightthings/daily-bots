@@ -14,6 +14,7 @@ import requests
 
 from _bot_core import bu_attr
 from _bot_core.network import remaining_timeout
+from _bot_core.runtime import redact_secrets
 
 EXA_API_BASE = "https://api.exa.ai"
 EXA_ALLOWED_EFFORTS = ("minimal", "low", "medium", "high")
@@ -283,7 +284,7 @@ def _exa_request(
                 px_next = proxy_cands[cur_idx]
                 cur_sess = _get_thread_session(direct=(px_next is None), proxy_url=px_next)
                 wait_s = 1.5 * (attempt + 1)
-                via = px_next or "直连"
+                via = redact_secrets(px_next) if px_next else "直连"
                 stage = "建连/握手阶段异常" if (attempt >= retries and is_pre_send) else "连接异常"
                 print(
                     f"[WARN] {op_name} 第 {attempt + 1} 次{stage} ({type(exc).__name__})，"
@@ -292,10 +293,10 @@ def _exa_request(
                 )
                 time_mod.sleep(remaining_timeout(wait_s))
                 continue
-            print(f"[WARN] {op_name} 请求失败（已重试 {attempt} 次）: {exc}", file=sys.stderr)
+            print(f"[WARN] {op_name} 请求失败（已重试 {attempt} 次）: {redact_secrets(str(exc))}", file=sys.stderr)
             return None
         except Exception as exc:
-            print(f"[WARN] {op_name} 请求异常: {exc}", file=sys.stderr)
+            print(f"[WARN] {op_name} 请求异常: {redact_secrets(str(exc))}", file=sys.stderr)
             return None
 
         code = resp.status_code
@@ -338,7 +339,7 @@ def _exa_request(
         return None
 
     if last_exc:
-        print(f"[WARN] {op_name} 最终失败: {last_exc}", file=sys.stderr)
+        print(f"[WARN] {op_name} 最终失败: {redact_secrets(str(last_exc))}", file=sys.stderr)
     return None
 
 

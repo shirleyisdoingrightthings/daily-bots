@@ -57,6 +57,8 @@ def send_cards(webhook, pages, secret, send_card, pause, rejected):
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         state = {}
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"投递状态文件 {path.name} 已损坏，请核对飞书群内记录后清理该文件再恢复: {exc}") from None
     if state.get("date") != today:
         state = {"date": today, "parts": {}}
     fingerprint = hashlib.sha256(json.dumps([webhook, pages], ensure_ascii=False).encode("utf-8")).hexdigest()

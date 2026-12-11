@@ -192,3 +192,46 @@ test("old data never appears under a pending or failed ticker after rapid switch
   assert.match(app.el("status-overlay").textContent, /暂未获取到 empty/);
   assert.ok(app.series.every(s => !s.data.length));
 });
+
+test("OKX 1D uses first intraday candle open instead of prevCloseMap.lastClose and merges daily CG bars", async () => {
+  const app = mount([coin("BTC")], {
+    fetch: async url => {
+      if (url.includes("candles") && url.includes("bar=1D")) {
+        return ok({ data: [[ms - 86400000, "90", "105", "88", "100", "10"]] });
+      }
+      if (url.includes("candles") && url.includes("bar=15m")) {
+        return ok({ data: [
+          [ms, "112", "125", "111", "121", "5"],
+          [ms - 3600000, "110", "115", "109", "112", "4"],
+        ] });
+      }
+      return { ok: false };
+    }
+  });
+  await flush();
+  assert.equal(app.el("hdr-price").textContent, "100.00");
+  app.click("range-bar", "1D");
+  await flush();
+  assert.equal(app.el("hdr-price").textContent, "121.00");
+  assert.equal(app.el("hdr-chg").textContent, "+10.00%");
+
+  const cgApp = mount([coin("BTC")], {
+    fetch: async url => {
+      if (url.includes("coingecko") && url.includes("days=180")) {
+        return ok([
+          [ms, 10, 12, 9, 11],
+          [ms + 3600000, 11, 15, 8, 14],
+        ]);
+      }
+      return { ok: false };
+    }
+  });
+  await flush();
+  cgApp.click("range-bar", "K线");
+  const kBars = cgApp.series.at(-1).data;
+  assert.equal(kBars.length, 1);
+  assert.equal(kBars[0].open, 10);
+  assert.equal(kBars[0].high, 15);
+  assert.equal(kBars[0].low, 8);
+  assert.equal(kBars[0].close, 14);
+});

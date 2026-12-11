@@ -40,13 +40,13 @@
           "NASDAQ:IXIC": ["us.IXIC"],
           "FOREXCOM:DJI": ["us.DJI"],
           "DJ:DJI": ["us.DJI"],
-          "TVC:RUT": ["usIWM.N"],
+          "TVC:RUT": ["usIWM.N", "usIWM.AM"],
           "NASDAQ:SOX": ["usSOXX.OQ"],
-          "AMEX:HYG": ["usHYG.N"],
+          "AMEX:HYG": ["usHYG.N", "usHYG.AM"],
           "TVC:US10Y": ["usTLT.OQ"],
-          "TVC:VIX": ["usVIXY.N"],
-          "TVC:DXY": ["usUUP.N"],
-          "TVC:UKOIL": ["usBNO.N"]
+          "TVC:VIX": ["usVIXY.N", "usVIXY.AM"],
+          "TVC:DXY": ["usUUP.N", "usUUP.AM"],
+          "TVC:UKOIL": ["usBNO.N", "usBNO.AM"]
         };
         if (Object.prototype.hasOwnProperty.call(special, clean)) return special[clean];
         if (!/^(?:(?:NASDAQ|NYSE|AMEX|NYSEARCA|BATS):)?[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,3})?$/.test(clean)) return [];
@@ -54,7 +54,8 @@
         if (clean.includes(":")) [exch, code] = clean.split(":");
         code = code.toUpperCase();
         if (exch === "NASDAQ") return [`us${code}.OQ`, `us${code}.N`];
-        if (exch === "NYSE" || exch === "AMEX" || exch === "NYSEARCA" || exch === "BATS") return [`us${code}.N`, `us${code}.OQ`];
+        if (exch === "NYSE" || exch === "BATS") return [`us${code}.N`, `us${code}.OQ`];
+        if (exch === "AMEX" || exch === "NYSEARCA") return [`us${code}.N`, `us${code}.AM`, `us${code}.OQ`];
         return [`us${code}.OQ`, `us${code}.N`];
       }
 
@@ -70,9 +71,9 @@
             { label: "标普 500", sym: ".SPX", kind: "us", candidates: ["us.INX"] },
             { label: "纳斯达克", sym: ".IXIC", kind: "us", candidates: ["us.IXIC"] },
             { label: "道琼斯", sym: ".DJI", kind: "us", candidates: ["us.DJI"] },
-            { label: "罗素 2000 (IWM)", sym: "IWM", kind: "us", candidates: ["usIWM.N"] },
+            { label: "罗素 2000 (IWM)", sym: "IWM", kind: "us", candidates: ["usIWM.N", "usIWM.AM"] },
             { label: "半导体 (SOXX)", sym: "SOXX", kind: "us", candidates: ["usSOXX.OQ"] },
-            { label: "高收益债 (HYG)", sym: "HYG", kind: "us", candidates: ["usHYG.N"] }
+            { label: "高收益债 (HYG)", sym: "HYG", kind: "us", candidates: ["usHYG.N", "usHYG.AM"] }
           ]
         },
         {
@@ -80,10 +81,10 @@
           label: "🌍 利率与大宗",
           items: [
             { label: "伦敦金 (XAU)", sym: "XAU", kind: "okx", okx: "XAUT-USDT", cg: "tether-gold", unitPrefix: "$" },
-            { label: "布伦特原油 (BNO)", sym: "BNO", kind: "us", candidates: ["usBNO.N"] },
+            { label: "布伦特原油 (BNO)", sym: "BNO", kind: "us", candidates: ["usBNO.N", "usBNO.AM"] },
             { label: "20Y 美债 (TLT)", sym: "TLT", kind: "us", candidates: ["usTLT.OQ"] },
-            { label: "美元指数 (UUP)", sym: "UUP", kind: "us", candidates: ["usUUP.N"] },
-            { label: "VIX 波动率 (VIXY)", sym: "VIXY", kind: "us", candidates: ["usVIXY.N"] }
+            { label: "美元指数 (UUP)", sym: "UUP", kind: "us", candidates: ["usUUP.N", "usUUP.AM"] },
+            { label: "VIX 波动率 (VIXY)", sym: "VIXY", kind: "us", candidates: ["usVIXY.N", "usVIXY.AM"] }
           ]
         },
         {

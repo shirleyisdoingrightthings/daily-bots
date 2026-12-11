@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -79,6 +80,7 @@ class TestStockReportEarlySkip(unittest.TestCase):
                  patch.object(self.stock_mod, "write_log", write_log_mock), \
                  patch.object(self.stock_mod, "fetch_rss", fail_fast), \
                  patch.object(self.stock_mod, "exa_agent_verify_catalysts", fail_fast), \
+                 patch.dict(os.environ, {"FORCE_RUN": ""}), \
                  contextlib.redirect_stdout(stdout_buf):
                 rc = self.stock_mod.run_fetch()
 

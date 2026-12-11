@@ -275,7 +275,7 @@ def filter_report_sections(
             return _filter_by_sections(
                 raw,
                 keep_title_only=True,
-                predicate=lambda h: (h.startswith("🚀") or h.startswith("🔁") or "GitHub" in h or "熟面孔" in h),
+                predicate=lambda h: (h.startswith("🚀") or h.startswith("🔁") or "GitHub" in h or "熟面孔" in h or "持续霸榜" in h),
             )
         return _filter_by_sections(
             raw,
@@ -283,7 +283,7 @@ def filter_report_sections(
             predicate=lambda h: (
                 h.startswith("🚀")
                 or "GitHub" in h
-                or (include_familiar and (h.startswith("🔁") or "熟面孔" in h))
+                or (include_familiar and (h.startswith("🔁") or "熟面孔" in h or "持续霸榜" in h))
             ),
         )
 
@@ -737,6 +737,20 @@ def _extract_openai_rest_usage(
     }
 
 
+def split_agent_cmd(agent_cmd: str) -> list[str]:
+    """Split BOT_AGENT_CMD safely across POSIX and Windows paths."""
+    posix = os.name != "nt"
+    tokens = shlex.split(agent_cmd, posix=posix)
+    if posix:
+        return tokens
+    cleaned: list[str] = []
+    for tok in tokens:
+        if len(tok) >= 2 and ((tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")):
+            tok = tok[1:-1]
+        cleaned.append(tok)
+    return cleaned
+
+
 def format_agent_cmd_label(argv: list[str]) -> str:
     """提取 Agent CLI 可执行文件名与可选 --model/-m 标识，绝不暴露路径或提示词内容。"""
     if not argv:
@@ -787,7 +801,7 @@ def draft_with_backend(
 
     if agent_cmd:
         try:
-            argv = shlex.split(agent_cmd)
+            argv = split_agent_cmd(agent_cmd)
         except ValueError as exc:
             raise RuntimeError(f"BOT_AGENT_CMD 语法无效: {exc}") from None
         if not argv:
@@ -807,16 +821,23 @@ def draft_with_backend(
         uses_placeholder = any("{prompt}" in tok for tok in argv)
         run_argv = [tok.replace("{prompt}", combined) for tok in argv] if uses_placeholder else argv
         stdin_payload = "" if uses_placeholder else combined
-        proc = subprocess.run(
-            run_argv,
-            input=stdin_payload,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=resolved_timeout,
-            env=env,
-        )
+        try:
+            proc = subprocess.run(
+                run_argv,
+                input=stdin_payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=resolved_timeout,
+                env=env,
+            )
+        except FileNotFoundError:
+            raise RuntimeError(f"找不到 BOT_AGENT_CMD 可执行文件: {argv[0]}") from None
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"BOT_AGENT_CMD 执行超时 ({resolved_timeout}s): {format_agent_cmd_label(argv)}") from None
+        except OSError as exc:
+            raise RuntimeError(f"BOT_AGENT_CMD 启动失败: {redact_secrets(str(exc))}") from None
         if proc.returncode != 0:
             err_tail = redact_secrets((proc.stderr or proc.stdout or "").strip()[-240:])
             raise RuntimeError(f"BOT_AGENT_CMD 执行失败 (rc={proc.returncode}): {err_tail}")
@@ -1109,7 +1130,7 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
     if agent_cmd or composite_cmd:
         if agent_cmd:
             try:
-                argv = shlex.split(agent_cmd)
+                argv = split_agent_cmd(agent_cmd)
             except ValueError as exc:
                 print(f"  {_tag('FAIL')} BOT_AGENT_CMD 语法无效: {redact_secrets(str(exc))}")
                 hard_fail = True
@@ -1121,7 +1142,7 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
                 hard_fail = True
         if composite_cmd:
             try:
-                comp_argv = shlex.split(composite_cmd)
+                comp_argv = split_agent_cmd(composite_cmd)
             except ValueError as exc:
                 print(f"  {_tag('FAIL')} BOT_AGENT_CMD_COMPOSITE 语法无效: {redact_secrets(str(exc))}")
                 hard_fail = True
