@@ -670,6 +670,107 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         mock_cls.assert_called_once()
         self.assertIn("MA20=", detail["text"])
 
+    def test_loser_sector_hides_positive_lead_stock_and_shows_negative_reference(self):
+        import market_context_cn as mcn
+
+        pos_lines = "\n".join(mcn._format_sector_block(
+            "领跌 Top 3",
+            [{"name": "半导体", "pct": -2.3, "up": 2, "down": 18, "lead_stock": {"name": "逆势妖股", "pct": 20.0}}],
+            is_gainer=False,
+        ))
+        self.assertNotIn("领涨股", pos_lines)
+        self.assertNotIn("逆势妖股", pos_lines)
+
+        neg_lines = "\n".join(mcn._format_sector_block(
+            "领跌 Top 3",
+            [{"name": "光伏", "pct": -3.1, "up": 1, "down": 19, "lead_stock": {"name": "权重龙头", "pct": -9.5}}],
+            is_gainer=False,
+        ))
+        self.assertIn("领跌参考股 权重龙头 (-9.50%)", neg_lines)
+
+    def test_run_send_premarket_fails_closed_when_session_meta_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            logs = tdir / "logs"
+            logs.mkdir()
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            (logs / "fetch_meta.json").write_text(
+                json.dumps({"metrics": {"session": "close"}, "fetch_date": today_str}),
+                encoding="utf-8",
+            )
+            (logs / "report_cn_premarket.txt").write_text(
+                f"<b>🌅 🇨🇳 A股开盘前瞻 · {today_str}</b>\n盘前正文",
+                encoding="utf-8",
+            )
+            log_mock = Mock()
+            with patch.object(asr, "BASE", tdir), \
+                 patch.object(asr, "LOG_FILE", logs / "run.log"), \
+                 patch.object(asr, "JSONL_FILE", logs / "run.jsonl"), \
+                 patch.object(asr, "FETCH_META", logs / "fetch_meta.json"), \
+                 patch.object(asr, "write_log", log_mock), \
+                 patch.dict(os.environ, {"FORCE_RUN": "", "FEISHU_WEBHOOK_CN": "https://example.test/hook"}, clear=False):
+                rc = asr.run_send("premarket")
+        self.assertEqual(rc, 1)
+        self.assertIn("缺少今日 premarket fetch 元数据", log_mock.call_args.args[1])
+
+    def test_telegraph_keeps_tier0_cap_and_backfills_only_when_under_limit(self):
+        ts_ok = int(datetime(2026, 12, 7, 8, 30).timestamp())
+        tier0_items = [
+            {"display_time": ts_ok + i, "content_text": f"【央行重磅第 {i:02d} 条】央行开展逆回购操作维护市场流动性合理充裕与稳增长"}
+            for i in range(14)
+        ]
+        normal_items = [
+            {"display_time": ts_ok + 20 + i, "content_text": f"【上市公司动态第 {i:02d} 条】某制造业公司公告收到大额订单并扩大产能规模"}
+            for i in range(4)
+        ]
+
+        def _make_get(payload):
+            def _get(url, **kwargs):
+                if "zhibo.sina.com.cn" in url:
+                    raise RuntimeError("sina down")
+                return Mock(json=lambda: {"data": {"items": payload}})
+            return _get
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=_make_get(tier0_items + normal_items)):
+            capped = asr.fetch_sina_telegraph(limit=15, session_mode="premarket", now_dt=datetime(2026, 12, 7, 9, 10))
+        self.assertEqual(len(capped), 15)
+        self.assertEqual(sum("★政策/宏观" in x for x in capped), 12)
+
+        with patch.object(asr.DIRECT_SESSION, "get", side_effect=_make_get(tier0_items)):
+            backfilled = asr.fetch_sina_telegraph(limit=15, session_mode="premarket", now_dt=datetime(2026, 12, 7, 9, 10))
+        self.assertEqual(len(backfilled), 14)
+
+    def test_quant_calibration_gap_cap_and_cls_invalid_close_skip(self):
+        rows = [
+            {"date": "2026-11-01", "close": 100.0, "signal": "🟢 顺势做多"},
+            {"date": "2026-11-20", "close": 110.0, "signal": "🟢 顺势做多"},
+            {"date": "2026-11-21", "close": 121.0, "signal": "🟢 顺势做多"},
+        ]
+        cal = qu.compute_signal_calibration(rows, id_field="date", close_field="close")
+        self.assertEqual([round(x, 4) for x in cal["t1"]["green"]], [10.0])
+
+        long_rows = [
+            {"date": "2026-09-01", "close": 100.0, "signal": "🟢"},
+            {"date": "2026-09-10", "close": 101.0, "signal": "🟢"},
+            {"date": "2026-09-20", "close": 102.0, "signal": "🟢"},
+            {"date": "2026-10-01", "close": 103.0, "signal": "🟢"},
+            {"date": "2026-10-10", "close": 104.0, "signal": "🟢"},
+            {"date": "2026-10-20", "close": 120.0, "signal": "🟢"},
+        ]
+        cal_long = qu.compute_signal_calibration(long_rows, id_field="date", close_field="close")
+        self.assertEqual(cal_long["t5"]["green"], [])
+
+        resp = Mock()
+        resp.json.return_value = {"data": [
+            {"secu_code": "sh000001", "date": "20261201", "open_px": "3400", "close_px": "N/A", "high_px": "3410", "low_px": "3390"},
+            {"secu_code": "sh000001", "date": "20261202", "open_px": "3410", "close_px": "3420", "high_px": "3430", "low_px": "3400"},
+        ]}
+        sess = Mock()
+        sess.get.return_value = resp
+        bars = qu.fetch_cls_kline_bars("sh000001", session=sess)
+        self.assertEqual(len(bars), 1)
+        self.assertEqual(bars[0][0], "2026-12-02")
+
 
 if __name__ == "__main__":
     unittest.main()

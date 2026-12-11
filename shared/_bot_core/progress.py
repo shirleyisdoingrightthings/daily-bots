@@ -232,6 +232,7 @@ class HurdleProgress:
 
         self.hurdle_centers, self.flag_col, self.track_width = _track_geometry(len(self.stages))
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._drawn_lines = 0
@@ -441,17 +442,18 @@ class HurdleProgress:
     def _emit_frame(self, lines: list[str]) -> None:
         if not self.animate:
             return
-        buf: list[str] = []
-        if not self._cursor_hidden:
-            buf.append("\x1b[?25l")
-            self._cursor_hidden = True
-        if self._drawn_lines > 0:
-            buf.append(f"\x1b[{self._drawn_lines}A")
-        for ln in lines:
-            buf.append(f"\x1b[2K{ln}\n")
-        self.stream.write("".join(buf))
-        self.stream.flush()
-        self._drawn_lines = len(lines)
+        with self._io_lock:
+            buf: list[str] = []
+            if not self._cursor_hidden:
+                buf.append("\x1b[?25l")
+                self._cursor_hidden = True
+            if self._drawn_lines > 0:
+                buf.append(f"\x1b[{self._drawn_lines}A")
+            for ln in lines:
+                buf.append(f"\x1b[2K{ln}\n")
+            self.stream.write("".join(buf))
+            self.stream.flush()
+            self._drawn_lines = len(lines)
 
     def _ticker_loop(self) -> None:
         interval = 1.0 / self.fps
@@ -552,26 +554,27 @@ class HurdleProgress:
             return
 
         if self.animate:
-            try:
-                final_lines = self.render_final(usage=usage, backend=backend, failed=failed, now=now)
-                buf: list[str] = []
-                if self._drawn_lines > 0:
-                    buf.append(f"\x1b[{self._drawn_lines}A")
-                for ln in final_lines:
-                    buf.append(f"\x1b[2K{ln}\n")
-                extra = self._drawn_lines - len(final_lines)
-                if extra > 0:
-                    for _ in range(extra):
-                        buf.append("\x1b[2K\n")
-                    buf.append(f"\x1b[{extra}A")
-                self.stream.write("".join(buf))
-                self.stream.flush()
-            finally:
-                if self._cursor_hidden:
-                    self.stream.write("\x1b[?25h")
+            with self._io_lock:
+                try:
+                    final_lines = self.render_final(usage=usage, backend=backend, failed=failed, now=now)
+                    buf: list[str] = []
+                    if self._drawn_lines > 0:
+                        buf.append(f"\x1b[{self._drawn_lines}A")
+                    for ln in final_lines:
+                        buf.append(f"\x1b[2K{ln}\n")
+                    extra = self._drawn_lines - len(final_lines)
+                    if extra > 0:
+                        for _ in range(extra):
+                            buf.append("\x1b[2K\n")
+                        buf.append(f"\x1b[{extra}A")
+                    self.stream.write("".join(buf))
                     self.stream.flush()
-                    self._cursor_hidden = False
-                self._drawn_lines = 0
+                finally:
+                    if self._cursor_hidden:
+                        self.stream.write("\x1b[?25h")
+                        self.stream.flush()
+                        self._cursor_hidden = False
+                    self._drawn_lines = 0
             return
 
         # Plain / non-TTY fallback: one clean summary line with no ANSI escapes

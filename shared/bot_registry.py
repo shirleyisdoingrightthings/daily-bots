@@ -179,7 +179,7 @@ def load_jsonl_rows(jsonl_path: Path | str) -> list[dict]:
                 for key in ("notion_ok", "notion_err", "notion_url"):
                     row[key] = result.get(key)
             elif (not isinstance(attempt, str) or not isinstance(started, (int, float))
-                  or not 0 < started <= now or now - started >= 30 * 60):
+                  or not 0 < started <= now + 60 or now - started >= 30 * 60):
                 # A worker killed before logging (or an optimistic legacy row)
                 # has no confirmed result. Reconcile can replay the local archive.
                 row.update(notion_ok=False, notion_err="后台归档缺少完成记录")

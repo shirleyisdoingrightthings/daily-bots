@@ -449,15 +449,44 @@ def fetch_hn_top8(
         default=None,
         on_error=lambda t, exc: print(f"[sources] HN API 请求异常 ({t[0]}): {exc}", file=sys.stderr),
     )
+    top_ids_list: list[str] = []
+    best_ids_list: list[str] = []
     for (k, _u, _to), data in zip(api_tasks, api_results):
         if data is None:
             continue
         if k == "top" and isinstance(data, list):
-            top_ids = {str(x) for x in data[:25]}
+            top_ids_list = [str(x) for x in data[:25]]
+            top_ids = set(top_ids_list)
         elif k == "best" and isinstance(data, list):
-            best_ids = {str(x) for x in data[:25]}
+            best_ids_list = [str(x) for x in data[:25]]
+            best_ids = set(best_ids_list)
         elif isinstance(data, dict):
             algolia_hits.extend(data.get("hits") or [])
+
+    if not algolia_hits and (top_ids_list or best_ids_list):
+        fallback_ids: list[str] = []
+        for oid in best_ids_list[:12] + top_ids_list[:12]:
+            if oid not in fallback_ids:
+                fallback_ids.append(oid)
+        fb_items = parallel_map(
+            lambda oid: _get_json(f"https://hacker-news.firebaseio.com/v0/item/{oid}.json", 6),
+            fallback_ids[:20],
+            max_workers=6,
+            total_timeout=15,
+            default=None,
+        )
+        for item_obj in fb_items:
+            if not isinstance(item_obj, dict) or item_obj.get("type") not in (None, "story"):
+                continue
+            algolia_hits.append({
+                "objectID": str(item_obj.get("id") or ""),
+                "title": item_obj.get("title") or "",
+                "url": item_obj.get("url") or "",
+                "points": item_obj.get("score") or 0,
+                "num_comments": item_obj.get("descendants") or 0,
+                "author": item_obj.get("by") or "",
+                "created_at_i": item_obj.get("time") or 0,
+            })
 
     by_id: dict[str, dict[str, Any]] = {}
     for h in algolia_hits:

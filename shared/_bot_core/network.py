@@ -113,7 +113,13 @@ def parallel_map(
     if not items_list:
         return []
     workers = max(1, min(int(max_workers), len(items_list)))
+    outer_dl = getattr(_THREAD_LOCAL, "deadline", None)
     budget = remaining_timeout(total_timeout)
+    if outer_dl is not None and budget is not None:
+        outer_rem = outer_dl - time.monotonic()
+        reserve = min(1.5, max(0.2, outer_rem * 0.15))
+        if outer_rem > reserve:
+            budget = min(budget, outer_rem - reserve)
     deadline = None if budget is None else time.monotonic() + budget
 
     def run_item(item):

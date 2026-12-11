@@ -123,3 +123,93 @@ class TestPublicArticleTransport(unittest.TestCase):
             )) as send:
                 self.assertEqual(network.fetch_article_text("https://source.example.org"), "")
                 self.assertEqual(send.call_count, calls)
+
+
+class TestSecurityRedactionAndParallelBudget(unittest.TestCase):
+    def test_proxy_credentials_redacted_across_bots_and_exa(self):
+        import importlib.util
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from _bot_core import exa
+
+        repo_root = Path(__file__).resolve().parents[2]
+        raw_proxy = "http://user1:s3cr3tPass@127.0.0.1:7890"
+
+        def _load(name: str, bot_dir: Path, fname: str):
+            added = False
+            if str(bot_dir) not in sys.path:
+                sys.path.insert(0, str(bot_dir))
+                added = True
+            try:
+                spec = importlib.util.spec_from_file_location(name, str(bot_dir / fname))
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[name] = mod
+                spec.loader.exec_module(mod)
+                return mod
+            finally:
+                if added and str(bot_dir) in sys.path:
+                    sys.path.remove(str(bot_dir))
+
+        daily_mod = _load("test_wb_daily_report", repo_root / "AI Daily News Bot", "daily_report.py")
+        out_daily = io.StringIO()
+        with patch.object(daily_mod, "_PROXY", raw_proxy), \
+             patch.object(daily_mod, "_proxy_ok", return_value=False), \
+             patch.object(daily_mod, "already_ran_today", return_value=False), \
+             patch.dict(os.environ, {"FORCE_RUN": ""}, clear=False), \
+             redirect_stdout(out_daily):
+            rc_daily = daily_mod.run_fetch()
+        self.assertEqual(rc_daily, 0)
+        self.assertIn("=== SKIP_PROXY ===", out_daily.getvalue())
+        self.assertIn("***:***@127.0.0.1:7890", out_daily.getvalue())
+        self.assertNotIn("s3cr3tPass", out_daily.getvalue())
+
+        builder_mod = _load("test_wb_builder_report", repo_root / "ai-builder-bot", "builder_report.py")
+        err_builder = io.StringIO()
+        with patch.object(builder_mod, "_load_plist_env_if_needed"), \
+             patch.object(builder_mod, "_PROXY", raw_proxy), \
+             patch.object(builder_mod, "_proxy_ok", return_value=False), \
+             patch.dict(os.environ, {"X_LIST_ID": "123456"}, clear=False), \
+             redirect_stderr(err_builder):
+            rc_builder = builder_mod.run_test_list()
+        self.assertEqual(rc_builder, 2)
+        self.assertIn("***:***@127.0.0.1:7890", err_builder.getvalue())
+        self.assertNotIn("s3cr3tPass", err_builder.getvalue())
+
+        fake_sess = MagicMock()
+        fake_sess.request.side_effect = requests.exceptions.SSLError(f"handshake failed via {raw_proxy}")
+        err_exa = io.StringIO()
+        with patch.object(exa, "_resolve_exa_proxy_candidates", return_value=[raw_proxy, None]), \
+             patch.object(exa, "_get_thread_session", return_value=fake_sess), \
+             patch("time.sleep"), \
+             redirect_stderr(err_exa):
+            res = exa._exa_request(
+                "POST",
+                "https://api.exa.ai/search",
+                headers={"x-api-key": "k"},
+                json_body={"query": "test"},
+                retries=1,
+                connect_retries=1,
+                op_name="Exa测试",
+            )
+        self.assertIsNone(res)
+        self.assertIn("***:***@127.0.0.1:7890", err_exa.getvalue())
+        self.assertNotIn("s3cr3tPass", err_exa.getvalue())
+
+    def test_nested_parallel_map_reserves_outer_deadline_buffer(self):
+        inner_budgets = network.parallel_map(
+            lambda _: network.parallel_map(
+                lambda __: network.remaining_timeout(10.0),
+                [1],
+                max_workers=1,
+                total_timeout=10.0,
+                default=None,
+            )[0],
+            [1],
+            max_workers=1,
+            total_timeout=4.0,
+            default=None,
+        )
+        self.assertEqual(len(inner_budgets), 1)
+        self.assertIsNotNone(inner_budgets[0])
+        self.assertLess(inner_budgets[0], 3.9)

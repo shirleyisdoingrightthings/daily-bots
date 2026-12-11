@@ -136,6 +136,7 @@ TLDR_SLUGS = ["ai", "tech"]
 TLDR_WINDOW_H = 48
 TLDR_MAX_PER_ISSUE = 12
 _TLDR_ART_RE = re.compile(r"(?is)<article[^>]*>(.*?)</article>")
+_TLDR_TITLE_LINK_RE = re.compile(r'(?is)<a\b[^>]*?href="([^"]+)"[^>]*>\s*<h3[^>]*>(.*?)</h3>')
 _TLDR_HREF_RE = re.compile(r'(?is)href="([^"]+)"')
 _TLDR_H3_RE = re.compile(r"(?is)<h3[^>]*>(.*?)</h3>")
 _TLDR_READ_TIME_RE = re.compile(
@@ -179,7 +180,7 @@ def _fetch_tldr_page(page_url: str, retries: int = 2) -> str:
     last_exc = None
     for attempt in range(retries + 1):
         try:
-            resp = get_thread_session().get(page_url, headers={"User-Agent": _TLDR_UA}, timeout=30)
+            resp = get_thread_session().get(page_url, headers={"User-Agent": _TLDR_UA}, timeout=10)
             resp.raise_for_status()
             return resp.text
         except Exception as exc:
@@ -241,18 +242,23 @@ def fetch_tldr() -> list:
             continue
         n = 0
         for art in _TLDR_ART_RE.findall(page_html):
-            h3 = _TLDR_H3_RE.search(art)
-            href = _TLDR_HREF_RE.search(art)
-            if not (h3 and href):
-                continue
-            raw_title = _tldr_text(h3.group(1))
+            tl = _TLDR_TITLE_LINK_RE.search(art)
+            if tl:
+                raw_href, raw_h3_html = tl.group(1), tl.group(2)
+            else:
+                h3 = _TLDR_H3_RE.search(art)
+                href = _TLDR_HREF_RE.search(art)
+                if not (h3 and href):
+                    continue
+                raw_href, raw_h3_html = href.group(1), h3.group(1)
+            raw_title = _tldr_text(raw_h3_html)
             # 广告条目：标题里带 (Sponsor)
             if not raw_title or "(sponsor)" in raw_title.lower():
                 continue
             title = _strip_tldr_read_time(raw_title)
             if not title:
                 continue
-            link = _clean_tldr_link(href.group(1))
+            link = _clean_tldr_link(raw_href)
             if not link:
                 continue
             body = _tldr_text(art)
@@ -322,7 +328,7 @@ _LOW_VALUE_RE = re.compile(
 # ===== P2: 消息缓存（降级策略）=====
 # 飞书推送失败时把稿件存到 pending_messages.json，避免内容丢失。
 # 注意：**不做自动重发**——重发要判断"这稿子还是今天的吗"，跨天重发旧稿比丢一次
-# 更糟。当天补救由 health_check → claude_catchup 重走完整流程负责，缓存只作为
+# 更糟。当天补救由 run.py health / chain-health 重走完整流程负责，缓存只作为
 # 人工恢复的兜底副本。（2026-08 删除了定义后从未被调用的 flush_pending。）
 save_pending = make_pending_saver(CACHE_FILE)
 
@@ -442,7 +448,7 @@ def fetch_news() -> tuple:
         _run_source_task,
         fetch_tasks,
         max_workers=7,
-        total_timeout=35,
+        total_timeout=45,
         default=[],
     )
 
@@ -508,7 +514,7 @@ def run_fetch() -> int:
         return 0
 
     if not _proxy_ok():
-        print(f"=== SKIP_PROXY === {_PROXY}")
+        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
         return 0
 
     ai_context, rss_fetched, entry_count, zero_sources, source_stats, stale_sources = fetch_news()

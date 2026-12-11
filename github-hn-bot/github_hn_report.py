@@ -203,7 +203,13 @@ def _collect_raw_payload(
     }
 
 
-def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: datetime | None = None) -> int:
+def _render_from_payload(
+    payload: dict,
+    *,
+    ledger: dict | None = None,
+    today_ledger: dict | None = None,
+    now: datetime | None = None,
+) -> int:
     cur = now or datetime.now()
     today_str = f"{cur.year}年{cur.month}月{cur.day}日"
     since = str(payload.get("since") or "daily")
@@ -212,10 +218,21 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
     gh_err = str(payload.get("gh_err") or "")
     hn_err = str(payload.get("hn_err") or "")
 
+    ledger_was_none = ledger is None
     if ledger is None:
         ledger = load_daily_ledger(days=4, exclude_bot="🐙 GitHub & HN")
+    if today_ledger is not None:
+        today_only_ledger = today_ledger
+    elif ledger_was_none:
+        today_only_ledger = load_daily_ledger(
+            date_str=ledger.get("date"), days=1, exclude_bot="🐙 GitHub & HN"
+        )
+    else:
+        today_only_ledger = ledger
     today_ledger_urls = ledger["urls"]
     today_ledger_x_ids = ledger["x_status_ids"]
+    strict_today_urls = today_only_ledger["urls"]
+    strict_today_x_ids = today_only_ledger["x_status_ids"]
 
     repos = gh_data.get("repos") or []
     fresh_repos = gh_data.get("fresh_repos") if "fresh_repos" in gh_data else [r for r in repos if not r.get("prev_date")]
@@ -227,12 +244,23 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
         hn_u = item.get("hn_url") or ""
         m_x = X_POST_RE.search(ext_u)
         x_id_hit = bool(m_x and m_x.group(2) in today_ledger_x_ids)
-        item["in_today_ledger"] = (
-            bool(item.get("in_today_ledger"))
-            or (bool(ext_u) and url_key(ext_u) in today_ledger_urls)
-            or (bool(hn_u) and url_key(hn_u) in today_ledger_urls)
+        strict_x_hit = bool(m_x and m_x.group(2) in strict_today_x_ids)
+        uk_ext = url_key(ext_u) if ext_u else ""
+        uk_hn = url_key(hn_u) if hn_u else ""
+        in_strict_today = (
+            (bool(uk_ext) and uk_ext in strict_today_urls)
+            or (bool(uk_hn) and uk_hn in strict_today_urls)
+            or strict_x_hit
+        )
+        orig_in_today = bool(item.get("in_today_ledger"))
+        in_any_ledger = (
+            orig_in_today
+            or (bool(uk_ext) and uk_ext in today_ledger_urls)
+            or (bool(uk_hn) and uk_hn in today_ledger_urls)
             or x_id_hit
         )
+        item["in_today_ledger"] = in_any_ledger
+        item["in_strict_today_ledger"] = in_strict_today or orig_in_today
     ledger_overlap_cnt = sum(1 for it in raw_hn_items[:8] if it.get("in_today_ledger"))
     hn_items = raw_hn_items[:min(8 + ledger_overlap_cnt, 12)]
 
@@ -274,12 +302,16 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
     if fresh_repos:
         out.append("\n>>> 🆕 新上榜项目（场景定位放标题括号内，删除适用建议行；正文合并为 1–2 段自然整段讲透功能与个人 Build 姿势/劝退，禁用 bullet 与固定模板标签）")
         for r in fresh_repos:
-            in_ledger = url_key(r["url"]) in today_ledger_urls
+            rk = url_key(r["url"])
+            in_strict = rk in strict_today_urls
+            in_ledger = rk in today_ledger_urls
             tag_note = f"（来源：{r['source_tag']}）" if r.get("source_tag") else ""
-            status_str = (
-                "🔁 今日 09:00 前序 AI 日报已播（建议 1 句话简述并注明详见今日前序日报）"
-                if in_ledger else f"🆕 首次上榜{tag_note}"
-            )
+            if in_strict:
+                status_str = "🔁 今日 09:00 前序 AI 日报已播（建议 1 句话简述并注明详见今日前序日报）"
+            elif in_ledger:
+                status_str = "🔁 近 3 日前序 AI 日报已播（优先仅补充新进展，或 1 句话简述注明「详见近日 AI 日报」）"
+            else:
+                status_str = f"🆕 首次上榜{tag_note}"
             if in_ledger:
                 repeat_repos += 1
             out.append(f"\n[GitHub 新星 #{r['rank']}] {r['repo']}")
@@ -310,8 +342,11 @@ def _render_from_payload(payload: dict, *, ledger: dict | None = None, now: date
         if item.get("prev_date"):
             status_str = f"🔁 重复在榜（首次见于 {item['prev_date']} 推送）"
             repeat_hn += 1
-        elif item.get("in_today_ledger"):
+        elif item.get("in_strict_today_ledger"):
             status_str = "🔁 今日 09:00 前序 AI 日报已播（优先用下方备选新帖替换，或 1 句话简述注明「详见今日 AI 日报」）"
+            repeat_hn += 1
+        elif item.get("in_today_ledger"):
+            status_str = "🔁 近 3 日前序 AI 日报已播（优先用下方备选新帖替换，或 1 句话简述注明「详见近日 AI 日报」）"
             repeat_hn += 1
         else:
             status_str = "🆕 首次上榜"

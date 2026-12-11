@@ -215,6 +215,19 @@ WATCHLIST = ["NVDA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "AVGO",
 # (feed_url, limit)
 # 2026-11-26 量化审阅提纯：撤除充斥 Motley Fool / MarketBeat 荐股软文的 Nasdaq 双源，
 # 替换为经实测高信噪比的 CNBC Economy + WSJ US Business + 美联储官方 Press Releases：
+def _rss_source_label(url: str) -> str:
+    """Disambiguate multi-feed domains (CNBC/WSJ) so source_stats, zero-streak, and Exa routing track each feed."""
+    if "www.cnbc.com/id/" in url:
+        m = re.search(r"/id/(\d+)/", url)
+        if m:
+            return f"www.cnbc.com/{m.group(1)}"
+    if "feeds.content.dowjones.io/" in url:
+        slug = url.rstrip("/").rsplit("/", 1)[-1]
+        if slug:
+            return f"feeds.content.dowjones.io/{slug}"
+    return url.split("/")[2]
+
+
 RSS_SOURCES = [
     ("https://www.cnbc.com/id/100003114/device/rss/rss.html",        10),  # CNBC 财经头条
     ("https://www.cnbc.com/id/20910258/device/rss/rss.html",          8),  # CNBC 宏观经济与央行/关税
@@ -349,7 +362,7 @@ def fmt_quote(q: dict) -> str:
         return "未知"
     last = q.get("last", "?")
     pct = q.get("change_pct", "")
-    if q.get("symbol") in ("US10Y", "US2Y"):
+    if q.get("symbol") in ("US10Y", "US2Y", "US10YTIP"):
         if str(pct).endswith("bp"):
             return f"{last} ({pct})"
         chg = _num(q.get("change"))
@@ -530,10 +543,47 @@ def fetch_crypto_snapshot() -> dict:
                 "XRP":  _fmt_cg("ripple"),
                 "HYPE": _fmt_cg("hyperliquid"),
             }
+            if all(v == "未知" for v in p_out.values()):
+                raise ValueError("CoinGecko 返回全空币价")
             return p_out, btc_chg, eth_chg
         except Exception as e:
-            print(f"[WARN] 加密币价抓取失败: {e}", file=sys.stderr)
-            return dict(default_prices), None, None
+            print(f"[WARN] CoinGecko 加密币价抓取失败: {redact_secrets(str(e))}，尝试 OKX 现货兜底", file=sys.stderr)
+            okx_out = dict(default_prices)
+            okx_chg: dict[str, float | None] = {}
+
+            def _fetch_okx_ccy(ccy: str) -> tuple[str, str, float | None] | None:
+                try:
+                    r_t = _http_session().get(
+                        f"https://www.okx.com/api/v5/market/ticker?instId={ccy}-USDT",
+                        headers={"User-Agent": _UA},
+                        timeout=6,
+                    )
+                    r_t.raise_for_status()
+                    t_rows = (r_t.json() or {}).get("data") or []
+                    if t_rows:
+                        last = _num(t_rows[0].get("last"))
+                        o24 = _num(t_rows[0].get("open24h"))
+                        if last is not None and last > 0:
+                            pct = ((last - o24) / o24 * 100.0) if (o24 and o24 > 0) else 0.0
+                            sign = "+" if pct >= 0 else ""
+                            return ccy, f"${last:,.2f} ({sign}{pct:.2f}%)", pct
+                except Exception:
+                    return None
+                return None
+
+            okx_rows = parallel_map(
+                _fetch_okx_ccy,
+                ("BTC", "ETH", "SOL", "BNB", "XRP", "HYPE"),
+                max_workers=6,
+                total_timeout=8,
+                default=None,
+            )
+            for res in okx_rows:
+                if res:
+                    ccy, disp, pct = res
+                    okx_out[ccy] = disp
+                    okx_chg[ccy] = pct
+            return okx_out, okx_chg.get("BTC"), okx_chg.get("ETH")
 
     def _fetch_cg_global_raw() -> tuple[float, float, float] | None:
         try:
@@ -948,6 +998,8 @@ _US_BRAND_ALIASES = {
     "CRWV": ("coreweave",), "NBIS": ("nebius",), "ANT": ("anthropic",),
     "MRVL": ("marvell",), "ASML": ("asml",), "NOW": ("servicenow",),
     "CRWD": ("crowdstrike",),
+    "T": ("at&t", "att"), "MS": ("morgan stanley",), "DE": ("deere", "john deere"),
+    "CL": ("colgate", "colgate-palmolive"), "DD": ("dupont",), "D": ("dominion energy", "dominion"),
 }
 
 
@@ -1123,7 +1175,8 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
         try:
             last_bar_date = str(klines[-1][0])[:10] if klines and len(klines[-1]) >= 1 else ""
             date_warn = ""
-            if session_str and last_bar_date and last_bar_date != session_str:
+            is_lagged = bool(session_str and last_bar_date and last_bar_date != session_str)
+            if is_lagged:
                 print(f"[WARN] {label}({gt_code}) K线末日 {last_bar_date} != CNBC收盘日 {session_str}", file=sys.stderr)
                 date_warn = f"⚠️K线滞后({last_bar_date}) | "
 
@@ -1177,11 +1230,11 @@ def fetch_us_ma_trends_detail(session_str: str = "", vix_val: float | None = Non
                 if vr_str:
                     hv_str = f"{hv_str} · {vr_str}"
 
-            # 相对量比 RVOL：严格校验末根 K 线本身有有效成交量，杜绝零值前移错位
+            # 相对量比 RVOL：严格校验末根 K 线本身有有效成交量且与当场交易日一致，杜绝零值或滞后量比错位
             rvol_str = ""
             rv_val: float | None = None
             last_vol = _num(klines[-1][5]) if len(klines[-1]) >= 6 else None
-            if last_vol is not None and last_vol > 0 and len(klines) >= 21:
+            if not is_lagged and last_vol is not None and last_vol > 0 and len(klines) >= 21:
                 prev_vols = []
                 for r in klines[-21:-1]:
                     pv = _num(r[5]) if len(r) >= 6 else None
@@ -1352,8 +1405,8 @@ def fetch_financial_events(
                 cons = html.unescape(str(row.get("consensus") or "")).replace("\xa0", "").strip()
                 prev = html.unescape(str(row.get("previous") or "")).replace("\xa0", "").strip()
                 out_act.append({"date": dt_str, "event": disp_ev, "actual": actual, "consensus": cons, "previous": prev})
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] Nasdaq 宏观实际值抓取失败 ({dt_str}): {redact_secrets(str(exc))}", file=sys.stderr)
         return out_act
 
     def _fetch_day_earnings(dt_str: str) -> list[dict]:
@@ -1386,8 +1439,8 @@ def fetch_financial_events(
                         "eps_forecast": str(row.get("epsForecast") or "").strip(),
                         "is_custom": in_custom,
                     })
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] Nasdaq 财报日历抓取失败 ({dt_str}): {redact_secrets(str(exc))}", file=sys.stderr)
         return day_earn
 
     def _fetch_day_econ(dt_str: str) -> list[dict]:
@@ -1423,8 +1476,8 @@ def fetch_financial_events(
                         "consensus": cons,
                         "previous": prev,
                     })
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[WARN] Nasdaq 宏观日程抓取失败 ({dt_str}): {redact_secrets(str(exc))}", file=sys.stderr)
         return day_econ
 
     all_earnings: list[dict] = []
@@ -1715,7 +1768,7 @@ def gather(*, skip_if_session: str = "") -> dict | None:
         fetched_counts: dict = {}
         for (url, _limit), es in zip(RSS_SOURCES, rss_lists):
             es = es or []
-            domain = url.split("/")[2]
+            domain = _rss_source_label(url)
             for e in es:
                 e["__src"] = domain
             entries.extend(es)

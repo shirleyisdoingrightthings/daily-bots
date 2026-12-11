@@ -272,7 +272,9 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
                 encoding="utf-8",
             )
             buf = io.StringIO()
-            with redirect_stdout(buf):
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("BOT_AGENT_CMD", "BOT_AGENT_CMD_COMPOSITE", "BOT_LLM_API_KEY")}
+            clean_env["BOT_PLIST_PREFIX"] = ""
+            with patch.dict(os.environ, clean_env, clear=True), redirect_stdout(buf):
                 rc = term.run_doctor(root, online=False)
             self.assertEqual(rc, 0)
             output = buf.getvalue()
@@ -444,7 +446,9 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             self.assertEqual(term._display_repo_path(Path.home() / "demo-bots"), "~/demo-bots")
 
             buf_plain = io.StringIO()
-            with redirect_stdout(buf_plain):
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("BOT_AGENT_CMD", "BOT_AGENT_CMD_COMPOSITE", "BOT_LLM_API_KEY")}
+            clean_env["BOT_PLIST_PREFIX"] = ""
+            with patch.dict(os.environ, clean_env, clear=True), redirect_stdout(buf_plain):
                 rc = term.run_doctor(root, online=False, color=False)
             self.assertEqual(rc, 0)
             out_plain = buf_plain.getvalue()
@@ -460,7 +464,7 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
                 self.assertNotIn(hidden, out_plain)
 
             buf_color = io.StringIO()
-            with redirect_stdout(buf_color):
+            with patch.dict(os.environ, clean_env, clear=True), redirect_stdout(buf_color):
                 rc_c = term.run_doctor(root, online=False, color=True)
             self.assertEqual(rc_c, 0)
             self.assertIn("\x1b[", buf_color.getvalue())
@@ -931,3 +935,68 @@ class TestHurdleProgressAndTokenUsage(unittest.TestCase):
                 self.assertEqual(mock_comp_run.call_count, 3)
                 for call in mock_comp_run.call_args_list:
                     self.assertIn("composite-pro", call.args[0])
+
+
+class TestAuditCliAndSafetyFixes(unittest.TestCase):
+    def test_split_agent_cmd_preserves_windows_backslashes(self):
+        with patch.object(term.os, "name", "nt"):
+            argv = term.split_agent_cmd(r'"C:\Tools\agy.exe" --model gemini -p {prompt}')
+        self.assertEqual(argv, [r"C:\Tools\agy.exe", "--model", "gemini", "-p", "{prompt}"])
+
+    def test_draft_with_backend_handles_missing_binary_and_timeout_without_leaking_prompt(self):
+        env = {"BOT_AGENT_CMD": "agy --model gemini -p {prompt}", "BOT_AGENT_TIMEOUT_SEC": "5"}
+        secret_prompt = "SECRET_PROMPT_MARKER"
+        with patch.object(term.subprocess, "run", side_effect=FileNotFoundError("not found")):
+            with self.assertRaises(RuntimeError) as ctx1:
+                term.draft_with_backend(secret_prompt, "ctx", env)
+        self.assertIn("找不到 BOT_AGENT_CMD 可执行文件", str(ctx1.exception))
+        self.assertNotIn(secret_prompt, str(ctx1.exception))
+
+        timeout_exc = term.subprocess.TimeoutExpired(cmd=["agy", secret_prompt], timeout=5)
+        with patch.object(term.subprocess, "run", side_effect=timeout_exc):
+            with self.assertRaises(RuntimeError) as ctx2:
+                term.draft_with_backend(secret_prompt, "ctx", env, timeout=5)
+        self.assertIn("BOT_AGENT_CMD 执行超时 (5s)", str(ctx2.exception))
+        self.assertNotIn(secret_prompt, str(ctx2.exception))
+
+    def test_filter_report_sections_gh_weekly_persistent_section(self):
+        weekly = (
+            "<b>🐙 GitHub Weekly · 2026-12-07</b>\n\n"
+            "<b>🚀 一、GitHub 今日新星榜</b>\n新项目 A\n\n"
+            "<b>🔥 持续霸榜（本周反复上榜常客）</b>\n常客项目 B\n\n"
+            "<b>📰 二、Hacker News 热榜 Top 8</b>\nHN 条目 C"
+        )
+        default_out = term.filter_report_sections(weekly, "gh")
+        self.assertIn("新项目 A", default_out)
+        self.assertNotIn("持续霸榜", default_out)
+        self.assertNotIn("HN 条目 C", default_out)
+
+        fam_out = term.filter_report_sections(weekly, "gh", include_familiar=True)
+        self.assertIn("持续霸榜", fam_out)
+        self.assertIn("常客项目 B", fam_out)
+        self.assertNotIn("HN 条目 C", fam_out)
+
+        full_out = term.filter_report_sections(weekly, "gh", full=True)
+        self.assertIn("持续霸榜", full_out)
+        self.assertIn("常客项目 B", full_out)
+        self.assertNotIn("HN 条目 C", full_out)
+
+    def test_fresh_mode_never_drafts_from_stale_context_on_empty_or_feed_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bot_dir = root / "AI Daily News Bot"
+            (bot_dir / "logs").mkdir(parents=True)
+            (bot_dir / "prompt.md").write_text("PROMPT", encoding="utf-8")
+            (bot_dir / "logs" / "last_context.txt").write_text("STALE_CONTEXT", encoding="utf-8")
+            env = {"BOT_AGENT_CMD": "agy -p {prompt}"}
+
+            for marker, expected_rc in (("=== NO_DATA ===", 0), ("=== FEED_ERROR ===", 1)):
+                with self.subTest(marker=marker):
+                    err_buf = io.StringIO()
+                    with patch.object(run_cli, "_env_for_bot", return_value=env), \
+                         patch.object(run_cli, "_run_fetch_captured", return_value=(0, f"{marker}\n", "")), \
+                         patch.object(run_cli, "draft_with_backend") as mock_draft, \
+                         redirect_stderr(err_buf):
+                        rc = run_cli.run_terminal_view("ai", ["--fresh", "--plain"], repo_root=root)
+                    self.assertEqual(rc, expected_rc)
+                    mock_draft.assert_not_called()

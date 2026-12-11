@@ -188,7 +188,7 @@ class TestLogRetention(unittest.TestCase):
             buf_dry = StringIO()
             with redirect_stdout(buf_dry):
                 rc_dry = run_cli.run_prune_logs(
-                    keep_days=15, archive_keep_days=7, dry_run=True, repo_root=repo_root
+                    keep_days=15, archive_keep_days=7, reference_date="2026-12-03", dry_run=True, repo_root=repo_root
                 )
             self.assertEqual(rc_dry, 0)
             self.assertIn("[DRY-RUN]", buf_dry.getvalue())
@@ -198,7 +198,7 @@ class TestLogRetention(unittest.TestCase):
             buf_live = StringIO()
             with redirect_stdout(buf_live):
                 rc_live = run_cli.run_prune_logs(
-                    keep_days=15, archive_keep_days=7, dry_run=False, repo_root=repo_root
+                    keep_days=15, archive_keep_days=7, reference_date="2026-12-03", dry_run=False, repo_root=repo_root
                 )
             self.assertEqual(rc_live, 0)
             self.assertIn("run.log 1 行", buf_live.getvalue())

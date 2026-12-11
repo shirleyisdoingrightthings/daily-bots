@@ -239,7 +239,8 @@ def exa_agent_verify_catalysts(
     }
     _UNTRUSTED_EXA_URL_RE = re.compile(
         r"(?:igu888\.com|stockask|guba\.eastmoney\.com|xueqiu\.com|baijiahao\.baidu\.com|"
-        r"sohu\.com|163\.com/dy/|analystmarkets\.com|newser\.ai|newser\.com)",
+        r"sohu\.com|163\.com/dy/|analystmarkets\.com|newser\.ai|newser\.com|"
+        r"marketbeat\.com|fool\.com)",
         re.IGNORECASE,
     )
     confirmed: list[dict] = []

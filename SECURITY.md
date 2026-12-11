@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes apply only to the active `main` branch (`1.0.x`).
+Security fixes apply only to the active `main` branch (`1.1.x`).
 
 | Version | Supported |
 | :--- | :---: |
-| `1.0.x` (`main`) | :white_check_mark: |
-| `< 1.0` | :x: |
+| `1.1.x` (`main`) | :white_check_mark: |
+| `< 1.1` | :x: |
 
 ## Reporting a Vulnerability
 

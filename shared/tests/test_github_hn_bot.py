@@ -347,6 +347,76 @@ class TestGitHubHNSourcesAndReport(unittest.TestCase):
         ]
         self.assertEqual(hn_links, ["HN 讨论"])
 
+    def test_render_separates_strict_today_vs_recent_ledger_and_hn_firebase_fallback(self):
+        payload = {
+            "since": "daily",
+            "gh_data": {"repos": [
+                {"rank": 1, "repo": "acme/today-repo", "url": "https://github.com/acme/today-repo", "total_stars": 100, "forks": 10, "period_stars": 10, "language": "Python", "description": "today"},
+                {"rank": 2, "repo": "acme/recent-repo", "url": "https://github.com/acme/recent-repo", "total_stars": 200, "forks": 20, "period_stars": 20, "language": "Go", "description": "recent"},
+            ]},
+            "hn_data": {"items": [
+                {"id": "101", "title": "Today HN", "url": "https://example.com/today-hn", "hn_url": "https://news.ycombinator.com/item?id=101", "points": 90, "num_comments": 10, "author": "alice", "top_comments": []},
+                {"id": "102", "title": "Recent HN", "url": "https://example.com/recent-hn", "hn_url": "https://news.ycombinator.com/item?id=102", "points": 80, "num_comments": 5, "author": "bob", "top_comments": []},
+            ]},
+        }
+        ledger_4d = {
+            "date": "2026-12-12",
+            "urls": {
+                ghr.url_key("https://github.com/acme/today-repo"),
+                ghr.url_key("https://github.com/acme/recent-repo"),
+                ghr.url_key("https://example.com/today-hn"),
+                ghr.url_key("https://example.com/recent-hn"),
+            },
+            "x_status_ids": set(),
+        }
+        ledger_1d = {
+            "date": "2026-12-12",
+            "urls": {
+                ghr.url_key("https://github.com/acme/today-repo"),
+                ghr.url_key("https://example.com/today-hn"),
+            },
+            "x_status_ids": set(),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            meta_path = Path(tmp) / "fetch_meta.json"
+            with patch.object(ghr, "FETCH_META", meta_path), patch.object(ghr, "emit_fetch_output") as mock_emit:
+                rc = ghr._render_from_payload(payload, ledger=ledger_4d, today_ledger=ledger_1d, now=datetime(2026, 12, 12, 9, 0))
+            self.assertEqual(rc, 0)
+            rendered = "\n".join(mock_emit.call_args.args[0])
+        self.assertIn("今日 09:00 前序 AI 日报已播", rendered)
+        self.assertIn("近 3 日前序 AI 日报已播", rendered)
+
+        import time as _t
+
+        def _resp(payload, status=200):
+            r = MagicMock(status_code=status)
+            r.json.return_value = payload
+            return r
+
+        def _firebase_only_get(url, **kwargs):
+            if "topstories" in url or "beststories" in url:
+                return _resp([7001])
+            if "hn.algolia.com" in url:
+                return _resp({"hits": []})
+            if "/v0/item/7001.json" in url:
+                return _resp({
+                    "id": 7001,
+                    "type": "story",
+                    "title": "Firebase Fallback Story",
+                    "url": "https://example.org/fb-story",
+                    "score": 180,
+                    "descendants": 12,
+                    "by": "alice",
+                    "time": int(_t.time()) - 300,
+                })
+            return _resp({}, status=404)
+
+        with patch.object(gh_sources._HTTP_SESSION, "get", side_effect=_firebase_only_get), \
+             patch.object(gh_sources, "_fetch_hn_item_details"):
+            hn_res = gh_sources.fetch_hn_top8()
+        self.assertEqual([it["id"] for it in hn_res["items"]], ["7001"])
+        self.assertEqual(hn_res["items"][0]["title"], "Firebase Fallback Story")
+
 
 if __name__ == "__main__":
     unittest.main()
