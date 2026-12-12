@@ -1,0 +1,24 @@
+<b>🐙 GitHub Trending &amp; Hacker News 早报 · 2026-12-11</b>
+
+<b>⚡ 30秒速览</b>
+① GitHub 新星聚焦轻量终端日志分析与离线文档索引，强调零依赖与本地隐私。
+② HN 热议集中在 SQLite 并发写优化、浏览器原生能力回归以及小型团队运维极简主义。
+
+<b>🚀 一、GitHub 今日新星榜（Daily 新面孔）</b>
+
+<b>1.</b> <a href="https://github.com/example/term-trace"><b>example/term-trace</b></a>（终端结构化日志排查工具）
+一款面向本地开发与单机运维的 Rust 终端日志查看器，支持 JSONL 流式过滤、时间窗聚合与按键跳转源码行号。相比部署整套集中式日志平台，它直接读取本地目录即可秒开，适合个人项目或中小服务日常排障；若需要跨数十台主机长期归档检索，仍应使用专业可观测性栈。
+
+<b>2.</b> <a href="https://github.com/example/local-md-index"><b>example/local-md-index</b></a>（本地 Markdown 语义与全文双路检索引擎）
+面向个人知识库与代码仓文档的纯本地索引工具，结合 BM25 与轻量嵌入模型在离线环境下实现毫秒级检索。单文件索引设计让备份与迁移零心智负担，适合需要给本地 Coding Agent 挂接文档检索的开发者；对超百万级富媒体文档场景则不具备分布式扩展能力。
+
+<b>🔁 持续霸榜熟面孔</b>
+· <a href="https://github.com/example/agent-kit"><b>example/agent-kit</b></a>（首次推送：12月08日）：持续迭代多工具调度与沙盒权限审计示例，今日新增终端进度条组件。
+
+<b>📰 二、Hacker News 热榜 Top 8</b>
+
+<b>1.</b> <a href="https://example.com/blog/sqlite-wal-lessons"><b>单机 SQLite WAL 模式支撑高并发读写的三年复盘</b></a>（<a href="https://news.ycombinator.com/item?id=42000001">HN 讨论</a> · 482 分 / 196 评）
+文章总结了将中小业务从复杂主从集群迁回单机 SQLite WAL 后的延迟与运维收益，重点剖析了写事务拆分、连接池参数与定时快照备份策略。评论区一边认可“多数业务远没到需要分布式数据库的规模”，另一边提醒多节点水平扩容与零停机迁库仍需提前规划边界。
+
+<b>2.</b> <a href="https://example.com/blog/plain-text-ops"><b>为什么我们用 Cron + 纯文本日志替代了重型工作流平台</b></a>（<a href="https://news.ycombinator.com/item?id=42000002">HN 讨论</a> · 365 分 / 142 评）
+作者拆解了小团队运维复杂 DAG 平台时隐性维护成本高于业务本身的问题，主张把核心任务收敛为幂等 CLI + 文件锁状态机。高赞评论补充指出，极简方案成功的前提是做好失败告警与幂等重放，否则一旦静默漏跑比平台复杂更致命。

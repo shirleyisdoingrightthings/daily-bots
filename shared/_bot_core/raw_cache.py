@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import math
+import time
 from datetime import datetime
 from typing import Callable
+
+from _bot_core.runtime import bot_timestamp
 
 
 RAW_CACHE_TTL_SEC = 2 * 3600
@@ -42,14 +45,15 @@ def validate_raw_cache(
             dt = legacy_builder_date(raw.strip()) if legacy_builder_date else None
         if dt is None:
             return False, "fetched_at 无法解析"
-        # Naive timestamps in old caches are host-local; aware timestamps carry their offset.
+        # Naive timestamps in caches belong to BOT_TZ; aware timestamps carry their offset.
         try:
-            ts = dt.timestamp()
+            ts = bot_timestamp(dt)
         except (OverflowError, OSError, ValueError):
             return False, "fetched_at 无法解析"
 
     try:
-        age = (now or datetime.now()).timestamp() - ts
+        now_ts = time.time() if now is None else bot_timestamp(now)
+        age = now_ts - ts
     except OverflowError:
         return False, "fetched_at 无法解析"
     if not math.isfinite(age):

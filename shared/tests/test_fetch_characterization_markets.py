@@ -390,7 +390,7 @@ class TestAShareFetchCharacterization(unittest.TestCase):
                 "<b>🗽 美股收盘 & 加密行情 · 2026-11-16</b>\n标普收涨。",
                 encoding="utf-8",
             )
-            us_ts = real_datetime(2026, 11, 17, 9, 5, 0).timestamp()
+            us_ts = bot_utils.bot_timestamp(real_datetime(2026, 11, 17, 9, 5, 0), "Asia/Shanghai")
             os.utime(us_mkt, (us_ts, us_ts))
             (logs / "archive" / "2026-11-16_close.txt").write_text(
                 "<b>🇨🇳 A股收盘复盘 · 2026-11-16</b>\n前日收涨。",
@@ -483,7 +483,7 @@ class TestRunPyHealthLevel1RepairCharacterization(unittest.TestCase):
                 encoding="utf-8",
             )
             draft_file.write_text('<b>📋 AI 产业日报</b>\n<a href="https://example.com">x</a>', encoding="utf-8")
-            fresh_ts = (now_dt - timedelta(minutes=5)).timestamp()
+            fresh_ts = bot_utils.bot_timestamp(now_dt - timedelta(minutes=5))
             os.utime(draft_file, (fresh_ts, fresh_ts))
 
             def _fake_resend(bot_key, mode, extra_args=None, *, repo_root=None):
@@ -524,7 +524,7 @@ class TestRunPyHealthLevel1RepairCharacterization(unittest.TestCase):
             )
             draft_file.write_text('<b>📋 AI 产业日报</b>\n<a href="https://example.com">x</a>', encoding="utf-8")
             # Older than 2h and from prior calendar day -> _drafts_fresh returns False
-            stale_ts = (now_dt - timedelta(hours=24)).timestamp()
+            stale_ts = bot_utils.bot_timestamp(now_dt - timedelta(hours=24))
             os.utime(draft_file, (stale_ts, stale_ts))
 
             buf = io.StringIO()

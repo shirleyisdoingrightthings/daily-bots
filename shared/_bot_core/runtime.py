@@ -10,10 +10,30 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+try:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore
+    ZoneInfoNotFoundError = KeyError  # type: ignore
 
 from _bot_core import bu_attr
+
+_REAL_DATETIME = datetime
+DEFAULT_BOT_TZ = "Asia/Shanghai"
+_SHANGHAI_TZ = timezone(timedelta(hours=8))
+_SHANGHAI_ALIASES = frozenset({
+    "Asia/Shanghai",
+    "Asia/Chongqing",
+    "Asia/Harbin",
+    "Asia/Urumqi",
+    "Asia/Hong_Kong",
+    "Asia/Taipei",
+    "Asia/Singapore",
+    "PRC",
+})
+_OFFSET_TZ_RE = re.compile(r"^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$", re.IGNORECASE)
 
 try:
     import fcntl  # type: ignore
@@ -51,6 +71,84 @@ DEFAULT_BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+
+def resolve_bot_tz_info(tz_name: str | None = None) -> tuple[tzinfo, str, bool]:
+    """解析业务运行目标时区（读取 BOT_TZ，缺省 Asia/Shanghai；Windows 无 tzdata 时回退固定 UTC+8）。"""
+    os_mod = bu_attr("os", os)
+    raw = (os_mod.getenv("BOT_TZ", "") if tz_name is None else str(tz_name)).strip()
+    if not raw:
+        raw = DEFAULT_BOT_TZ
+    upper = raw.upper()
+    if upper in ("UTC", "GMT", "Z"):
+        return timezone.utc, "UTC", True
+    m_off = _OFFSET_TZ_RE.match(raw)
+    if m_off:
+        sign = 1 if m_off.group(1) == "+" else -1
+        hours = int(m_off.group(2))
+        mins = int(m_off.group(3) or "0")
+        if hours < 24 and mins < 60:
+            delta = timedelta(hours=hours, minutes=mins) * sign
+            label = f"UTC{m_off.group(1)}{hours:02d}:{mins:02d}" if mins else f"UTC{m_off.group(1)}{hours}"
+            return timezone(delta), label, True
+        return _SHANGHAI_TZ, f"{DEFAULT_BOT_TZ} (UTC+8)", False
+    if ZoneInfo is not None:
+        try:
+            zi = ZoneInfo(raw)
+            return zi, raw, True
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            if raw in _SHANGHAI_ALIASES:
+                return _SHANGHAI_TZ, f"{raw} (UTC+8)", True
+            return _SHANGHAI_TZ, f"{DEFAULT_BOT_TZ} (UTC+8)", False
+    if raw in _SHANGHAI_ALIASES:
+        return _SHANGHAI_TZ, f"{raw} (UTC+8)", True
+    return _SHANGHAI_TZ, f"{DEFAULT_BOT_TZ} (UTC+8)", False
+
+
+def resolve_bot_tz(tz_name: str | None = None) -> tzinfo:
+    """返回 BOT_TZ 对应的 tzinfo 对象（默认 Asia/Shanghai，异常时回退固定 UTC+8）。"""
+    return resolve_bot_tz_info(tz_name)[0]
+
+
+def bot_now(tz_name: str | None = None, *, dt_cls=None) -> datetime:
+    """返回目标业务时区（默认 Asia/Shanghai）的 naive 本地墙钟时间；兼容单测 monkeypatch。"""
+    target_cls = dt_cls if dt_cls is not None else bu_attr("datetime", _REAL_DATETIME)
+    if target_cls is not _REAL_DATETIME:
+        return target_cls.now()
+    return _REAL_DATETIME.now(resolve_bot_tz(tz_name)).replace(tzinfo=None)
+
+
+def bot_today(tz_name: str | None = None, *, dt_cls=None) -> str:
+    """返回目标业务时区的 YYYY-MM-DD 日期字符串。"""
+    return bot_now(tz_name, dt_cls=dt_cls).strftime("%Y-%m-%d")
+
+
+def bot_fromtimestamp(ts: float, tz_name: str | None = None, *, dt_cls=None) -> datetime:
+    """将 Unix 时间戳转为目标业务时区的 naive 墙钟时间；兼容单测 monkeypatch。"""
+    target_cls = dt_cls if dt_cls is not None else bu_attr("datetime", _REAL_DATETIME)
+    if target_cls is not _REAL_DATETIME:
+        return target_cls.fromtimestamp(ts)
+    return _REAL_DATETIME.fromtimestamp(ts, tz=resolve_bot_tz(tz_name)).replace(tzinfo=None)
+
+
+def bot_date_from_timestamp(ts: float, tz_name: str | None = None, *, dt_cls=None) -> str:
+    """将 Unix 时间戳转为目标业务时区的 YYYY-MM-DD 日期字符串。"""
+    return bot_fromtimestamp(ts, tz_name, dt_cls=dt_cls).strftime("%Y-%m-%d")
+
+
+def bot_timestamp(dt: datetime, tz_name: str | None = None) -> float:
+    """将 aware 或目标业务时区 naive datetime 转为 Unix epoch 秒。"""
+    if dt.tzinfo is not None:
+        return dt.timestamp()
+    return dt.replace(tzinfo=resolve_bot_tz(tz_name)).timestamp()
+
+
+def resolve_run_source(default: str = "agent", *, env: dict[str, str] | None = None) -> str:
+    """读取运行来源标记（BOT_RUN_SOURCE，默认 agent；run.py auto 自动注入 auto）。"""
+    os_mod = bu_attr("os", os)
+    src_env = os_mod.environ if env is None else env
+    raw = (src_env.get("BOT_RUN_SOURCE") or "").strip()
+    return raw or default
 
 
 def redact_secrets(text: str) -> str:
@@ -174,14 +272,13 @@ def parse_entry_date(entry) -> datetime | None:
 
 def already_ran_today(log_file, ok_marker: str = "[OK]") -> bool:
     os_mod = bu_attr("os", os)
-    dt_cls = bu_attr("datetime", datetime)
     if os_mod.getenv("FORCE_RUN") == "1":
         return False
     try:
         path = Path(log_file)
         if not path.exists():
             return False
-        today = dt_cls.now().strftime("%Y-%m-%d")
+        today = bot_today()
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
                 if line.startswith(today) and ok_marker in line:
@@ -209,9 +306,8 @@ def make_logger(log_file, jsonl_file):
 
     def write_log(status: str, message: str, metrics: dict = None) -> None:
         redact_fn = bu_attr("redact_secrets", redact_secrets)
-        dt_cls = bu_attr("datetime", datetime)
         safe_msg = redact_fn(message)
-        ts = dt_cls.now().strftime("%Y-%m-%d %H:%M")
+        ts = bot_now().strftime("%Y-%m-%d %H:%M")
         line = f"{ts}  [{status}]  {safe_msg}\n"
         with _file_lock(log_file), log_file.open("a", encoding="utf-8") as f:
             f.write(line)
@@ -231,11 +327,10 @@ def make_pending_saver(cache_file):
     cache_file = Path(cache_file)
 
     def save_pending(messages: list) -> None:
-        dt_cls = bu_attr("datetime", datetime)
         json_write_fn = bu_attr("atomic_json_write", atomic_json_write)
         json_write_fn(
             cache_file,
-            {"ts": dt_cls.now().isoformat(), "messages": messages},
+            {"ts": bot_now().isoformat(), "messages": messages},
             indent=None,
         )
 
@@ -253,7 +348,6 @@ def emit_fetch_output(lines, save_to=None, *, print_full: bool | None = None) ->
     若 print_full=True、环境变量 BOT_PRINT_FULL_CONTEXT=1、未传/落盘失败或不含
     ``=== CONTEXT_BEGIN ===``（如 SKIP/NO_NEWS 等短标记），则原样打印完整 payload。"""
     os_mod = bu_attr("os", os)
-    dt_cls = bu_attr("datetime", datetime)
     payload = "\n".join(str(x) for x in lines)
     saved_ok = False
     path = None
@@ -261,7 +355,7 @@ def emit_fetch_output(lines, save_to=None, *, print_full: bool | None = None) ->
         try:
             path = Path(save_to)
             path.parent.mkdir(parents=True, exist_ok=True)
-            stamp = dt_cls.now().strftime("%Y-%m-%d %H:%M:%S")
+            stamp = bot_now().strftime("%Y-%m-%d %H:%M:%S")
             path.write_text(f"# fetch 生成于 {stamp}\n{payload}\n", encoding="utf-8")
             saved_ok = True
         except Exception as e:
@@ -351,7 +445,6 @@ def prune_bot_logs(
     dry_run: bool = False,
 ) -> dict[str, object]:
     """按各自滚动保留天数裁剪 run.log / run.jsonl（默认 15 天）与 archive/*.txt（默认 7 天）。"""
-    dt_cls = bu_attr("datetime", datetime)
     write_text_fn = bu_attr("atomic_write_text", atomic_write_text)
     log_days = resolve_log_retention_days() if keep_days is None else max(1, int(keep_days))
     arch_days = (
@@ -365,7 +458,7 @@ def prune_bot_logs(
         except ValueError:
             base_dt = None
     if base_dt is None:
-        base_dt = dt_cls.now()
+        base_dt = bot_now()
 
     cutoff_str = (base_dt - timedelta(days=log_days)).strftime("%Y-%m-%d")
     archive_cutoff_str = (base_dt - timedelta(days=arch_days)).strftime("%Y-%m-%d")
@@ -437,7 +530,7 @@ def prune_bot_logs(
                 file_date = m.group(1)
             else:
                 try:
-                    file_date = dt_cls.fromtimestamp(txt_path.stat().st_mtime).strftime("%Y-%m-%d")
+                    file_date = bot_date_from_timestamp(txt_path.stat().st_mtime)
                 except OSError:
                     continue
             if file_date < archive_cutoff_str:

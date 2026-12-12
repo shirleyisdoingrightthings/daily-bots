@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -13,7 +12,7 @@ for _p in (str(_BOT_DIR), str(_SHARED_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from bot_utils import format_exa_catalyst_block  # noqa: E402
+from bot_utils import bot_now, format_exa_catalyst_block  # noqa: E402
 from market_events import _format_financial_events_block  # noqa: E402
 from quant_utils import compute_us_regime_hint, extract_signal_and_focus, format_signal_calibration  # noqa: E402
 from us_catalog import (  # noqa: E402
@@ -151,7 +150,7 @@ def build_context(
         t_lbl = "倒挂/Backwardation(短期恐慌极值)" if vix_ratio_val >= 1.0 else "升水/Contango(常态)"
         vix_term = f" | VIX/VIX3M={vix_ratio_val:.2f}({t_lbl})"
 
-    bjt_ts = datetime.now().strftime("%H:%M BJT")
+    bjt_ts = bot_now("Asia/Shanghai").strftime("%H:%M BJT")
     mac_parts = []
     for sym, name in MACRO:
         if sym == ".VIX":

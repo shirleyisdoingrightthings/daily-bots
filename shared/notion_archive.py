@@ -28,7 +28,7 @@ _SHARED_DIR = Path(__file__).resolve().parent
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 
-from _bot_core.runtime import append_jsonl_record, redact_secrets  # noqa: E402
+from _bot_core.runtime import append_jsonl_record, bot_now, bot_today, redact_secrets  # noqa: E402
 from env_loader import read_env_value  # noqa: E402
 from _notion import (  # noqa: E402, F401
     DEFAULT_DATABASE_ID, NOTION_MARKDOWN_VERSION, NOTION_VERSION, TABLE_PAGE_WIDTH_PX, TEXT_LIMIT,
@@ -111,7 +111,7 @@ def archive_to_notion(
     database_id = resolved_db_id
 
     if not date_str:
-        date_str = datetime.now().strftime("%Y-%m-%d")
+        date_str = bot_today()
 
     dt = datetime.strptime(date_str, "%Y-%m-%d")
     year, week, _ = dt.isocalendar()
@@ -206,7 +206,7 @@ def main():
     res = redact_secrets(res)
     if args.attempt:
         append_jsonl_record(draft_path.parent.parent / "run.jsonl", {
-            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "ts": bot_now().strftime("%Y-%m-%d %H:%M"),
             "status": "ARCHIVE",
             "notion_attempt": args.attempt,
             "notion_ok": ok,

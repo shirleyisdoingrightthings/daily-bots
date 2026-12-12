@@ -30,7 +30,7 @@ from bot_registry import (  # noqa: E402
     notion_status_for_dates,
     resolve_bot_filter,
 )
-from _bot_core.runtime import append_jsonl_record, redact_secrets  # noqa: E402
+from _bot_core.runtime import append_jsonl_record, bot_now, redact_secrets  # noqa: E402
 from bot_utils import extract_report_date  # noqa: E402
 from notion_archive import archive_to_notion  # noqa: E402
 
@@ -165,7 +165,7 @@ def collect_reconcile_tasks(
 def build_target_dates(date_str: str | None, since_days: int, *, today: datetime | None = None) -> set[str]:
     if date_str:
         return {datetime.strptime(date_str, "%Y-%m-%d").strftime("%Y-%m-%d")}
-    base = today or datetime.now()
+    base = today or bot_now()
     days = max(1, int(since_days))
     return {(base - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)}
 
@@ -211,7 +211,7 @@ def run_reconcile(
             jsonl_path = bots_root / t["bot"] / "logs" / "run.jsonl"
             try:
                 rec = {
-                    "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "ts": bot_now().strftime("%Y-%m-%d %H:%M"),
                     "status": "OK",
                     "msg": f"Notion 补归档成功 ({t['date_str']} {t['report_type']})",
                     "reconciled": True,

@@ -71,7 +71,7 @@ class DeliveryRecoveryTests(unittest.TestCase):
             logs = root / "AI Daily News Bot" / "logs"
             archive = logs / "archive"
             archive.mkdir(parents=True)
-            day = datetime.now().date().isoformat()
+            day = bu.bot_today()
             (archive / f"{day}.txt").write_text("Daily report", encoding="utf-8")
             journal = logs / "run.jsonl"
             pending = {"status": "ARCHIVE_PENDING", "notion_attempt": "offline",
@@ -110,7 +110,7 @@ class DeliveryRecoveryTests(unittest.TestCase):
             logs = root / "AI Daily News Bot" / "logs"
             archive = logs / "archive"
             archive.mkdir(parents=True)
-            day = datetime.now().date().isoformat()
+            day = bu.bot_today()
             (archive / f"{day}.txt").write_text("Daily report", encoding="utf-8")
 
             journal = logs / "run.jsonl"

@@ -30,6 +30,7 @@ from bot_utils import (
     archive_and_sync_notion,
     atomic_json_update,
     atomic_json_write,
+    bot_now,
     validate_raw_cache,
     deliver_report,
     emit_fetch_output,
@@ -79,8 +80,9 @@ def _proxy_ok() -> bool:
 
 def load_seen_history(path: Path) -> dict[str, str]:
     """读取历史已推送记录，返回 {url_key: 'MM月DD日'}（仅含今天之前的记录）。"""
-    today_iso = datetime.now().strftime("%Y-%m-%d")
-    cutoff_iso = (datetime.now() - timedelta(days=HISTORY_KEEP_DAYS)).strftime("%Y-%m-%d")
+    now = bot_now(dt_cls=datetime)
+    today_iso = now.strftime("%Y-%m-%d")
+    cutoff_iso = (now - timedelta(days=HISTORY_KEEP_DAYS)).strftime("%Y-%m-%d")
     result: dict[str, str] = {}
     if not path.exists():
         return result
@@ -102,7 +104,7 @@ def load_seen_history(path: Path) -> dict[str, str]:
 
 def record_seen_history(path: Path, urls: list[str]) -> int:
     """将本次实际成功推送的 URL 原子加锁记录到 seen_history.json。若此前已有记录，保留最早推送日期。"""
-    now = datetime.now()
+    now = bot_now(dt_cls=datetime)
     today_iso = now.strftime("%Y-%m-%d")
     today_disp = f"{now.month}月{now.day}日"
     cutoff_iso = (now - timedelta(days=HISTORY_KEEP_DAYS)).strftime("%Y-%m-%d")
@@ -138,7 +140,7 @@ def record_seen_history(path: Path, urls: list[str]) -> int:
 
 
 def _resolve_since(since_override: str | None = None, now: datetime | None = None) -> str:
-    cur = now or datetime.now()
+    cur = now or bot_now(dt_cls=datetime)
     since = (since_override or os.getenv("GH_TRENDING_SINCE", "")).strip().lower()
     if since not in ("daily", "weekly"):
         since = "weekly" if cur.weekday() == 6 else "daily"
@@ -152,7 +154,7 @@ def _collect_raw_payload(
     today_ledger_urls: set[str] | None = None,
     today_ledger_x_ids: set[str] | None = None,
 ) -> dict:
-    now = datetime.now()
+    now = bot_now(dt_cls=datetime)
     seen = load_seen_history(SEEN_HISTORY)
     gh_limit = 10 if since == "daily" else 12
     ledger_urls = today_ledger_urls or set()
@@ -210,7 +212,7 @@ def _render_from_payload(
     today_ledger: dict | None = None,
     now: datetime | None = None,
 ) -> int:
-    cur = now or datetime.now()
+    cur = now or bot_now(dt_cls=datetime)
     today_str = f"{cur.year}年{cur.month}月{cur.day}日"
     since = str(payload.get("since") or "daily")
     gh_data = payload.get("gh_data") or {}
@@ -450,7 +452,7 @@ def run_render(since_override: str | None = None) -> int:
         emit_fetch_output(["=== SKIP_ALREADY_RAN ==="], LAST_CONTEXT)
         return 0
 
-    now = datetime.now()
+    now = bot_now(dt_cls=datetime)
     since = _resolve_since(since_override, now=now)
     today_iso = now.strftime("%Y-%m-%d")
 
@@ -480,7 +482,7 @@ def run_send(since_override: str | None = None) -> int:
             or str(meta.get("metrics", {}).get("since", "")).strip().lower()
         )
         if since not in ("daily", "weekly"):
-            since = "weekly" if datetime.now().weekday() == 6 else "daily"
+            since = "weekly" if bot_now(dt_cls=datetime).weekday() == 6 else "daily"
         return "周盘点" if since == "weekly" else "日报"
 
     def _after_send(_report: str, hrefs: list[str], meta: dict, _doc_date: str) -> None:
@@ -516,7 +518,7 @@ def run_send(since_override: str | None = None) -> int:
         send_feishu_fn=lambda txt: send_feishu(txt, FEISHU_WEBHOOK),
         archive_and_sync_notion_fn=archive_and_sync_notion,
         record_daily_ledger_fn=record_daily_ledger,
-        now_fn=datetime.now,
+        now_fn=lambda: bot_now(dt_cls=datetime),
     )
 
 

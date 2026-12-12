@@ -18,13 +18,13 @@ import requests
 
 from bot_registry import BOTS, load_jsonl_rows, notion_status_for_dates
 from env_loader import build_bot_env, read_env_value
-from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
+from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS, holiday_coverage_warnings
 from report_prefixes import strip_heading_instructions
 from _notion import NOTION_VERSION
 from _bot_core.exa import EXA_ALLOWED_EFFORTS, _EXA_DEFAULT_EFFORT
 from _bot_core.network import proxy_ok
 from _bot_core.progress import as_int, estimate_tokens
-from _bot_core.runtime import redact_secrets
+from _bot_core.runtime import bot_date_from_timestamp, bot_now, redact_secrets, resolve_bot_tz_info
 
 SINGLE_VIEW_SPECS: dict[str, dict[str, str]] = {
     "us": {
@@ -103,8 +103,20 @@ ALL_SHORTCUT_COMMANDS = (
     set(SINGLE_VIEW_SPECS.keys())
     | set(VIEW_ALIASES.keys())
     | set(COMPOSITE_VIEWS.keys())
-    | {"cn", "status", "doctor"}
+    | {"cn", "status", "doctor", "demo"}
 )
+
+SAMPLE_FILES: dict[str, str] = {
+    "ai": "ai.txt",
+    "x": "x.txt",
+    "gh": "gh-hn.txt",
+    "hn": "gh-hn.txt",
+    "gh-hn": "gh-hn.txt",
+    "us": "us.txt",
+    "us-news": "us.txt",
+    "cn-pre": "cn-pre.txt",
+    "cn-close": "cn-close.txt",
+}
 
 _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
@@ -124,6 +136,7 @@ QUICK_COMMAND_ROWS: tuple[tuple[str, str], ...] = (
     ("dbot gh / hn / gh-hn", "GitHub 新星（--all 含熟面孔）/ HN Top 8 / 完整合刊"),
     ("dbot ai-daily", "AI 三合一联播（ai + x + gh-hn，支持复合模型）"),
     ("dbot market / today", "市场联播（us + us-news + cn）/ 今日全部 5 栏目总览"),
+    ("dbot demo [频道]", "0 配置离线示例预览（默认 ai；支持 us/cn/x/gh-hn/today）"),
     ("dbot status / doctor", "今日运行与归档总览 / 环境自检（--online 测连通性）"),
 )
 
@@ -196,7 +209,7 @@ def resolve_view(name: str, *, session: str = "", now_dt: datetime | None = None
             return "cn-pre", ["cn-pre"]
         if session == "close":
             return "cn-close", ["cn-close"]
-        now = now_dt or datetime.now()
+        now = now_dt or bot_now()
         chosen = "cn-pre" if (now.hour, now.minute) < (16, 15) else "cn-close"
         return chosen, [chosen]
 
@@ -404,12 +417,17 @@ def _latest_matching_archive(archive_dir: Path, suffix: str = ".txt") -> tuple[s
     return cands[0]
 
 
-def _read_fresh_draft_with_mtime(path: Path, today_str: str) -> tuple[str, float] | None:
+def _read_fresh_draft_with_mtime(
+    path: Path,
+    today_str: str,
+    *,
+    tz_name: str | None = None,
+) -> tuple[str, float] | None:
     if not path.is_file() or path.stat().st_size == 0:
         return None
     try:
         st = path.stat()
-        mdate = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+        mdate = bot_date_from_timestamp(st.st_mtime, tz_name)
         if mdate != today_str:
             return None
         txt = path.read_text(encoding="utf-8").strip()
@@ -424,15 +442,17 @@ def find_report_text(
     *,
     date_str: str | None = None,
     now_dt: datetime | None = None,
+    tz_name: str | None = None,
 ) -> tuple[str | None, dict[str, str]]:
     """查找指定视图与日期的已成稿内容；未指定日期时同日内按修改时间 mtime 取最新稿，否则回退最近归档。"""
-    resolved_view, _ = resolve_view(view, now_dt=now_dt)
+    resolved_now = now_dt or bot_now(tz_name)
+    resolved_view, _ = resolve_view(view, now_dt=resolved_now)
     spec = SINGLE_VIEW_SPECS[resolved_view]
     bot_key = spec["bot"]
     bot_dir = Path(repo_root) / BOTS[bot_key]["dir"]
     logs_dir = bot_dir / "logs"
     archive_dir = logs_dir / "archive"
-    today_str = (now_dt or datetime.now()).strftime("%Y-%m-%d")
+    today_str = resolved_now.strftime("%Y-%m-%d")
     target_date = (date_str or today_str).strip()
 
     if resolved_view in ("us", "us-news"):
@@ -465,7 +485,7 @@ def find_report_text(
     best_draft: tuple[str, float, Path] | None = None
     for cand_name in draft_candidates:
         cand_path = logs_dir / cand_name
-        res = _read_fresh_draft_with_mtime(cand_path, today_str)
+        res = _read_fresh_draft_with_mtime(cand_path, today_str, tz_name=tz_name)
         if res and (draft_validator is None or draft_validator(res[0])):
             if best_draft is None or res[1] > best_draft[1]:
                 best_draft = (res[0], res[1], cand_path)
@@ -491,7 +511,7 @@ def find_report_text(
         if archive_cand is not None:
             adate, apath, amtime, anote = archive_cand
             archive_written_today = (adate == today_str) or (
-                datetime.fromtimestamp(amtime).strftime("%Y-%m-%d") == today_str
+                bot_date_from_timestamp(amtime, tz_name) == today_str
             )
             if archive_written_today and amtime >= draft_mtime:
                 return apath.read_text(encoding="utf-8"), {
@@ -520,6 +540,34 @@ def find_report_text(
         }
 
     return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
+
+
+def load_sample_report(
+    repo_root: Path,
+    view: str,
+    *,
+    now_dt: datetime | None = None,
+) -> tuple[str | None, dict[str, str]]:
+    """读取仓库内置的脱敏中文示例归档（供 `dbot demo` 零配置体验终端排版）。"""
+    resolved_view, _ = resolve_view(view, now_dt=now_dt)
+    spec = SINGLE_VIEW_SPECS[resolved_view]
+    bot_key = spec["bot"]
+    fname = SAMPLE_FILES.get(resolved_view, "")
+    if not fname:
+        return None, {"bot": bot_key, "view": resolved_view, "date": "", "source_file": "", "note": "未找到示例"}
+    sample_path = Path(repo_root) / "shared" / "samples" / fname
+    if not sample_path.is_file():
+        return None, {"bot": bot_key, "view": resolved_view, "date": "", "source_file": "", "note": "示例文件缺失"}
+    text = sample_path.read_text(encoding="utf-8").strip()
+    m_date = re.search(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)", text[:200])
+    sample_date = m_date.group(1) if m_date else "sample"
+    return text, {
+        "bot": bot_key,
+        "view": resolved_view,
+        "date": sample_date,
+        "source_file": str(sample_path),
+        "note": "内置示例",
+    }
 
 
 def _strip_outer_code_fence(text: str) -> str:
@@ -1008,7 +1056,9 @@ def _latest_status_for_bot(
 
 def format_status_table(repo_root: Path, *, now_dt: datetime | None = None, color: bool = True) -> str:
     """汇总 5 个 Bot 今日运行状态、最近归档、Notion 同步与零产告警。"""
-    now = now_dt or datetime.now()
+    shared_env = build_bot_env(Path(repo_root) / "shared", "", repo_root=repo_root)
+    tz_name = (shared_env.get("BOT_TZ") or "").strip() or None
+    now = now_dt or bot_now(tz_name)
     today = now.strftime("%Y-%m-%d")
     header = f"Daily Bots 运行概览 ({today})"
     out: list[str] = [f"{_BOLD_YELLOW}{header}{_RESET}" if color else header, ""]
@@ -1063,7 +1113,13 @@ def _check_notion_schema_online(api_key: str, db_id: str, proxies: dict[str, str
     return True, "6 属性 Schema 校验通过"
 
 
-def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = None) -> int:
+def run_doctor(
+    repo_root: Path,
+    *,
+    online: bool = False,
+    color: bool | None = None,
+    now_dt: datetime | None = None,
+) -> int:
     """检查运行环境、分层 API 配置与可选在线连通性（绝不打印任何凭据明文）。"""
     root = Path(repo_root)
     use_color = should_use_color(False) if color is None else color
@@ -1071,7 +1127,7 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
     def _tag(kind: str) -> str:
         if not use_color:
             return f"[{kind}]"
-        palette = {"OK": _GREEN, "FAIL": _RED, "OPTIONAL": _YELLOW, "INFO": _CYAN}
+        palette = {"OK": _GREEN, "FAIL": _RED, "WARN": _YELLOW, "OPTIONAL": _YELLOW, "INFO": _CYAN}
         tone = palette.get(kind, "")
         return f"{tone}[{kind}]{_RESET}" if tone else f"[{kind}]"
 
@@ -1112,6 +1168,15 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
 
     # 分层配置状态（只输出是否已配，不输出密钥）
     shared_env = build_bot_env(root / "shared", "", repo_root=root)
+    tz_raw = (shared_env.get("BOT_TZ") or "").strip()
+    _, tz_label, tz_valid = resolve_bot_tz_info(tz_raw or None)
+    if tz_valid:
+        print(f"  {_tag('INFO')} 运行时区 (BOT_TZ): {tz_label}")
+    else:
+        print(f"  {_tag('WARN')} BOT_TZ={tz_raw!r} 无效或不可用，已回退默认 {tz_label}")
+    doctor_now = now_dt or bot_now(tz_raw or None)
+    for h_warn in holiday_coverage_warnings(doctor_now):
+        print(f"  {_tag('WARN')} {h_warn}")
     builder_env = build_bot_env(root / "ai-builder-bot", "ai-builder-bot", repo_root=root)
     a_share_env = build_bot_env(
         root / "a-share-bot", "a-share-bot", repo_root=root,

@@ -57,6 +57,7 @@ jobs:
         run: |
           python -m pip install --no-deps -e .
           dbot list
+          dbot demo --plain
           dbot doctor --plain
 
       - name: Run repo hygiene checks

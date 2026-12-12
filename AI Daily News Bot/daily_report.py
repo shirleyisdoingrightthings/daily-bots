@@ -37,6 +37,7 @@ from bot_utils import (DEFAULT_BROWSER_UA, retry_sleep, fetch_rss, parse_entry_d
                        emit_fetch_output, record_daily_ledger,
                        get_thread_session, parallel_map,
                        format_recent_self_headlines,
+                       bot_now, bot_today, resolve_run_source,
                        redact_secrets)
 
 LOG_FILE    = Path(__file__).parent / "logs" / "run.log"
@@ -533,7 +534,7 @@ def run_fetch() -> int:
         return 0
 
     # 写边车：OK 日志摘要 + metrics，供 send 模式回填（保持 health_check 监控存活）
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = bot_today(dt_cls=datetime)
     log_summary = f"抓取{rss_fetched}条 → 保留{entry_count}条"
     atomic_json_write(
         FETCH_META,
@@ -586,12 +587,12 @@ def run_send(draft_path: Path) -> int:
         require_x_links=False,
         sent_urls=SENT_URLS,
         record_all_hrefs=True,
-        extra_metrics={"ai_calls": 0, "source": "antigravity"},
+        extra_metrics={"ai_calls": 0, "source": resolve_run_source()},
         already_ran_today_fn=already_ran_today,
         send_feishu_fn=send_report,
         record_daily_ledger_fn=record_daily_ledger,
         record_sent_urls_fn=record_sent_urls,
-        now_fn=datetime.now,
+        now_fn=lambda: bot_now(dt_cls=datetime),
     )
 
 

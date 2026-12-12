@@ -7,11 +7,10 @@ import json
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date
 from functools import wraps
 from pathlib import Path
 
-from _bot_core.runtime import _file_lock, atomic_json_write
+from _bot_core.runtime import _file_lock, atomic_json_write, bot_today
 
 _state_path: ContextVar[Path | None] = ContextVar("delivery_state_path", default=None)
 _part: ContextVar[str] = ContextVar("delivery_part", default="report")
@@ -52,7 +51,7 @@ def send_cards(webhook, pages, secret, send_card, pause, rejected):
             send_card(webhook, page, secret=secret)
         return
 
-    today = date.today().isoformat()
+    today = bot_today()
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

@@ -6,7 +6,7 @@
 
 🌐 **English** | [简体中文](./README.zh-CN.md)
 
-`daily-bots` is a modular intelligence monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines** across **AI News, X Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and China A-Shares**. Built with zero LLM vendor lock-in, Python scripts (`*_report.py`) handle deterministic fetching, deduplication, and delivery while editorial rules live in pure Markdown (`prompt*.md`), output either to the **`dbot` Terminal CLI** or automated **Feishu Card 2.0 + Notion** pipelines.
+`daily-bots` is a **Chinese-language AI & cross-market daily briefing engine** (with English engineering documentation) structured as a modular monorepo of **5 independent bots** orchestrated into **3 chronological daily pipelines** across **AI News, X Hotspots & AI Builders, GitHub & Hacker News, US Equities & Crypto, and China A-Shares**. Built with zero LLM vendor lock-in, Python scripts (`*_report.py`) handle deterministic fetching, deduplication, and delivery while editorial rules live in pure Markdown (`prompt*.md`), output either to the **`dbot` Terminal CLI** or automated **Feishu Card 2.0 + Notion** pipelines (all generated briefings, CLI diagnostics, and Notion schema properties are in Chinese).
 
 > **Jump to**: [System Architecture](#system-architecture) · [Pipelines](#pipelines) · [Repository Layout](#repository-layout) · [Quickstart & Showcase](#quickstart) · [Engineering Docs](#engineering--reference-docs)
 
@@ -14,7 +14,7 @@
 
 ## System Architecture
 
-All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zero schedule overlap and atomic cross-bot deduplication:
+All scheduled pipelines run sequentially in **`BOT_TZ`** (default **`Asia/Shanghai` / `UTC+8`**, safe on UTC Linux servers) with zero schedule overlap and atomic cross-bot deduplication:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-en-dark.svg">
@@ -22,8 +22,8 @@ All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zer
   <img alt="Daily Bots Horizontal System Architecture" src="./docs/assets/architecture-en-light.svg" width="100%">
 </picture>
 
-- **Single-bot mode (`fetch → draft → send`)**: `fetch` pulls primary sources into `logs/last_context.txt`; your AI agent reads `prompt*.md` + context to write `logs/report_draft.txt`; `send` checks freshness, delivers paginated Feishu Card 2.0 messages, upserts to Notion, and updates the shared ledger.
-- **Chained mode (`prefetch → render`)**: `python3 run.py prefetch <ai-daily|morning-catchup>` overlaps downstream network scraping with Stage 1 drafting, `--async-notion` offloads Notion writes after Feishu delivery, and `python3 run.py render <bot>` assembles fresh downstream context locally in `<50ms`.
+- **Single-bot mode (`fetch → draft → send`)**: `fetch` pulls primary sources into `logs/last_context.txt`; your AI agent (or `python3 run.py <bot> draft`) reads `prompt*.md` + context to write `logs/report_draft.txt`; `send` checks freshness, delivers paginated Feishu Card 2.0 messages, upserts to Notion, and updates the shared ledger.
+- **Chained & headless mode (`prefetch → render` / `run.py auto`)**: `python3 run.py prefetch <ai-daily|morning-catchup>` overlaps downstream network scraping with Stage 1 drafting, `--async-notion` offloads Notion writes after Feishu delivery, `python3 run.py render <bot>` assembles fresh downstream context locally in `<50ms`, and `python3 run.py auto <bot|ai-daily|morning-catchup>` runs the full pipeline headlessly for standard `crontab` deployments.
 
 ---
 
@@ -44,14 +44,14 @@ All scheduled pipelines run sequentially in **`UTC+8` (Asia/Shanghai)** with zer
 
 ```text
 daily-bots/
-├── run.py                  # Unified cross-platform CLI & `dbot` entrypoint (terminal views/doctor/fetch/prefetch/render/send)
+├── run.py                  # Unified cross-platform CLI & `dbot` entrypoint (demo/views/doctor/fetch/prefetch/render/draft/auto/send)
 ├── .env.example            # Environment variable template (Feishu, X List, Notion, Exa, Proxy)
 ├── AI Daily News Bot/      # 09:00 Stage 1: Global AI Industry News
 ├── ai-builder-bot/         # 09:00 Stage 2: X Hotspots & AI Builder (Public X List)
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 Stage 1: US Close + 24h Crypto (`us_catalog` / `us_sources` / `us_context` / `market_events`)
 ├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close (`cn_catalog` / `cn_sources` / `market_context_cn`)
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 260 Python + 5 JS tests)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, samples, SKILL.md, 271 Python + 5 JS tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -63,8 +63,8 @@ Pick the workflow that fits your setup:
 
 | Setup | Best For | Output Channel | Extra API / LLM Needs | Setup Time |
 | :--- | :--- | :--- | :--- | :--- |
-| **Option 1 · Terminal CLI (`dbot`)** | Reading briefings directly in your terminal with zero Feishu / Notion setup | Terminal (ANSI + OSC 8 links / `--plain` / `--json`) | `0` keys for local archives; `BOT_AGENT_CMD` or `BOT_LLM_API_KEY` for `--fresh` Chinese drafts | ~30s |
-| **Option 2 · Agent Scheduled Setup** | Automated daily delivery to Feishu groups & a Notion archive database | Feishu Card 2.0 + Notion 6-property database | Feishu webhook (`+` optional Notion / `twitterapi.io` / `EXA_API_KEY`) driven by your AI coding agent | ~5 min |
+| **Option 1 · Terminal CLI (`dbot`)** | Reading Chinese briefings directly in your terminal with zero Feishu / Notion setup | Terminal (ANSI + OSC 8 links / `--plain` / `--json`) | `0` keys for `dbot demo` & local archives; `BOT_AGENT_CMD` or `BOT_LLM_API_KEY` for `--fresh` drafts | ~30s |
+| **Option 2 · Scheduled Automation (Agent or Cron)** | Automated daily delivery to Feishu groups & a Notion archive database | Feishu Card 2.0 + Notion 6-property database | Feishu webhook (`+` optional Notion / `twitterapi.io` / `EXA_API_KEY`) driven by `SKILL.md` Agent or `run.py auto` cron | ~5 min |
 
 ### Option 1 — Terminal CLI (`dbot`, No Feishu / Notion Required)
 
@@ -73,7 +73,8 @@ Pick the workflow that fits your setup:
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
    python3 -m pip install -e .
-   dbot doctor
+   dbot demo          # Zero-config preview of ANSI + OSC 8 Chinese terminal briefings
+   dbot doctor        # Check Python, BOT_TZ, holiday coverage & tiered config
    ```
    > `pip install -e .` is intentionally editable/source-tree-only because bots resolve sibling directories relative to the repository root (non-editable wheel installs are unsupported). Don't want to install? Run `python3 run.py <cmd>` inside the repo, or see [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup) for zero-install permanent aliases and multi-Python / PEP 668 setup.
 
@@ -88,7 +89,8 @@ Pick the workflow that fits your setup:
 | `dbot x` | X Hotspots & AI Builder (30-sec brief + 5–7 threads + quick radar) | Needs `TWITTERAPI_IO_KEY` + `X_LIST_ID` |
 | `dbot gh` / `dbot hn` / `dbot gh-hn` | GitHub New Rising (`--all` adds repeat stars) / HN Top 8 / Combined | Separate views or combined edition |
 | `dbot ai-daily` / `dbot market` / `dbot today` | AI 3-in-1 (`ai` + `x` + `gh-hn`) / Market Chain / All 5 Channels | Composite batch terminal views |
-| `dbot status` / `dbot doctor` | 5-Bot daily run & archive table / tiered config check (`--online`) | Prints built-in command cheat sheet; never prints secrets |
+| `dbot demo [channel]` | Zero-config offline preview of built-in Chinese sample briefings (default `ai`) | Try `dbot demo us --full`, `dbot demo cn-close`, `dbot demo today` |
+| `dbot status` / `dbot doctor` | 5-Bot daily run & archive table / tiered config check (`--online`) | Checks `BOT_TZ`, holiday coverage & prints built-in cheat sheet; never prints secrets |
 
 3. **Two Running Modes** *(replace `<cmd>` with `us`, `cn`, `ai`, `x`, `gh-hn`, `ai-daily`, etc.)*:
    - **`dbot <cmd>` (Default — Instant Local Briefing)**: zero network, zero LLM; reads today's newest local briefing in milliseconds (compares today's Option 2 archive vs. any newer `--fresh` draft by file `mtime`, and falls back to the latest historical archive if none exists today).
@@ -135,16 +137,16 @@ Pick the workflow that fits your setup:
 
 </details>
 
-### Option 2 — Agent-Guided Scheduled Setup (Feishu + Notion)
+### Option 2 — Scheduled Automation (Feishu + Notion · Agent `SKILL.md` or Headless Cron)
 
-Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion knowledge base:
+Wire unattended `Asia/Shanghai` (`BOT_TZ`) pipelines into your team's Feishu groups and Notion knowledge base:
 
 1. Prepare at least one Feishu custom bot webhook (`FEISHU_WEBHOOK` and/or `FEISHU_WEBHOOK_CN` for A-shares), plus optional Notion 6-property database / `TWITTERAPI_IO_KEY`.
 2. Paste this prompt along with the repository URL into **Antigravity, Claude Code, Codex, Cursor, or Gemini CLI**:
    ```text
    Clone https://github.com/shirleyisdoingrightthings/daily-bots.git, read AGENTS.md, .env.example, and docs/SETUP.md, install requirements, run `python3 run.py doctor`, guide me through filling Feishu webhooks (plus optional Notion 6-property DB / twitterapi.io X List / proxy), verify with `python3 run.py doctor --online`, and wire the scheduled tasks in shared/scheduled-tasks/.
    ```
-3. Verify connectivity with `python3 run.py doctor --online` and activate the `SKILL.md` schedules under `shared/scheduled-tasks/`.
+3. Verify connectivity with `python3 run.py doctor --online` and activate the `SKILL.md` schedules under `shared/scheduled-tasks/` — or run headlessly via standard `crontab` using `python3 run.py auto <ai-daily|morning-catchup|a-share close>` (see [`docs/SETUP.md#headless-cron-deployment`](./docs/SETUP.md#headless-cron-deployment)).
 
 <details>
 <summary><strong>📸 Feishu &amp; Notion Showcase (Click to Expand · All 5 Bots · Notion Archive vs. Feishu Card 2.0)</strong></summary>
@@ -208,7 +210,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(260 offline Python unit tests + 5 Node dashboard tests, `compileall`, `check_repo_hygiene.py`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(271 offline Python unit tests + 5 Node dashboard tests, `compileall`, `check_repo_hygiene.py`, `demo`, `doctor`, `prefetch`/`render`, `draft`/`auto`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

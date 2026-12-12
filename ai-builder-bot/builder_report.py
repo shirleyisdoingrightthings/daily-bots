@@ -14,7 +14,7 @@ AI Builder 日报
 - archive-only：读取写好的稿子文件 → 清洗 HTML → 仅归档本地与 Notion + 写日志（不推飞书）
 - test-list   ：只读测试 X List 与数据源连通性，不写 run.log 或 last_context.txt
 
-写稿规范在同目录 prompt.md，由 Antigravity Sidecar 定时任务读取。
+写稿规范在同目录 prompt.md，由 AI Agent 定时任务或 run.py draft/auto 读取。
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ from bot_utils import (already_ran_today, load_sent_urls, url_key,
                        format_ledger_context,
                        format_recent_self_headlines,
                        parallel_map,
+                       bot_now, bot_today,
                        redact_secrets)
 from env_loader import build_bot_env
 
@@ -986,17 +987,18 @@ def _emit_fetch_success(context: str, metrics: dict) -> int:
         write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
         return 0
 
+    today_str = bot_today(dt_cls=datetime)
     atomic_json_write(
         FETCH_META,
         {"log_summary": f"builder {metrics['builders']} 位 / 推文 {metrics['tweets']} 条（X List 直连）",
-         "fetch_date": datetime.now().strftime("%Y-%m-%d"),
+         "fetch_date": today_str,
          "metrics": metrics},
         indent=None,
     )
 
     out = [
         "=== FETCH_OK ===",
-        f"今天日期：{datetime.now().strftime('%Y-%m-%d')}",
+        f"今天日期：{today_str}",
         "=== CONTEXT_BEGIN ===",
         context,
         "=== CONTEXT_END ===",
@@ -1091,7 +1093,7 @@ def run_raw_fetch() -> int:
         write_log("WARN", "X List 窗口内没有可用的新推文，未发送")
         return 0
 
-    now_local = datetime.now()
+    now_local = bot_now(dt_cls=datetime)
     stats_serial = dict(stats)
     if isinstance(stats_serial.get("fetched_at"), datetime):
         stats_serial["fetched_at"] = stats_serial["fetched_at"].isoformat()
@@ -1118,7 +1120,7 @@ def run_render() -> int:
         print("=== SKIP_ALREADY_RAN ===")
         return 0
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = bot_today(dt_cls=datetime)
     cache_data = None
     reason = "缓存文件不存在"
     if RAW_CACHE.is_file():
@@ -1243,7 +1245,7 @@ def run_archive_only(draft_path: Path) -> int:
         write_log("FAIL", msg)
         return 1
 
-    doc_date = extract_report_date(report) or datetime.now().strftime("%Y-%m-%d")
+    doc_date = extract_report_date(report) or bot_today(dt_cls=datetime)
     meta_summary = ""
     if FETCH_META.exists():
         try:

@@ -58,14 +58,17 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` / `high` (default) |
 | `COINGECKO_API_KEY` | Optional (US Stock) | Optional CoinGecko Demo key for crypto quote requests |
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
+| `PROXY_CANDIDATES` | Optional (all bots) | Comma-separated local fallback proxy ports probed when `HTTP_PROXY`/`HTTPS_PROXY` is unreachable (empty by default; unreachable proxy falls back directly to no-proxy) |
+| `BOT_TZ` | Optional (all bots) | Business timezone for schedule windows, market holiday checks, and archive dates (default: `Asia/Shanghai`; supports IANA names or fixed offsets like `UTC+8`, ensuring identical behavior on UTC Linux VPS/NAS hosts) |
+| `BOT_RUN_SOURCE` | Optional (all bots) | Run source tag recorded in `logs/run.jsonl` (default: `agent`; `run.py auto` automatically sets `auto`) |
 | `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log` and `run.jsonl` (default: `15`) |
 | `BOT_ARCHIVE_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `logs/archive/*.txt` (default: `7`) |
-| `BOT_AGENT_CMD` | Optional (`dbot --fresh`) | Local agent CLI command for single-view drafting via stdin (`"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format json -p {prompt}"`) |
-| `BOT_AGENT_CMD_COMPOSITE` | Optional (`dbot --fresh`) | Optional Agent CLI override for composite views (`dbot ai-daily`, `dbot market`, `dbot today`), allowing a stronger/orchestrating model while keeping single views on a fast `BOT_AGENT_CMD` tier |
+| `BOT_AGENT_CMD` | Optional (`dbot --fresh`, `run.py draft/auto`) | Local agent CLI command for single-view or headless drafting via stdin (`"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`) or `{prompt}` placeholder (`"agy --disable-slash-commands --output-format json -p {prompt}"`) |
+| `BOT_AGENT_CMD_COMPOSITE` | Optional (`dbot --fresh`, `run.py auto --composite`) | Optional Agent CLI override for composite views (`dbot ai-daily`, `dbot market`, `dbot today`) or `--composite` headless runs |
 | `BOT_NO_ANIM` | Optional (`dbot`) | Set `1` to disable animated terminal hurdle progress and emit only a one-line timing/token summary |
-| `BOT_DRAFT_TIMEOUT` | Optional (`dbot --fresh`) | Subprocess/REST timeout in seconds for on-demand drafting (default `300`, clamped to `30–900`) |
-| `BOT_LLM_API_KEY` | Optional (`dbot --fresh`) | Direct REST API key (OpenAI-compatible or Gemini) when not using `BOT_AGENT_CMD` |
-| `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`) | Endpoint override, single-view model (`gpt-4.1-mini` / `gemini-2.5-flash`), optional composite-view model override, or explicit `gemini` provider |
+| `BOT_DRAFT_TIMEOUT` | Optional (`dbot --fresh`, `run.py draft/auto`) | Subprocess/REST timeout in seconds for on-demand and headless drafting (default `300`, clamped to `30–900`) |
+| `BOT_LLM_API_KEY` | Optional (`dbot --fresh`, `run.py draft/auto`) | Direct REST API key (OpenAI-compatible or Gemini) when not using `BOT_AGENT_CMD` |
+| `BOT_LLM_BASE_URL` / `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_PROVIDER` | Optional (`dbot --fresh`, `run.py draft/auto`) | Endpoint override, single-view model (`gpt-4.1-mini` / `gemini-2.5-flash`), optional composite-view model override, or explicit `gemini` provider |
 | `BOT_LOCAL_ONLY` | Optional (all bots) | Set `1` (or pass `--local-only` to `run.py <bot> send`) to skip Feishu and save/archive locally |
 | `DAILY_BOTS_HOME` | Optional (`dbot`) | Explicit path to repository root when running installed `dbot` outside the repo directory |
 | `BOT_PYTHON` | Optional (all bots) | Absolute path to the Python interpreter used by `run.py` subprocesses and `--async-notion` workers |
@@ -86,6 +89,36 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
   - **Argument-based CLIs (such as `agy`)**: include `{prompt}` so `run.py` passes the prompt+context argument directly instead of via stdin: `BOT_AGENT_CMD="agy --disable-slash-commands --output-format json -p {prompt}"`.
   - **Tiered model routing (`single` vs `composite`)**: Optionally set `BOT_AGENT_CMD_COMPOSITE` (or `BOT_LLM_MODEL_COMPOSITE` for REST) to route composite commands (`dbot ai-daily`, `dbot market`, `dbot today`) to a stronger orchestrating model while keeping fast single-channel runs (`dbot us`, `dbot cn`, `dbot ai`, etc.) on `BOT_AGENT_CMD`.
   - Using `--output-format json` lets `dbot` surface exact `input`/`output`/`thinking`/`cache` token counts alongside stage timings and the retro hurdle progress bar; plain-text CLIs automatically fall back to `~` token estimates (`BOT_NO_ANIM=1` or `--plain` disables live animation).
+
+---
+
+## Headless Cron Deployment
+
+To run unattended pipelines on a standard Linux VPS, NAS, or macOS machine without an Agent `SKILL.md` scheduler, configure either `BOT_AGENT_CMD` or `BOT_LLM_API_KEY` in `.env`, then schedule `python3 run.py auto <target>` with explicit `BOT_TZ=Asia/Shanghai` (preventing session/date drift on UTC hosts):
+
+```cron
+# Ensure cron fires in Beijing time (if your cron daemon does not support CRON_TZ,
+# convert the hours below to UTC: 01:00, 01:05, 08:15, 02:00, 03:00, 09:15)
+CRON_TZ=Asia/Shanghai
+BOT_TZ=Asia/Shanghai
+
+# 09:00 AI 3-in-1 chain (prefetch -> Stage 1 draft+send -> Stage 2/3 render+draft+send)
+0 9 * * * cd /path/to/daily-bots && /usr/bin/python3 run.py auto ai-daily --async-notion >> /tmp/daily-bots-ai.log 2>&1
+
+# 09:05 Morning Market chain (Tue-Sat US Stock + Mon-Fri A-Share Premarket; holidays auto-skip)
+5 9 * * 1-6 cd /path/to/daily-bots && /usr/bin/python3 run.py auto morning-catchup --async-notion >> /tmp/daily-bots-morning.log 2>&1
+
+# 16:15 China A-Share Close review (Mon-Fri)
+15 16 * * 1-5 cd /path/to/daily-bots && /usr/bin/python3 run.py auto a-share close --async-notion >> /tmp/daily-bots-cn-close.log 2>&1
+
+# Optional Level-1 health checks & Notion backfill
+0 10 * * * cd /path/to/daily-bots && /usr/bin/python3 run.py chain-health >> /tmp/daily-bots-health.log 2>&1
+15 17 * * 1-5 cd /path/to/daily-bots && /usr/bin/python3 run.py health a-share --session close >> /tmp/daily-bots-health.log 2>&1
+```
+
+- **Local-only cron archiving**: append `--local-only` instead of configuring Feishu webhooks to build fresh daily local archives ready for instant `dbot <cmd>` reading.
+- **Step-by-step control**: use `python3 run.py <bot> fetch`, `python3 run.py <bot> draft`, and `python3 run.py <bot> send` separately if you want to inspect drafts between stages.
+- **Delivery safety**: `run.py auto` preserves cross-bot ledger dedup, A-share `08:30–09:24` premarket send cutoff, and `delivery_state.json` uncertain-card guards (pausing instead of overwriting an unconfirmed draft).
 
 ---
 
@@ -144,7 +177,15 @@ python3 run.py reconcile --dry-run
 # Preview or prune bot logs (>15d) & local archives (>7d)
 python3 run.py prune-logs --dry-run
 
-# Check environment, tiered API config & connectivity (never prints secrets)
+# Preview built-in sanitized Chinese briefings with zero setup or API keys
+python3 run.py demo
+python3 run.py demo us --full
+
+# Run a single bot or full chain headlessly (fetch/prefetch -> render -> draft -> send)
+python3 run.py auto ai-daily --local-only
+python3 run.py auto a-share close --async-notion
+
+# Check environment, BOT_TZ, holiday table coverage, tiered API config & connectivity (never prints secrets)
 python3 run.py doctor --online
 
 # Archive locally and skip Feishu when running terminal-only workflows

@@ -323,7 +323,7 @@ class TestAIBuilderFetchCharacterization(unittest.TestCase):
             tdir = Path(tmp)
             sent_file = tdir / "sent_urls.json"
             ledger_file = tdir / "daily_topic_ledger.json"
-            today_iso = datetime.now().strftime("%Y-%m-%d")
+            today_iso = bot_utils.bot_today()
 
             bot_utils.record_daily_ledger(
                 "🤖 AI 产业日报",

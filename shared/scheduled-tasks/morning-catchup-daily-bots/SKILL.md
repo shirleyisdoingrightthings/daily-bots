@@ -16,7 +16,7 @@ description: 每周一至周六早 09:05 严格串行运行：第 1 棒《美股
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 步骤 0 — 09:05 并行预抓取（美股完整上下文 + A 股盘前原始行情/电报/K 线）
-执行命令（遇沙盒拦截网络或本地代理时使用 `BypassSandbox: true`）：
+执行命令（若当前 Agent 沙盒拦截网络或本地代理，请放行联网执行，例如在 Antigravity 中传 `BypassSandbox: true`）：
 ```bash
 python3 run.py prefetch morning-catchup
 ```

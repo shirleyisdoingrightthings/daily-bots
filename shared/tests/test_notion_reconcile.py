@@ -335,7 +335,7 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
             sys.path.insert(0, str(repo_root))
         import run as runner
 
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = bot_utils.bot_today()
         with tempfile.TemporaryDirectory() as tmp:
             fake_root = Path(tmp)
             bot_dir = fake_root / "AI Daily News Bot"
@@ -430,7 +430,8 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
             plain = logs / "report_cn.txt"
             plain.write_text("开盘前瞻 · 2026-11-27\n上次收盘复盘", encoding="utf-8")
             import os
-            os.utime(plain, (now.timestamp(),) * 2)
+            now_ts = bot_utils.bot_timestamp(now)
+            os.utime(plain, (now_ts,) * 2)
             with patch.dict(os.environ, {}, clear=True), patch.object(runner.time, "sleep") as sleep, patch.object(runner, "run_bot_mode") as send:
                 def check():
                     return runner.run_health_check("a-share", session_filter="close", now_dt=now,
@@ -440,7 +441,7 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
                 self.assertIn("- [ ]", (bot / "changelog.md").read_text(encoding="utf-8"))
                 close = logs / "report_cn_close.txt"
                 close.write_text("收盘复盘 · 2026-11-27", encoding="utf-8")
-                os.utime(close, (now.timestamp() - 1,) * 2)
+                os.utime(close, (now_ts - 1,) * 2)
                 self.assertEqual(check(), 1)
                 sleep.assert_called_once_with(2)
                 send.assert_called_once_with("a-share", "send", ["--session", "close"], repo_root=root)
@@ -451,7 +452,7 @@ class TestUnifiedRunCliAndHealthCheck(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / ".ok_streak"
             path.write_text("2\n", encoding="utf-8")
-            ts = datetime(2026, 11, 27, 17).timestamp()
+            ts = bot_utils.bot_timestamp(datetime(2026, 11, 27, 17))
             os.utime(path, (ts, ts))
             self.assertEqual(runner._update_ok_streak(path, "2026-11-27"), 2)
             self.assertEqual(runner._update_ok_streak(path, "2026-11-28"), 3)

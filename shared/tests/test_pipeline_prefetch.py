@@ -77,7 +77,7 @@ def _make_sample_a_share_payload(today_str: str) -> dict:
     return {
         "date_str": today_str,
         "session_mode": "premarket",
-        "fetched_at": datetime.now().isoformat(),
+        "fetched_at": bot_utils.bot_now().isoformat(),
         "fetched_at_ts": time.time(),
         "sh_date": "20261201",
         "is_premarket_intraday": False,
@@ -123,10 +123,10 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             seen_history = tdir / "seen_history.json"
             ledger_file = tdir / "daily_topic_ledger.json"
 
-            today_iso = datetime.now().strftime("%Y-%m-%d")
+            today_iso = bot_utils.bot_today()
             raw_payload = {
                 "date_str": today_iso,
-                "fetched_at": datetime.now().isoformat(),
+                "fetched_at": bot_utils.bot_now().isoformat(),
                 "fetched_at_ts": time.time(),
                 "since": "daily",
                 "gh_err": "",
@@ -239,11 +239,11 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             sent_urls = tdir / "sent_urls.json"
             ledger_file = tdir / "daily_topic_ledger.json"
 
-            today_iso = datetime.now().strftime("%Y-%m-%d")
+            today_iso = bot_utils.bot_today()
             now_utc = datetime.now(timezone.utc)
             raw_payload = {
                 "date_str": today_iso,
-                "fetched_at": datetime.now().isoformat(),
+                "fetched_at": bot_utils.bot_now().isoformat(),
                 "fetched_at_ts": time.time(),
                 "rows": [
                     {
@@ -372,7 +372,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             us_bot_logs = tdir / "us_bot" / "logs"
             us_bot_logs.mkdir(parents=True)
 
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = bot_utils.bot_today()
             raw_cache_path = logs / "raw_cache_premarket.json"
             raw_cache_path.write_text(
                 json.dumps(_make_sample_a_share_payload(today_str), ensure_ascii=False),
@@ -424,7 +424,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             tdir = Path(tmp)
             missing_cache = tdir / "missing_raw_cache.json"
             stale_cache = tdir / "stale_raw_cache.json"
-            today_iso = datetime.now().strftime("%Y-%m-%d")
+            today_iso = bot_utils.bot_today()
 
             stale_cache.write_text(
                 json.dumps(
@@ -432,7 +432,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                         "date_str": today_iso,
                         "since": "daily",
                         "session_mode": "premarket",
-                        "fetched_at": (datetime.now() - timedelta(hours=3)).isoformat(),
+                        "fetched_at": (bot_utils.bot_now() - timedelta(hours=3)).isoformat(),
                         "fetched_at_ts": time.time() - 10800,
                         "gh_data": {},
                         "hn_data": {},
@@ -629,7 +629,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
             # 3. a-share raw-fetch writes raw_cache_premarket.json without reading US report
             cn_logs = tdir / "cn_logs"
             cn_logs.mkdir()
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = bot_utils.bot_today()
             sample_payload = _make_sample_a_share_payload(today_str)
             buf_cn = io.StringIO()
             with patch.object(asr, "BASE", tdir), \
@@ -801,7 +801,7 @@ class TestPipelinePrefetchAndRender(unittest.TestCase):
                 with patch.object(
                     br,
                     "load_daily_ledger",
-                    return_value={"urls": set(), "x_status_ids": {"1001"}, "titles": set(), "date": datetime.now().strftime("%Y-%m-%d")},
+                    return_value={"urls": set(), "x_status_ids": {"1001"}, "titles": set(), "date": bot_utils.bot_today()},
                 ):
                     buf_ren = io.StringIO()
                     with redirect_stdout(buf_ren):

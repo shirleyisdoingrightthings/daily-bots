@@ -16,6 +16,7 @@ if str(_BOT_DIR) not in sys.path:
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 
+from bot_utils import bot_now, bot_timestamp  # noqa: E402
 from cn_catalog import (  # noqa: E402
     CN_BOND_ETFS,
     CN_BROAD_ETFS,
@@ -111,7 +112,8 @@ def _load_latest_us_report(
     us_inx_date: str = "",
 ) -> tuple[str, str, str, str]:
     """自动读取今早刚跑完的《美股收盘 & 加密行情日报》，并交叉校验 us.INX 实时交易日。"""
-    ref_now = now or datetime.now()
+    ref_now = now or bot_now("Asia/Shanghai")
+    ref_ts = bot_timestamp(ref_now, "Asia/Shanghai")
     m_path = us_bot_dir / "logs" / "report_market.txt"
     n_path = us_bot_dir / "logs" / "report_news.txt"
     us_market = ""
@@ -120,7 +122,7 @@ def _load_latest_us_report(
 
     if m_path.exists():
         try:
-            age_h = (ref_now.timestamp() - m_path.stat().st_mtime) / 3600.0
+            age_h = (ref_ts - m_path.stat().st_mtime) / 3600.0
             if age_h <= 84:
                 us_market = m_path.read_text(encoding="utf-8").strip()
                 us_source_label = f"承接 us stock bot 最新成稿（更新于 {age_h:.1f} 小时前）"
@@ -128,7 +130,7 @@ def _load_latest_us_report(
             pass
     if n_path.exists():
         try:
-            age_h = (ref_now.timestamp() - n_path.stat().st_mtime) / 3600.0
+            age_h = (ref_ts - n_path.stat().st_mtime) / 3600.0
             if age_h <= 84:
                 us_news = n_path.read_text(encoding="utf-8").strip()
         except Exception:
