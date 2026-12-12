@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from _bot_core import bu_attr
-from _bot_core.runtime import atomic_json_update
+from _bot_core.runtime import atomic_json_update, bot_now, bot_today
 
 SENT_URLS_KEEP_DAYS = 7
 
@@ -31,8 +31,7 @@ X_POST_RE = re.compile(
 
 
 def _days_ago_str(days: int) -> str:
-    dt_cls = bu_attr("datetime", datetime)
-    return (dt_cls.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    return (bot_now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
 
 def url_key(url: str) -> str:
@@ -85,8 +84,7 @@ def load_sent_urls(path, keep_days: int = SENT_URLS_KEEP_DAYS) -> set[str]:
 def record_sent_urls(path, urls, keep_days: int = SENT_URLS_KEEP_DAYS) -> int:
     """把本次实际推送的 URL 记入档案并裁掉过期条目，返回归档总量（加锁原子写入）。"""
     p = Path(path)
-    dt_cls = bu_attr("datetime", datetime)
-    today = dt_cls.now().strftime("%Y-%m-%d")
+    today = bot_today()
     cutoff = _days_ago_str(keep_days)
     key_fn = bu_attr("url_key", url_key)
 
@@ -191,7 +189,6 @@ def record_daily_ledger(
     """将某 Bot 当日已发布/归档的稿件条目与 URL 原子加锁记入共享当日账本。"""
     default_ledger = bu_attr("DAILY_LEDGER_FILE", DAILY_LEDGER_FILE)
     target_path = Path(ledger_path) if ledger_path is not None else default_ledger
-    dt_cls = bu_attr("datetime", datetime)
     key_fn = bu_attr("url_key", url_key)
     hrefs_fn = bu_attr("extract_hrefs", extract_hrefs)
     headlines_fn = bu_attr("extract_report_headlines", extract_report_headlines)
@@ -200,7 +197,7 @@ def record_daily_ledger(
         doc_date = (
             date_str
             or _extract_report_date(report_text)
-            or dt_cls.now().strftime("%Y-%m-%d")
+            or bot_today()
         )
         all_hrefs = list(hrefs_fn(report_text)) + list(urls or [])
         norm_urls: set[str] = set()
@@ -222,7 +219,7 @@ def record_daily_ledger(
             cleaned = {d: v for d, v in data.items() if isinstance(d, str) and d >= cutoff and isinstance(v, dict)}
             day_bucket = cleaned.setdefault(doc_date, {})
             day_bucket[bot_name] = {
-                "ts": dt_cls.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "ts": bot_now().strftime("%Y-%m-%d %H:%M:%S"),
                 "headlines": headlines,
                 "urls": sorted(norm_urls),
                 "x_status_ids": sorted(x_ids),
@@ -248,7 +245,7 @@ def load_daily_ledger(
     key_fn = bu_attr("url_key", url_key)
     default_ledger = bu_attr("DAILY_LEDGER_FILE", DAILY_LEDGER_FILE)
     target_path = Path(ledger_path) if ledger_path is not None else default_ledger
-    doc_date = date_str or os_mod.getenv("REPORT_DATE") or dt_cls.now().strftime("%Y-%m-%d")
+    doc_date = date_str or os_mod.getenv("REPORT_DATE") or bot_today()
     empty = {"date": doc_date, "urls": set(), "x_status_ids": set(), "entries": []}
     if not target_path.exists():
         return empty
@@ -344,11 +341,11 @@ def load_recent_bot_headlines(
     target_path = Path(ledger_path) if ledger_path is not None else default_ledger
     if not target_path.exists():
         return []
-    today_iso = date_str or os_mod.getenv("REPORT_DATE") or dt_cls.now().strftime("%Y-%m-%d")
+    today_iso = date_str or os_mod.getenv("REPORT_DATE") or bot_today()
     try:
         base_dt = dt_cls.strptime(today_iso, "%Y-%m-%d")
     except ValueError:
-        base_dt = dt_cls.now()
+        base_dt = bot_now()
     cutoff = (base_dt - timedelta(days=days)).strftime("%Y-%m-%d")
     try:
         data = json.loads(target_path.read_text(encoding="utf-8"))

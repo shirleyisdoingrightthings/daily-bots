@@ -195,7 +195,7 @@ class TestFindReportRoutingAndLocalDelivery(unittest.TestCase):
             cache_file = tdir / "pending_messages.json"
             ledger_file = logs / "daily_topic_ledger.json"
 
-            today_iso = datetime.now().strftime("%Y-%m-%d")
+            today_iso = bot_utils.bot_today()
             fetch_meta.write_text(
                 json.dumps({"fetch_date": today_iso, "log_summary": "local test", "metrics": {"rss_kept": 3}}),
                 encoding="utf-8",
@@ -361,20 +361,22 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             ai_arch.mkdir(parents=True)
             morning = datetime(2026, 12, 12, 9, 5)
             afternoon = datetime(2026, 12, 12, 14, 0)
+            morning_ts = bot_utils.bot_timestamp(morning)
+            afternoon_ts = bot_utils.bot_timestamp(afternoon)
             arch_file = ai_arch / "2026-12-12.txt"
             draft_file = ai_logs / "report_draft.txt"
             arch_file.write_text("<b>早间归档</b>", encoding="utf-8")
             draft_file.write_text("<b>下午刷新草稿</b>", encoding="utf-8")
-            os.utime(arch_file, (morning.timestamp(), morning.timestamp()))
-            os.utime(draft_file, (afternoon.timestamp(), afternoon.timestamp()))
+            os.utime(arch_file, (morning_ts, morning_ts))
+            os.utime(draft_file, (afternoon_ts, afternoon_ts))
 
             txt, info = term.find_report_text(root, "ai", now_dt=datetime(2026, 12, 12, 14, 5))
             self.assertEqual(txt, "<b>下午刷新草稿</b>")
             self.assertEqual(info["note"], "今日草稿")
 
             # When Option 2 archive is newer than draft, archive wins cleanly
-            later_arch = datetime(2026, 12, 12, 15, 0)
-            os.utime(arch_file, (later_arch.timestamp(), later_arch.timestamp()))
+            later_arch_ts = bot_utils.bot_timestamp(datetime(2026, 12, 12, 15, 0))
+            os.utime(arch_file, (later_arch_ts, later_arch_ts))
             txt2, info2 = term.find_report_text(root, "ai", now_dt=datetime(2026, 12, 12, 15, 5))
             self.assertEqual(txt2, "<b>早间归档</b>")
             self.assertEqual(info2["note"], "")
@@ -387,8 +389,8 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             us_draft_file = us_logs / "report_market.txt"
             us_arch_file.write_text("<b>📊 美股收盘 · 早间归档</b>", encoding="utf-8")
             us_draft_file.write_text("<b>📊 美股收盘 · 下午新稿</b>", encoding="utf-8")
-            os.utime(us_arch_file, (morning.timestamp(), morning.timestamp()))
-            os.utime(us_draft_file, (afternoon.timestamp(), afternoon.timestamp()))
+            os.utime(us_arch_file, (morning_ts, morning_ts))
+            os.utime(us_draft_file, (afternoon_ts, afternoon_ts))
 
             us_txt, us_info = term.find_report_text(root, "us", now_dt=datetime(2026, 12, 12, 14, 5))
             self.assertEqual(us_txt, "<b>📊 美股收盘 · 下午新稿</b>")

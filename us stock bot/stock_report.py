@@ -33,6 +33,7 @@ from bot_utils import (  # noqa: E402, F401
     archive_and_sync_notion,
     atomic_json_write,
     atomic_write_text,
+    bot_today,
     emit_fetch_output,
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
@@ -57,6 +58,7 @@ from bot_utils import (  # noqa: E402, F401
     record_daily_ledger,
     record_sent_urls,
     redact_secrets,
+    resolve_run_source,
     sanitize_html,
     send_feishu,
     update_zero_streak,
@@ -458,7 +460,7 @@ def gather(*, skip_if_session: str = "") -> dict | None:
         "news_count": news_count, "entries": entries,
         "zero_sources": zero_sources, "source_stats": source_stats,
         "stale_sources": stale_sources,
-        "today": datetime.now().strftime("%Y-%m-%d"),
+        "today": bot_today(dt_cls=datetime),
     }
 
 
@@ -557,7 +559,7 @@ def run_send() -> int:
         meta = json.loads(FETCH_META.read_text(encoding="utf-8"))
     except Exception:
         meta = {"log_summary": "AI写稿", "metrics": {}, "session": ""}
-    sess_date = meta.get("session") or datetime.now().strftime("%Y-%m-%d")
+    sess_date = meta.get("session") or bot_today(dt_cls=datetime)
     local_only = os.getenv("BOT_LOCAL_ONLY", "").strip() == "1"
 
     for dp, content, markers, need_hrefs in (
@@ -624,7 +626,7 @@ def run_send() -> int:
         total = record_sent_urls(SENT_URLS, hrefs)
         print(f"  ✓ 已归档 {len(hrefs)} 条链接用于跨天去重（档案共 {total} 条）", file=sys.stderr)
 
-    record_daily_ledger("🗽 美股与加密", clean_news, hrefs, date_str=datetime.now().strftime("%Y-%m-%d"))
+    record_daily_ledger("🗽 美股与加密", clean_news, hrefs, date_str=bot_today(dt_cls=datetime))
 
     if meta.get("session"):
         try:
@@ -657,7 +659,7 @@ def run_send() -> int:
         write_log=write_log,
         log_prefix=f"AI写稿 → {meta.get('log_summary', '')} → {log_status_label}",
         base_metrics=meta.get("metrics", {}),
-        extra_metrics={"ai_calls": 0, "source": "antigravity"},
+        extra_metrics={"ai_calls": 0, "source": resolve_run_source()},
         started_at=t0,
         local_only=local_only,
     )

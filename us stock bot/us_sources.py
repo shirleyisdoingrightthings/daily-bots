@@ -16,6 +16,7 @@ for _p in (str(_BOT_DIR), str(_SHARED_DIR)):
         sys.path.insert(0, _p)
 
 from bot_utils import (  # noqa: E402
+    bot_now,
     exa_enrich_enabled,
     exa_fetch_contents,
     exa_search_fallback,
@@ -776,7 +777,7 @@ def fetch_financial_events(
     try:
         base_dt = datetime.strptime(session_str, "%Y-%m-%d")
     except Exception:
-        base_dt = datetime.now()
+        base_dt = bot_now()
 
     holiday_alerts: list[str] = []
     for offset in range(1, 5):

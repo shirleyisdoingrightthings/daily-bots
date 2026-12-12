@@ -21,6 +21,7 @@ def _load_mod(name: str, file_path: Path):
     return mod
 
 
+import bot_utils as bu
 import notion_archive as na
 
 gh_sources = _load_mod("github_hn_sources_test", REPO_ROOT / "github-hn-bot" / "sources.py")
@@ -133,7 +134,7 @@ class TestGitHubHNSourcesAndReport(unittest.TestCase):
     def test_run_send_only_records_published_urls_and_logs_fail_on_feishu_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = bu.bot_today()
             draft = tdir / "report_draft.txt"
             meta = tdir / "fetch_meta.json"
             seen_p = tdir / "seen_history.json"

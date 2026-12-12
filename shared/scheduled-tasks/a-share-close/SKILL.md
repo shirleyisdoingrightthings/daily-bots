@@ -12,7 +12,7 @@ description: 每周一至周五 16:15 抓取并推送《🇨🇳 A股收盘复�
 > - 写稿落盘一律使用 `write_file`（`Overwrite: true`）写入 `a-share-bot/logs/report_cn_close.txt`，严禁 `cat <<EOF`。
 
 ### 步骤 1 — 抓取
-执行命令（遇沙盒拦截网络时使用 `BypassSandbox: true`）：
+执行命令（若当前 Agent 沙盒拦截网络，请放行联网执行，例如在 Antigravity 中传 `BypassSandbox: true`）：
 ```bash
 python3 run.py a-share fetch close
 ```

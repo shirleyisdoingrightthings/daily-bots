@@ -413,7 +413,7 @@ def fetch_article_text(url: str, timeout: int = 10,
 
 
 _env_proxy_cands = [p.strip() for p in os.getenv("PROXY_CANDIDATES", "").split(",") if p.strip()]
-PROXY_CANDIDATES = tuple(_env_proxy_cands) if _env_proxy_cands else ("1082", "12450")
+PROXY_CANDIDATES: tuple[str, ...] = tuple(_env_proxy_cands)
 _PROBE_URL = "https://www.gstatic.com/generate_204"
 
 
@@ -430,11 +430,21 @@ def _probe(proxy_url: str | None, timeout: int = 5) -> bool:
         return False
 
 
-def resolve_proxy(configured: str | None, candidates=PROXY_CANDIDATES,
+def resolve_proxy(configured: str | None, candidates=None,
                   timeout: int = 5) -> tuple[str | None, bool]:
     """返回 (可用代理 URL, 是否发生了端口切换)。"""
     if not configured or not configured.strip():
         return None, False
+
+    if candidates is None:
+        default_cands = bu_attr("PROXY_CANDIDATES", PROXY_CANDIDATES)
+        if default_cands:
+            resolved_candidates = tuple(default_cands)
+        else:
+            raw_env = bu_attr("os", os).getenv("PROXY_CANDIDATES", "")
+            resolved_candidates = tuple(p.strip() for p in raw_env.split(",") if p.strip())
+    else:
+        resolved_candidates = tuple(candidates)
 
     probe_fn = bu_attr("_probe", _probe)
     raw = configured.strip()
@@ -449,7 +459,7 @@ def resolve_proxy(configured: str | None, candidates=PROXY_CANDIDATES,
     if host in ("127.0.0.1", "localhost", "::1") and parts.scheme in ("http", "https"):
         userinfo, sep, _ = parts.netloc.rpartition("@")
         authority = f"{userinfo}{sep}" + (f"[{host}]" if ":" in host else host)
-        for port in candidates:
+        for port in resolved_candidates:
             if not re.fullmatch(r"[0-9]{1,5}", str(port)):
                 continue
             if not 1 <= int(port) <= 65535 or int(port) == current_port:

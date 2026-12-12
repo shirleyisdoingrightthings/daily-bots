@@ -72,7 +72,7 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
             logs.mkdir()
             meta = logs / "fetch_meta.json"
             meta.write_text(json.dumps({"metrics": {"session": "premarket"}}), encoding="utf-8")
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = bu.bot_today()
             (logs / "report_cn_premarket.txt").write_text(f"🌅 A股开盘前瞻 · {today}", encoding="utf-8")
             pending = logs / "pending.json"
             with patch.object(asr, "BASE", Path(tmp)), patch.object(asr, "LOG_FILE", logs / "run.log"), \
@@ -116,7 +116,7 @@ class TestAShareTimeWindowsAndIsolation(unittest.TestCase):
             logs.mkdir()
             draft = logs / "report_cn_close.txt"
             meta = logs / "fetch_meta_close.json"
-            today = datetime.now().date()
+            today = bu.bot_now().date()
             old = (today - timedelta(days=1)).isoformat()
             draft.write_text(f"<b>🇨🇳 A股收盘复盘 · {old}</b>\n旧稿正文", encoding="utf-8")
             meta.write_text(
@@ -224,7 +224,8 @@ class TestAShareQuantMathAndHolidayCrossCheck(unittest.TestCase):
             path = archive / "2026-11-25.txt"
             path.write_text("<b>美股收盘 &amp; 加密行情 · 2026-11-25</b>\n旧正文", encoding="utf-8")
             now = datetime(2026, 11, 27, 8, 30)
-            os.utime(path, (now.timestamp(), now.timestamp()))
+            now_ts = bu.bot_timestamp(now, "Asia/Shanghai")
+            os.utime(path, (now_ts, now_ts))
             with patch.object(asr, "US_BOT_DIR", Path(tmp)):
                 _, market, news, warn = asr._load_latest_us_report(now, us_inx_date="20261126")
             self.assertEqual((market, news), ("", ""))
@@ -640,8 +641,8 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
 
     def test_wscn_telegraph_fallback_and_cls_kline_fallback(self):
         # 1) WSCN fallback when Sina telegraph returns empty
-        ts_ok = int(datetime(2026, 12, 7, 8, 30).timestamp())
-        ts_late = int(datetime(2026, 12, 7, 10, 30).timestamp())
+        ts_ok = int(bu.bot_timestamp(datetime(2026, 12, 7, 8, 30), "Asia/Shanghai"))
+        ts_late = int(bu.bot_timestamp(datetime(2026, 12, 7, 10, 30), "Asia/Shanghai"))
         wscn_resp = Mock(json=lambda: {"data": {"items": [
             {"display_time": ts_ok, "content_text": "【央行开展逆回购操作维护银行体系流动性合理充裕，推动内需修复】"},
             {"display_time": ts_late, "content_text": "【午间快讯：盘中不应混入盘前窗口的测试消息内容】"},
@@ -693,7 +694,7 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
             tdir = Path(tmp)
             logs = tdir / "logs"
             logs.mkdir()
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            today_str = bu.bot_today()
             (logs / "fetch_meta.json").write_text(
                 json.dumps({"metrics": {"session": "close"}, "fetch_date": today_str}),
                 encoding="utf-8",
@@ -714,7 +715,7 @@ class TestAShareTelegraphExaAndNotion(unittest.TestCase):
         self.assertIn("缺少今日 premarket fetch 元数据", log_mock.call_args.args[1])
 
     def test_telegraph_keeps_tier0_cap_and_backfills_only_when_under_limit(self):
-        ts_ok = int(datetime(2026, 12, 7, 8, 30).timestamp())
+        ts_ok = int(bu.bot_timestamp(datetime(2026, 12, 7, 8, 30), "Asia/Shanghai"))
         tier0_items = [
             {"display_time": ts_ok + i, "content_text": f"【央行重磅第 {i:02d} 条】央行开展逆回购操作维护市场流动性合理充裕与稳增长"}
             for i in range(14)

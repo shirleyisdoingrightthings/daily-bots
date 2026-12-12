@@ -19,7 +19,14 @@ if str(_BOT_DIR) not in sys.path:
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 
-from bot_utils import exa_search_fallback, get_thread_session, parallel_map, retry_sleep  # noqa: E402
+from bot_utils import (  # noqa: E402
+    bot_fromtimestamp,
+    bot_now,
+    exa_search_fallback,
+    get_thread_session,
+    parallel_map,
+    retry_sleep,
+)
 from cn_catalog import (  # noqa: E402
     _PSEUDO_INDUSTRY_BLACKLIST,
     _SINA_GLOBAL_RELEVANT_RE,
@@ -903,7 +910,7 @@ def fetch_sina_telegraph(
 ) -> list[str]:
     """抓取新浪财经 7x24 小时滚动电报（华尔街见闻备用兜底），Tier-0 政策重磅强制置顶。"""
     get_sess = session_fn or (lambda: get_thread_session(direct=True, headers={"User-Agent": _UA}))
-    ref_now = now_dt or datetime.now()
+    ref_now = now_dt or bot_now("Asia/Shanghai")
     prev_td = _prev_cn_trading_day(ref_now, holidays)
     gap_days = max(1, (ref_now.date() - prev_td.date()).days)
     if max_age_hours is None:
@@ -1007,7 +1014,7 @@ def fetch_sina_telegraph(
                 if len(txt) < 20:
                     continue
                 ts_val = item.get("display_time")
-                dt = datetime.fromtimestamp(int(ts_val)) if ts_val else None
+                dt = bot_fromtimestamp(int(ts_val), "Asia/Shanghai") if ts_val else None
                 if dt is not None and dt < cutoff:
                     continue
                 if session_mode == "premarket" and dt is not None and dt >= premarket_upper:

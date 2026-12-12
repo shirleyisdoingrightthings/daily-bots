@@ -70,6 +70,9 @@ from bot_utils import (  # noqa: E402, F401
     DEFAULT_BROWSER_UA,
     archive_and_sync_notion,
     atomic_json_write,
+    bot_fromtimestamp,
+    bot_now,
+    bot_today,
     emit_fetch_output,
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
@@ -299,7 +302,7 @@ def _load_latest_us_report(now: datetime | None = None, us_inx_date: str = "") -
 def _session_ran_today(log_file: Path, session_mode: str) -> bool:
     if os.getenv("FORCE_RUN") == "1" or not log_file.exists():
         return False
-    today_prefix = datetime.now().strftime("%Y-%m-%d")
+    today_prefix = bot_today(dt_cls=datetime)
     tag = f"({session_mode})"
     try:
         for line in log_file.read_text(encoding="utf-8").splitlines():
@@ -487,7 +490,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
 
 
 def _render_from_payload(payload: dict[str, Any], *, now: datetime | None = None) -> int:
-    cur = now or datetime.now()
+    cur = now or bot_now(dt_cls=datetime)
     session_mode = str(payload.get("session_mode") or "close")
     mem_cn = _load_market_memory()
     out, meta = build_cn_context_and_meta(
@@ -520,7 +523,7 @@ def _is_raw_cache_valid(
 
 
 def run_fetch(session_mode: str) -> int:
-    now = datetime.now()
+    now = bot_now(dt_cls=datetime)
     guard_rc = _check_fetch_guards(session_mode, now)
     if guard_rc is not None:
         return guard_rc
@@ -532,7 +535,7 @@ def run_fetch(session_mode: str) -> int:
 
 def run_raw_fetch(session_mode: str) -> int:
     """仅执行网络行情/电报/K线抓取并原子落盘 raw_cache_{session}.json（不读美股正稿）。"""
-    now = datetime.now()
+    now = bot_now(dt_cls=datetime)
     guard_rc = _check_fetch_guards(session_mode, now)
     if guard_rc is not None:
         return guard_rc
@@ -548,7 +551,7 @@ def run_raw_fetch(session_mode: str) -> int:
 
 def run_render(session_mode: str) -> int:
     """读取 raw_cache_{session}.json 与最新美股正稿/前日收盘归档，在本地组装 last_context.txt。"""
-    now = datetime.now()
+    now = bot_now(dt_cls=datetime)
     guard_rc = _check_fetch_guards(session_mode, now)
     if guard_rc is not None:
         return guard_rc
@@ -605,18 +608,21 @@ def run_send(session_override: str | None = None) -> int:
 
     if os.getenv("FORCE_RUN") != "1":
         try:
+            now_cur = bot_now(dt_cls=datetime)
+            today_date = now_cur.date()
+            today_iso = now_cur.strftime("%Y-%m-%d")
             draft_mtime = draft_path.stat().st_mtime
-            if datetime.fromtimestamp(draft_mtime).date() != datetime.now().date():
+            if bot_fromtimestamp(draft_mtime, dt_cls=datetime).date() != today_date:
                 write_log("FAIL", f"A股草稿非今日更新（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
                 return 1
             if not meta_path.exists() or (used_fallback_meta and meta.get("metrics", {}).get("session") != sess_mode):
                 write_log("FAIL", f"缺少今日 {sess_mode} fetch 元数据，拒绝发送（可用 FORCE_RUN=1 强制发送）", metrics={"session": sess_mode})
                 return 1
             meta_stat = meta_path.stat()
-            if datetime.fromtimestamp(meta_stat.st_mtime).date() != datetime.now().date():
+            if bot_fromtimestamp(meta_stat.st_mtime, dt_cls=datetime).date() != today_date:
                 write_log("FAIL", f"A股 fetch 元数据非今日更新（{sess_mode}），疑似旧稿，已拦截发送", metrics={"session": sess_mode})
                 return 1
-            if meta.get("fetch_date") and meta["fetch_date"] != datetime.now().strftime("%Y-%m-%d"):
+            if meta.get("fetch_date") and meta["fetch_date"] != today_iso:
                 write_log("FAIL", f"A股 fetch 日期 ({meta['fetch_date']}) 非今日（{sess_mode}），已拦截发送", metrics={"session": sess_mode})
                 return 1
             if draft_mtime + 2.0 < meta_stat.st_mtime:
@@ -642,7 +648,7 @@ def run_send(session_override: str | None = None) -> int:
 
     snap = meta.get("snapshot") or {}
     rtype = {"premarket": "开盘前瞻", "close": "收盘复盘"}.get(sess_mode, "收盘复盘")
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = bot_today(dt_cls=datetime)
     doc_date = today if sess_mode == "premarket" else (snap.get("date") or today)
     if os.getenv("FORCE_RUN") != "1" and doc_date != today:
         write_log("FAIL", f"A股快照日期({doc_date})与今日({today})不一致（{sess_mode}），已拦截发送", metrics={"session": sess_mode})

@@ -14,7 +14,7 @@
 
 ## 系统架构
 
-所有定时流水线严格按 **北京时间（`UTC+8`）** 顺序触发，各环节之间零重叠且自动执行跨栏目去重：
+所有定时流水线默认按 **北京时间（`BOT_TZ=Asia/Shanghai`，部署在 UTC 服务器亦不漂移）** 顺序触发，各环节之间零重叠且自动执行跨栏目去重：
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-zh-dark.svg">
@@ -22,8 +22,8 @@
   <img alt="Daily Bots 横向系统架构图" src="./docs/assets/architecture-zh-light.svg" width="100%">
 </picture>
 
-- **单模块模式（`fetch → draft → send`）**：`fetch` 并发拉取一手信源至 `logs/last_context.txt`；AI Agent 读取对应 `prompt*.md` 与上下文生成 `logs/report_draft.txt`；`send` 执行新鲜度与栏目校验、推送飞书卡片 2.0、幂等归档 Notion 并更新共享账本。
-- **串行链路加速（`prefetch → render`）**：`python3 run.py prefetch <ai-daily|morning-catchup>` 让下游网络抓取与第 1 棒写稿并发重叠，`--async-notion` 将 Notion 写入转入后台，`python3 run.py render <bot>` 在 `<50ms` 内本地组装最新上下文。
+- **单模块模式（`fetch → draft → send`）**：`fetch` 并发拉取一手信源至 `logs/last_context.txt`；AI Agent（或 `python3 run.py <bot> draft`）读取对应 `prompt*.md` 与上下文生成 `logs/report_draft.txt`；`send` 执行新鲜度与栏目校验、推送飞书卡片 2.0、幂等归档 Notion 并更新共享账本。
+- **串行链路加速与无头执行（`prefetch → render` / `run.py auto`）**：`python3 run.py prefetch <ai-daily|morning-catchup>` 让下游网络抓取与第 1 棒写稿并发重叠，`--async-notion` 将 Notion 写入转入后台，`python3 run.py render <bot>` 在 `<50ms` 内本地组装最新上下文，`python3 run.py auto <bot|ai-daily|morning-catchup>` 支持直接在普通 VPS / NAS 的 `crontab` 中端到端运行。
 
 ---
 
@@ -44,14 +44,14 @@
 
 ```text
 daily-bots/
-├── run.py                  # 统一跨平台 CLI 与 `dbot` 入口（终端直看/doctor/fetch/prefetch/render/send）
+├── run.py                  # 统一跨平台 CLI 与 `dbot` 入口（demo/终端直看/doctor/fetch/prefetch/render/draft/auto/send）
 ├── .env.example            # 环境变量模板（飞书、X List、Notion、Exa、代理）
 ├── AI Daily News Bot/      # 09:00 第 1 棒：全球 AI 产业日报
 ├── ai-builder-bot/         # 09:00 第 2 棒：X 热点 & AI Builder（纯自建 X List）
 ├── github-hn-bot/          # 09:00 第 3 棒：GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 第 1 棒：美股收盘 + 24h 加密行情（`us_catalog` / `us_sources` / `us_context` / `market_events`）
 ├── a-share-bot/            # 09:05 第 2 棒 & 16:15：A 股前瞻与复盘（`cn_catalog` / `cn_sources` / `market_context_cn`）
-├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、SKILL.md、260 项 Python + 5 项 JS 单测）
+├── shared/                 # 公共运行层（_bot_core、_notion、quant_utils、samples、SKILL.md、271 项 Python + 5 项 JS 单测）
 └── docs/                   # 配置参考（SETUP.md）、架构 SVG、输出截图与交互行情看板组件
 ```
 
@@ -63,8 +63,8 @@ daily-bots/
 
 | 方案 | 适用人群 | 输出渠道 | API / 大模型需求 | 上手耗时 |
 | :--- | :--- | :--- | :--- | :--- |
-| **方案一：终端直出 `dbot`** | 不想配定时任务/飞书/Notion，在终端秒看与方案二同源的中文精读稿 | 终端直出（ANSI 配色 + OSC 8 可点链接 / `--plain` / `--json`） | 读归档为 `0` Key；现场中文 `--fresh` 需配置 `BOT_AGENT_CMD` 或 `BOT_LLM_API_KEY` | ~30 秒 |
-| **方案二：AI Agent 定时推送** | 希望自动按点跑完 3 条流水线，在飞书群与 Notion 看板接收日报 | 飞书卡片 2.0 + Notion 6 字段知识库 | 飞书 Webhook（及可选 Notion / `twitterapi.io` / `EXA_API_KEY`），由 Agent 引导配好 | ~5 分钟 |
+| **方案一：终端直出 `dbot`** | 不想配定时任务/飞书/Notion，在终端秒看与方案二同源的中文精读稿 | 终端直出（ANSI 配色 + OSC 8 可点链接 / `--plain` / `--json`） | `dbot demo` 与读归档为 `0` Key；现场中文 `--fresh` 需配置 `BOT_AGENT_CMD` 或 `BOT_LLM_API_KEY` | ~30 秒 |
+| **方案二：定时自动推送（Agent 或 Cron）** | 希望自动按点跑完 3 条流水线，在飞书群与 Notion 看板接收日报 | 飞书卡片 2.0 + Notion 6 字段知识库 | 飞书 Webhook（及可选 Notion / `twitterapi.io` / `EXA_API_KEY`），支持 `SKILL.md` Agent 或 `run.py auto` 无人值守 | ~5 分钟 |
 
 ### 方案一：终端直出 `dbot`（零飞书 / 零 Notion 快速上手）
 
@@ -73,7 +73,8 @@ daily-bots/
    git clone https://github.com/shirleyisdoingrightthings/daily-bots.git
    cd daily-bots
    python3 -m pip install -e .
-   dbot doctor
+   dbot demo          # 0 配置秒看内置脱敏示例（ANSI 配色 + OSC 8 可点击链接）
+   dbot doctor        # 检查 Python、BOT_TZ、休市表覆盖与分层配置
    ```
    > `pip install -e .` 仅限源码目录 editable 安装（各模块按仓库相对路径定位同级目录，不支持非 editable wheel 打包运行）。不想安装时可直接在仓库内运行 `python3 run.py <指令>`；多 Python 环境、PEP 668 或免安装永久别名配置见 [`docs/SETUP.md#terminal-cli-setup`](./docs/SETUP.md#terminal-cli-setup)。
 
@@ -88,7 +89,8 @@ daily-bots/
 | `dbot x` | X 热点 & AI Builder（`⚡ 30秒速览` + 5–7 条讨论帖 + `⚡ 短讯雷达`） | 需配置 `TWITTERAPI_IO_KEY` 与 `X_LIST_ID` |
 | `dbot gh` / `dbot hn` / `dbot gh-hn` | GitHub 今日新星榜（`--all` 附熟面孔） / HN Top 8 / 完整合刊 | 支持拆分单看或看合刊 |
 | `dbot ai-daily` / `dbot market` / `dbot today` | AI 三合一联播（`ai` + `x` + `gh-hn`） / 市场联播 / 今日全部 5 栏目 | 复合批量终端输出 |
-| `dbot status` / `dbot doctor` | 5 个 Bot 今日运行与归档状态 / 分层环境自检（`--online`） | 附内置快捷指令速查表；严格脱敏，绝不打印密钥 |
+| `dbot demo [频道]` | 0 配置离线预览内置脱敏中文示例（默认 `ai`） | 可试 `dbot demo us --full`、`dbot demo cn-close`、`dbot demo today` |
+| `dbot status` / `dbot doctor` | 5 个 Bot 今日运行与归档状态 / 分层环境自检（`--online`） | 检查 `BOT_TZ` 与休市表覆盖，附内置速查表；严格脱敏绝不打印密钥 |
 
 3. **两种运行模式** *（将 `<cmd>` 替换为 `us`、`cn`、`ai`、`x`、`gh-hn`、`ai-daily` 等）*：
    - **`dbot <cmd>`（默认 · 秒读本地最新成稿）**：0 网络 / 0 LLM，毫秒级读取今日最新稿件（同日内按文件修改时间 `mtime` 在方案二归档与 `--fresh` 草稿间自动取最新一份；若今日尚未出稿则自动回退最近归档）。
@@ -135,16 +137,16 @@ daily-bots/
 
 </details>
 
-### 方案二：交给 AI Agent 一键部署定时推送（飞书 + Notion）
+### 方案二：定时自动推送（飞书 + Notion · AI Agent 或无头 Cron）
 
-让你的 AI Agent 自动按 `UTC+8` 流水线定时写稿、推群并归档：
+按 `BOT_TZ=Asia/Shanghai` 定时写稿、推群并归档：
 
 1. 准备至少一个飞书群自定义机器人 Webhook（`FEISHU_WEBHOOK` 与/或 A 股专用的 `FEISHU_WEBHOOK_CN`），按需准备 Notion 6 字段数据库与 `TWITTERAPI_IO_KEY`。
 2. 将下面这段指令连同仓库链接发给 **Antigravity、Claude Code、Codex、Cursor 或 Gemini CLI**：
    ```text
    请帮我克隆 https://github.com/shirleyisdoingrightthings/daily-bots.git，先阅读 AGENTS.md、.env.example 与 docs/SETUP.md 并安装依赖，运行 `python3 run.py doctor`，引导我填写飞书 Webhook（及可选 Notion 6 字段数据库 / twitterapi.io X List / 代理），跑通 `python3 run.py doctor --online` 后按 shared/scheduled-tasks/ 配置定时任务。
    ```
-3. 跑通 `python3 run.py doctor --online` 后，按 `shared/scheduled-tasks/` 接入对应定时调度器。
+3. 跑通 `python3 run.py doctor --online` 后，按 `shared/scheduled-tasks/` 接入 Agent 定时调度器；若部署在普通 Linux VPS / NAS，也可直接用 `crontab` + `python3 run.py auto <ai-daily|morning-catchup|a-share close>` 无人值守运行（详见 [`docs/SETUP.md#headless-cron-deployment`](./docs/SETUP.md#headless-cron-deployment)）。
 
 <details>
 <summary><strong>📸 飞书卡片 2.0 与 Notion 归档效果预览（点击展开 · 全部 5 个 Bot）</strong></summary>
@@ -208,7 +210,7 @@ daily-bots/
 
 - **核心工程特性与共享运行时** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *（并发预取与有界超时、跨进程原子账本锁、发稿新鲜度与脱敏闸门、飞书卡片 2.0 分页加签、幂等 Notion 归档、Exa 三态核查）*
 - **环境配置、Notion 建表与自部署指南** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *（Agent 引导配置清单、飞书 Webhook、`twitterapi.io` 与 X List、Notion 6 字段建表规范、自定义 LLM 适配器）*
-- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（260 项离线 Python 单测 + 5 项 JS 看板测试、`compileall`、`check_repo_hygiene.py`、`doctor`、`prefetch`/`render`、`reconcile`、`chain-health`）*
+- **离线测试与日常运维命令** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *（271 项离线 Python 单测 + 5 项 JS 看板测试、`compileall`、`check_repo_hygiene.py`、`demo`、`doctor`、`prefetch`/`render`、`draft`/`auto`、`reconcile`、`chain-health`）*
 - **Agent 调度规范（`SKILL.md`）与交互看板** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **跨 Code Agent 仓库规范** → [`AGENTS.md`](./AGENTS.md)
 

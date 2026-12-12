@@ -17,7 +17,7 @@ description: 每天 09:00 按 1. AI 产业日报 → 2. X 热点 & AI Builder（
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 步骤 0 — 并行预抓取（Stage 1 完整上下文 + Stage 2/3 原始缓存）
-执行一次命令并发拉取全链路素材（若遇沙盒配置报错或拦截网络/本地代理，请使用 `BypassSandbox: true`）：
+执行一次命令并发拉取全链路素材（若当前 Agent 沙盒拦截网络或本地代理，请放行联网执行，例如在 Antigravity 中传 `BypassSandbox: true`）：
 ```bash
 python3 run.py prefetch ai-daily
 ```

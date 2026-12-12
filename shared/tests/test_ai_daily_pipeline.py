@@ -34,7 +34,7 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_ledger_republishing_replaces_one_bots_links_only(self):
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = bu.bot_today()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ledger.json"
             for bot, url in [("news", "https://example.org/old"), ("builder", "https://example.org/keep"),
@@ -102,7 +102,7 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
             tdir = Path(tmp)
             draft = tdir / "report_draft.txt"
             meta = tdir / "fetch_meta.json"
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = bu.bot_today()
             draft.write_text(f'<b>📋 AI 产业日报 · {today}</b>\n<a href="https://a.com">x</a>', encoding="utf-8")
             meta.write_text(json.dumps({"fetch_date": today}), encoding="utf-8")
             # Make draft older than fetch_meta by 10 seconds
@@ -132,8 +132,9 @@ class TestBotUtilsCoreUpgrades(unittest.TestCase):
     def test_recent_self_headlines_and_atomic_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger_p = Path(tmp) / "ledger.json"
-            yest = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-            today = datetime.now().strftime("%Y-%m-%d")
+            now_bot = bu.bot_now()
+            yest = (now_bot - timedelta(days=1)).strftime("%Y-%m-%d")
+            today = now_bot.strftime("%Y-%m-%d")
             bu.record_daily_ledger(
                 "🤖 AI 产业日报",
                 f'<b>📋 AI 产业日报 · {yest}</b>\n<a href="https://a.com"><b>SpaceX 获批百万卫星</b></a>',

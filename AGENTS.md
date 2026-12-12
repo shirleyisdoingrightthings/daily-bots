@@ -4,15 +4,15 @@
 
 ## 1. Core Architecture Invariants
 
-- **Zero LLM SDK lock-in**: All deterministic pipeline modules (`*_report.py`, `run.py`, `shared/_notion/`, `shared/quant_utils.py`) MUST contain zero hardcoded LLM SDK calls (OpenAI/Anthropic/Gemini). Editorial formatting and analytical rules live solely in Markdown (`prompt*.md` and `shared/scheduled-tasks/*/SKILL.md`), with optional `dbot --fresh` invoking user-configured `BOT_AGENT_CMD` or pure `requests` REST only on demand.
+- **Zero LLM SDK lock-in**: All deterministic pipeline modules (`*_report.py`, `run.py`, `shared/_notion/`, `shared/quant_utils.py`) MUST contain zero hardcoded LLM SDK calls (OpenAI/Anthropic/Gemini). Editorial formatting and analytical rules live solely in Markdown (`prompt*.md` and `shared/scheduled-tasks/*/SKILL.md`), with optional `dbot --fresh` and `run.py draft`/`auto` invoking user-configured `BOT_AGENT_CMD` or pure `requests` REST only on demand.
 - **Centralize shared logic in `shared/`**: Route all CLI operations through `run.py` + `shared/bot_registry.py` + `shared/env_loader.py`. Extend modular subpackages under `shared/_bot_core/` (behind `bot_utils.py`), `shared/_notion/` (behind `notion_archive.py`), and `shared/quant_utils.py` rather than duplicating HTTP retries, locking, Feishu delivery, Notion syncing, or quant calculations inside bot scripts.
-- **Pipeline execution order**: Preserve `fetch → draft → send` for single bots and `prefetch → render → send --async-notion` for sequential chains (`ai-daily`, `morning-catchup`).
+- **Pipeline execution order**: Preserve `fetch → draft → send` for single bots and `prefetch → render → send --async-notion` for sequential chains (`ai-daily`, `morning-catchup`), including under headless `run.py auto`.
 
 ## 2. Anti-Hallucination & Data Integrity
 
 - **Solve grounding in data & schema, not prompt wishes**: Compute market indicators deterministically (`shared/quant_utils.py`), extract real primary discussions/comments (`sources.py`, `builder_report.py`), and enforce 3-state verification (`confirmed` / `absent` / `cannot_verify`) in `shared/_bot_core/exa_agent.py`.
 - **Leave missing data blank**: Never invent catalysts, prices, dates, or comment opinions when an upstream source omits or fails to verify them.
-- **Respect session & freshness gates**: Never bypass US/CN market session gates or draft freshness/title identity checks in production flows. A-share close delivery checks the snapshot date against the current local date.
+- **Respect session, timezone & freshness gates**: Never bypass US/CN market session gates or draft freshness/title identity checks in production flows. Use `bot_now`/`bot_today`/`bot_date_from_timestamp` (`BOT_TZ`, default `Asia/Shanghai`) rather than implicit host-local clocks so UTC servers behave identically; A-share close delivery checks the snapshot date against the current business date.
 
 ## 3. Cross-End Rendering Contract (Feishu Card 2.0 + Notion)
 
@@ -36,7 +36,7 @@
 
 - **Zero secrets or personal paths in tracked files**: Never commit `.env`, `.env.*` (except `.env.example`), `*.plist` (except `docs/launchd-env.plist.example`), `watchlist.json` (except `watchlist.example.json`), `GEMINI.md`, `logs/`, local user home paths, Notion DB IDs, or real webhook/API tokens.
 - **Agent-guided onboarding**: When configuring this repo from its URL for a user, read `docs/SETUP.md` and `.env.example` first to prompt for Feishu webhooks (`FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN`), optional 6-property Notion DB setup, and `twitterapi.io` API key + public X List ID (if enabling `ai-builder`).
-- **Keep `.example` templates and CI aligned**: Whenever adding new config keys or Python modules, update `.env.example` and verify offline CI compatibility (`Python >= 3.9`, Ubuntu + Windows).
+- **Keep `.example` templates and CI aligned**: Whenever adding new config keys or Python modules, update `.env.example` and verify offline CI compatibility (`Python >= 3.9`, Ubuntu + Windows + macOS).
 - **Windows-safe subprocess tests**: Because Windows CI defaults to `cp1252` stdout, subprocess tests must pass `PYTHONUTF8=1` + `encoding="utf-8"` and serialize non-ASCII output with `json.dumps(..., ensure_ascii=True)`.
 - **Mandatory checks before `git push`**:
   1. `python3 -m compileall -q -x '([/\\]\.git[/\\]|[/\\]logs[/\\]|[/\\]__pycache__[/\\])' .`

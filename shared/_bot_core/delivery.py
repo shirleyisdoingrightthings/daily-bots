@@ -18,7 +18,17 @@ from _bot_core import bu_attr
 from _bot_core.delivery_state import serialize_delivery
 from _bot_core.feishu import FEISHU_WEBHOOK_ENV, sanitize_html, send_feishu
 from _bot_core.ledger import X_POST_RE, extract_hrefs, record_daily_ledger, record_sent_urls
-from _bot_core.runtime import append_jsonl_record, already_ran_today, atomic_write_text, prune_bot_logs, redact_secrets
+from _bot_core.runtime import (
+    already_ran_today,
+    append_jsonl_record,
+    atomic_write_text,
+    bot_date_from_timestamp,
+    bot_now,
+    bot_today,
+    prune_bot_logs,
+    redact_secrets,
+    resolve_run_source,
+)
 
 
 def extract_report_date(report_text: str, default: str | None = None) -> str | None:
@@ -102,7 +112,7 @@ def archive_and_sync_notion(
         jsonl_path = archive_path.parent.parent / "run.jsonl"
         session = {"开盘前瞻": "premarket", "收盘复盘": "close"}.get(report_type, "")
         append_jsonl_record(jsonl_path, {
-            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "ts": bot_now().strftime("%Y-%m-%d %H:%M"),
             "status": "ARCHIVE_PENDING", "notion_attempt": attempt,
             "notion_async": True, "notion_started_at": time.time(),
             "notion_ok": None, "notion_date": date_str, "session": session,
@@ -172,7 +182,7 @@ def archive_and_sync_notion(
         meta["notion_err"] = str(res)[:200]
     if archive_path is not None:
         append_jsonl_record(jsonl_path, {
-            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "ts": bot_now().strftime("%Y-%m-%d %H:%M"),
             "status": "ARCHIVE", "notion_attempt": attempt, **meta,
         })
     return meta
@@ -199,7 +209,6 @@ def validate_draft_freshness_and_identity(
 ) -> tuple[bool, str]:
     """发稿前硬闸门：校验 webhook 非空、草稿新鲜度（mtime >= fetch_meta 且日期匹配）、标题身份与基础链接。"""
     os_mod = bu_attr("os", os)
-    dt_cls = bu_attr("datetime", datetime)
     if require_webhook:
         hook = (webhook or os_mod.getenv(FEISHU_WEBHOOK_ENV, "")).strip()
         if not hook.startswith("http"):
@@ -211,7 +220,7 @@ def validate_draft_freshness_and_identity(
             return False, f"草稿首部缺少目标栏目身份标识（期望包含 {' / '.join(expected_title_markers)}），拒绝发送"
 
     force = os_mod.getenv("FORCE_RUN", "").strip() == "1"
-    today_iso = dt_cls.now().strftime("%Y-%m-%d")
+    today_iso = bot_today()
     meta_date = ""
 
     if fetch_meta_path and Path(fetch_meta_path).exists():
@@ -235,7 +244,7 @@ def validate_draft_freshness_and_identity(
                     expected_date and expected_date == meta_obj.get("market_sent_session")
                     and expected_date == meta_obj.get("session") and "fetch_completed_at" not in meta_obj
                 )
-                if dt_cls.fromtimestamp(fetch_time).strftime("%Y-%m-%d") != today_iso:
+                if bot_date_from_timestamp(fetch_time) != today_iso:
                     return False, "本次 fetch 不是今日执行，疑似旧稿，拒绝发送"
                 if not legacy_resume and draft_mtime + 2.0 < fetch_time:
                     return False, (
@@ -250,7 +259,7 @@ def validate_draft_freshness_and_identity(
         if doc_date and target_date and doc_date != target_date:
             return False, f"草稿标题日期（{doc_date}）与本次抓取日期（{target_date}）不符，疑似旧稿，拒绝发送"
         try:
-            draft_day = dt_cls.fromtimestamp(Path(draft_path).stat().st_mtime).strftime("%Y-%m-%d")
+            draft_day = bot_date_from_timestamp(Path(draft_path).stat().st_mtime)
             if draft_day != today_iso:
                 return False, f"草稿修改日期为 {draft_day}（非今日 {today_iso}），疑似旧稿，拒绝发送"
         except OSError:
@@ -382,7 +391,6 @@ def deliver_report(
     """单份稿件统一发稿流水线：幂等检查 → 新鲜度与链接闸门 → 推飞书 → 去重/账本/钩子 → 归档 Notion → 写日志。"""
     os_mod = bu_attr("os", os)
     time_mod = bu_attr("time", time)
-    dt_cls = bu_attr("datetime", datetime)
     t0 = time_mod.time()
 
     _already_ran = already_ran_today_fn or bu_attr("already_ran_today", already_ran_today)
@@ -457,7 +465,7 @@ def deliver_report(
     except Exception:
         meta = {"log_summary": "", "metrics": {}}
 
-    _now = now_fn or dt_cls.now
+    _now = now_fn or bot_now
     doc_date = (
         date_str
         or bu_attr("extract_report_date", extract_report_date)(report)
@@ -547,5 +555,5 @@ def send_x_linked_report(draft_path, *, log_file, cache_file, fetch_meta, sent_u
         sent_urls=sent_urls,
         record_all_hrefs=record_all_hrefs,
         date_str=date_str,
-        extra_metrics={"ai_calls": 0, "source": "antigravity"},
+        extra_metrics={"ai_calls": 0, "source": resolve_run_source()},
     )
