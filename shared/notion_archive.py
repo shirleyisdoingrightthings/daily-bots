@@ -61,12 +61,12 @@ from _notion.tables import (  # noqa: E402, F401
 )
 
 
-def _read_dotenv_value(var_name: str) -> str:
-    """按环境变量 -> shared/.env -> 仓库根目录 .env 顺序读取配置值。"""
+def _read_dotenv_value(var_name: str, extra_paths: tuple[Path, ...] = ()) -> str:
+    """按环境变量 -> shared/.env -> 仓库根目录 .env -> extra_paths 顺序读取配置值。"""
     shared_dir = Path(__file__).resolve().parent
     return read_env_value(
         var_name,
-        dotenv_paths=(shared_dir / ".env", shared_dir.parent / ".env"),
+        dotenv_paths=(shared_dir / ".env", shared_dir.parent / ".env", *extra_paths),
     )
 
 
@@ -80,13 +80,15 @@ def get_notion_database_id() -> str:
 
 def get_us_embed_url() -> str:
     """获取美股日报可选的交互式行情看板嵌入 URL（来自环境变量或本地私有 .env）。"""
-    u = _read_dotenv_value("US_STOCK_NOTION_EMBED_URL")
+    repo_root = Path(__file__).resolve().parent.parent
+    u = _read_dotenv_value("US_STOCK_NOTION_EMBED_URL", extra_paths=(repo_root / "us stock bot" / ".env",))
     return u if u.lower().startswith(("http://", "https://")) else ""
 
 
 def get_cn_embed_url() -> str:
     """获取 A 股日报可选的交互式行情看板嵌入 URL（来自环境变量或本地私有 .env）。"""
-    u = _read_dotenv_value("A_SHARE_NOTION_EMBED_URL")
+    repo_root = Path(__file__).resolve().parent.parent
+    u = _read_dotenv_value("A_SHARE_NOTION_EMBED_URL", extra_paths=(repo_root / "a-share-bot" / ".env",))
     return u if u.lower().startswith(("http://", "https://")) else ""
 
 

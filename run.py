@@ -4,7 +4,7 @@ run.py / dbot — Daily Bots 统一跨平台入口（Windows / macOS / Linux 全
 
 既支持原有定时调度接口（fetch / raw-fetch / render / send / health / reconcile / prune-logs），
 也支持零飞书/零 Notion 的 `dbot` 终端快捷指令与 `doctor` 环境自检：
-  dbot us [--fresh|--raw|--full]     美股核心数据、定性与主线、领涨/领跌 Top 3
+  dbot us [--fresh|--full]           美股核心数据、定性与主线、领涨/领跌 Top 3
   dbot us-news                      美股要闻（4–5 星精选）
   dbot cn [-pre|-close]             A 股开盘前瞻 / 收盘复盘（默认隐藏状态定档与观察标尺）
   dbot ai                           AI 产业日报
@@ -69,7 +69,6 @@ from _bot_core.terminal import (  # noqa: E402
     find_report_text,
     format_agent_cmd_label,
     format_quick_commands,
-    format_raw_context,
     format_status_table,
     render_html_for_terminal,
     resolve_view,
@@ -626,15 +625,14 @@ def run_prune_logs(
     return 0
 
 
-def _run_bot_mode_captured(
+def _run_fetch_captured(
     bot_key: str,
-    mode: str,
     extra_args: list[str] | None = None,
     *,
     force_run: bool = False,
     repo_root: Path = REPO_ROOT,
 ) -> tuple[int, str, str]:
-    prepared = _prepare_bot_invocation(bot_key, mode, extra_args, repo_root=repo_root)
+    prepared = _prepare_bot_invocation(bot_key, "fetch", extra_args, repo_root=repo_root)
     if prepared is None:
         return 1, "", "找不到对应脚本"
     _, bot_dir, cmd, env = prepared
@@ -653,14 +651,19 @@ def _run_bot_mode_captured(
     return int(proc.returncode or 0), (proc.stdout or ""), (proc.stderr or "")
 
 
-def _run_fetch_captured(
-    bot_key: str,
-    extra_args: list[str] | None = None,
-    *,
-    force_run: bool = False,
-    repo_root: Path = REPO_ROOT,
-) -> tuple[int, str, str]:
-    return _run_bot_mode_captured(bot_key, "fetch", extra_args, force_run=force_run, repo_root=repo_root)
+def _is_market_holiday_for_fresh(bot_key: str, now_dt: datetime) -> str:
+    """检查美股/A股在当前日期是否休市；休市时返回中文原因，交易日返回空串。"""
+    from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
+
+    if bot_key == "us-stock":
+        session_day = (now_dt - timedelta(days=1)).date()
+        if session_day.weekday() >= 5 or session_day.isoformat() in NYSE_HOLIDAYS:
+            return f"美股休市（上一美东日 {session_day.isoformat()} 非交易日）"
+    elif bot_key == "a-share":
+        today_iso = now_dt.strftime("%Y-%m-%d")
+        if now_dt.weekday() >= 5 or today_iso in CN_HOLIDAYS:
+            return f"A 股休市（{today_iso} 非交易日）"
+    return ""
 
 
 def _draft_target_for_view(bot_dir: Path, view: str) -> Path:
@@ -687,18 +690,6 @@ def _normalize_view_flags(tokens: list[str]) -> list[str]:
     return out
 
 
-def _raw_context_matches_session(bot_dir: Path, sess_key: str) -> bool:
-    if not sess_key:
-        return True
-    meta_path = bot_dir / "logs" / "fetch_meta.json"
-    try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    actual = ((meta.get("metrics") or {}).get("session") or meta.get("session") or "")
-    return actual == sess_key
-
-
 def _describe_drafter_backend(env: dict[str, str], *, composite: bool = False) -> str:
     agent_cmd = ((env.get("BOT_AGENT_CMD_COMPOSITE") or "") if composite else "").strip() or (env.get("BOT_AGENT_CMD") or "").strip()
     if agent_cmd:
@@ -715,14 +706,19 @@ def _describe_drafter_backend(env: dict[str, str], *, composite: bool = False) -
     return "LLM"
 
 
-def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_ROOT) -> int:
-    """执行 dbot 终端视图命令（支持已有归档秒看、--raw 零 LLM 实时快览与 --fresh 现场中文写稿）。"""
+def run_terminal_view(
+    cmd: str,
+    raw_flags: list[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+    now_dt: datetime | None = None,
+) -> int:
+    """执行 dbot 终端视图命令（支持已有归档/最新草稿秒看与 --fresh 现场中文写稿）。"""
     normalized = _normalize_view_flags(raw_flags)
     p = argparse.ArgumentParser(prog=f"dbot {cmd}")
     p.add_argument("--pre", action="store_true", help="查看或生成 A 股开盘前瞻")
     p.add_argument("--close", action="store_true", help="查看或生成 A 股收盘复盘")
-    p.add_argument("--fresh", action="store_true", help="强制重新抓取并生成今日最新内容")
-    p.add_argument("--raw", action="store_true", help="零 LLM 直接输出实时原始行情、新闻标题或热榜")
+    p.add_argument("--fresh", action="store_true", help="强制重新抓取并生成今日最新中文稿件（休市日自动跳过）")
     p.add_argument("--full", action="store_true", help="显示完整版（含状态定档标尺、焦点个股与自选明细）")
     p.add_argument("--all", action="store_true", help="在 dbot gh 下额外包含持续霸榜熟面孔")
     p.add_argument("--date", default=None, help="查看指定日期归档 (YYYY-MM-DD)")
@@ -734,10 +730,11 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
         print("ERROR: --pre (-pre) 与 --close (-close) 不能同时指定", file=sys.stderr)
         return 2
 
+    now = now_dt or datetime.now()
     session_pref = "premarket" if ns.pre else ("close" if ns.close else "")
-    _, views = resolve_view(cmd, session=session_pref)
+    _, views = resolve_view(cmd, session=session_pref, now_dt=now)
     use_color = should_use_color(ns.plain)
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now.strftime("%Y-%m-%d")
 
     records: list[dict] = []
     rendered_blocks: list[str] = []
@@ -755,9 +752,6 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
         if multi_view:
             stages = [(v, v) for v in views]
             title = f"dbot {cmd}"
-        elif ns.raw:
-            stages = [("fetch", "1.抓数"), ("format", "2.整理")]
-            title = SINGLE_VIEW_SPECS[views[0]]["label"]
         else:
             stages = [("fetch", "1.抓数"), ("draft", "2.写稿"), ("render", "3.排版")]
             title = SINGLE_VIEW_SPECS[views[0]]["label"]
@@ -786,97 +780,11 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
             fetch_extra = ["--session", sess_key] if sess_key else []
             ctx_file = bot_dir / "logs" / "last_context.txt"
 
-            if ns.raw:
-                need_fetch = ns.fresh or not ctx_file.is_file()
-                if not need_fetch:
-                    try:
-                        mdate = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
-                        need_fetch = (mdate != today_str) or not _raw_context_matches_session(bot_dir, sess_key)
-                    except OSError:
-                        need_fetch = True
-                fetch_failed = False
-                prog = _ensure_progress() if (need_fetch or progress is not None) else None
-                if prog is not None:
-                    prog.start_stage(view_idx if multi_view else 0, f"正在抓取 {spec['label']} 原始数据...")
-                if need_fetch:
-                    rc, out, err = _cached_fetch(bot_key, sess_key, fetch_extra, force=ns.fresh)
-                    if "=== SKIP_PROXY ===" in out:
-                        if prog is not None and not multi_view:
-                            prog.complete_stage(0, status="failed", detail="代理不可用")
-                        if ns.fresh or not ctx_file.is_file():
-                            if prog is not None and multi_view:
-                                prog.complete_stage(view_idx, status="failed", detail=f"{spec['label']} 代理不可用")
-                            print(f"[{view}] 代理不可用，跳过抓取", file=sys.stderr)
-                            errors += 1
-                            continue
-                        fetch_failed = True
-                    elif any(m in out for m in _SKIP_EMPTY_MARKERS) or any(m in out for m in _NO_CONTENT_MARKERS):
-                        if view == "us-news" and "=== SKIP_NO_NEW_SESSION ===" in out:
-                            live_rc, live_out, _ = _run_bot_mode_captured(
-                                bot_key, "news-raw", repo_root=repo_root,
-                            )
-                            if live_rc == 0 and "=== NEWS_RAW_OK ===" in live_out:
-                                live_body = live_out.split("=== NEWS_RAW_OK ===", 1)[1].strip()
-                                live_txt = format_raw_context(view, live_body)
-                                records.append({
-                                    "view": view, "bot": bot_key, "date": today_str,
-                                    "note": "休市日实时新闻", "raw_html": "", "text": live_txt,
-                                })
-                                rendered_blocks.append(f"=== {spec['label']} · 休市日实时新闻 ===\n\n{live_txt}")
-                                if prog is not None:
-                                    if multi_view:
-                                        prog.complete_stage(view_idx, status="done")
-                                    else:
-                                        prog.complete_stage(0, status="done")
-                                        prog.start_stage(1, f"正在整理 {spec['label']} 原始输出...")
-                                        prog.complete_stage(1, status="done")
-                                continue
-                        if not ctx_file.is_file():
-                            if prog is not None:
-                                prog.complete_stage(view_idx if multi_view else 0, status="skipped", detail=f"{spec['label']} 暂未更新")
-                            print(f"[{view}] 今日无新场次或暂未更新", file=sys.stderr)
-                            continue
-                    elif rc != 0 or "=== FEED_ERROR ===" in out:
-                        fetch_failed = True
-                        if not ctx_file.is_file():
-                            if prog is not None:
-                                prog.complete_stage(view_idx if multi_view else 0, status="failed", detail=f"{spec['label']} 抓取失败")
-                            msg = (err or out).strip().splitlines()[-1] if (err or out) else f"rc={rc}"
-                            print(f"[{view}] 抓取失败: {msg}", file=sys.stderr)
-                            errors += 1
-                            continue
-                if prog is not None and not multi_view:
-                    prog.complete_stage(0, status="done")
-                    prog.start_stage(1, f"正在整理 {spec['label']} 原始输出...")
-                if not ctx_file.is_file():
-                    if prog is not None:
-                        prog.complete_stage(view_idx if multi_view else 1, status="failed")
-                    print(f"[{view}] 暂无可用原始上下文", file=sys.stderr)
-                    errors += 1
-                    continue
-                if sess_key and not _raw_context_matches_session(bot_dir, sess_key):
-                    if prog is not None:
-                        prog.complete_stage(view_idx if multi_view else 1, status="skipped" if not fetch_failed else "failed")
-                    print(f"[{view}] 暂无匹配场次 ({sess_key}) 的原始上下文", file=sys.stderr)
-                    if fetch_failed:
-                        errors += 1
-                    continue
-                cache_date = datetime.fromtimestamp(ctx_file.stat().st_mtime).strftime("%Y-%m-%d")
-                raw_txt = format_raw_context(view, ctx_file.read_text(encoding="utf-8", errors="replace"))
-                raw_note = "raw" if cache_date == today_str else f"最近缓存 ({cache_date})"
-                records.append({"view": view, "bot": bot_key, "date": cache_date, "note": raw_note, "raw_html": "", "text": raw_txt})
-                hdr_suffix = "" if cache_date == today_str else f"（最近缓存 {cache_date}）"
-                hdr = f"=== {spec['label']} · 原始快览{hdr_suffix} ==="
-                rendered_blocks.append(f"{hdr}\n\n{raw_txt}")
-                if prog is not None:
-                    prog.complete_stage(view_idx if multi_view else 1, status="done")
-                continue
-
             raw_html: str | None = None
             info: dict[str, str] = {"bot": bot_key, "view": view, "date": ns.date or today_str, "note": ""}
 
             if not ns.fresh:
-                raw_html, info = find_report_text(repo_root, view, date_str=ns.date)
+                raw_html, info = find_report_text(repo_root, view, date_str=ns.date, now_dt=now)
 
             env = _env_for_bot(BOTS[bot_key], repo_root)
             has_drafter = bool(
@@ -888,10 +796,19 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
 
             will_draft = bool(ns.fresh or (raw_html is None and ns.date is None and has_drafter))
             if will_draft:
+                holiday_reason = _is_market_holiday_for_fresh(bot_key, now)
+                if holiday_reason:
+                    if progress is not None and multi_view:
+                        progress.start_stage(view_idx, f"{spec['label']} 今日休市")
+                        progress.complete_stage(view_idx, status="skipped", detail=f"{spec['label']} 今日休市")
+                    print(
+                        f"[{view}] {holiday_reason}，跳过更新（运行 `dbot {view}` 可查看最近一交易日归档）",
+                        file=sys.stderr,
+                    )
+                    continue
                 if not has_drafter:
                     print(
-                        f"[{view}] 现场生成中文稿件需要配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY；"
-                        f"若需零 API Key 看原始行情与热榜，请运行 `dbot {view} --raw`。",
+                        f"[{view}] 现场生成中文稿件需要配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY。",
                         file=sys.stderr,
                     )
                     errors += 1
@@ -966,8 +883,7 @@ def run_terminal_view(cmd: str, raw_flags: list[str], *, repo_root: Path = REPO_
                     progress.complete_stage(view_idx, status="failed")
                 hint = f"日期 {ns.date}" if ns.date else "今日"
                 print(
-                    f"[{view}] 未找到{hint}已生成稿件；可运行 `dbot {view} --raw` 秒看原始数据，"
-                    f"或配置 BOT_AGENT_CMD / BOT_LLM_API_KEY 后运行 `dbot {view} --fresh`。",
+                    f"[{view}] 未找到{hint}已生成稿件；请先配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY 后运行 `dbot {view} --fresh`。",
                     file=sys.stderr,
                 )
                 errors += 1
@@ -1105,7 +1021,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) < 2 or args[1] not in ("fetch", "raw-fetch", "render", "send", "archive-only", "test-list"):
         print(
             "Usage:\n"
-            "  dbot <us|us-news|cn|cn-pre|cn-close|ai|x|gh|hn|gh-hn|ai-daily|market|today> [--fresh|--raw|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
+            "  dbot <us|us-news|cn|cn-pre|cn-close|ai|x|gh|hn|gh-hn|ai-daily|market|today> [--fresh|--full|--all|--date YYYY-MM-DD|--plain|--json]\n"
             "  dbot cn <-pre|-close> | dbot status | dbot doctor [--online]\n"
             "  python3 run.py <bot> <fetch|raw-fetch|render|send|archive-only|test-list> [--async-notion] [--local-only] [--stdout]\n"
             f"  python3 run.py prefetch <{'|'.join(CHAINS.keys())}>\n"

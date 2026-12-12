@@ -2,7 +2,7 @@
 """
 美股收盘 & 24h 加密行情合盘日报
 - Orchestrator + backward-compatible facade over `us_catalog`, `us_sources`, `us_context`, `market_events`.
-- 运行模式：fetch / news-raw / send
+- 运行模式：fetch / send
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from bot_utils import (  # noqa: E402, F401
     exa_agent_verify_catalysts,
     exa_enrich_enabled,
     exa_fetch_contents,
+    exa_finance_search_candidates,
     exa_search_fallback,
     extract_hrefs,
     fetch_article_text,
@@ -104,6 +105,7 @@ from us_catalog import (  # noqa: E402, F401
     _pct,
     _resolve_session_vix,
     _rss_source_label,
+    _select_sharp_us_sectors,
     _select_uncovered_us_movers,
     fmt_quote,
     load_custom_watchlist as _catalog_load_custom_watchlist,
@@ -404,27 +406,39 @@ def gather(*, skip_if_session: str = "") -> dict | None:
     exa_catalysts = []
     exa_macro_lines = []
     if exa_enrich_enabled():
-        uncovered = _select_uncovered_us_movers(quotes, news_lines, max_total=6, custom_wl=custom_wl)
-        if uncovered:
+        uncovered = _select_uncovered_us_movers(quotes, news_lines, max_total=10, custom_wl=custom_wl)
+        sharp_sectors = _select_sharp_us_sectors(quotes, threshold=2.0, max_sectors=2)
+        exa_targets = uncovered + sharp_sectors
+        if exa_targets:
             print(
-                f"\n🔍 触发 Exa Agent 异动股定向催化补盲（{len(uncovered)} 只未命中 RSS）："
-                + "、".join(f"{u['symbol']}({u['pct_change']})" for u in uncovered),
+                f"\n🔍 触发 Exa Finance Search + Agent 异动定向催化核查（{len(uncovered)} 只个股 + {len(sharp_sectors)} 个异动板块）："
+                + "、".join(f"{u['symbol']}({u['pct_change']})" for u in exa_targets),
                 file=sys.stderr,
             )
-            exa_jobs = [
-                ("cat", partial(exa_agent_verify_catalysts, uncovered, market_label="美股", session_date=sess, max_entities=6)),
+            stage1_jobs = [
+                ("fin_search", partial(exa_finance_search_candidates, exa_targets, session_date=sess, market_label="美股")),
                 ("mac", partial(_exa_macro_surprise_check, sess, quotes, fin_events, news_lines)),
             ]
-            exa_res = parallel_map(
+            stage1_res = parallel_map(
                 lambda job: job[1](),
-                exa_jobs,
+                stage1_jobs,
                 max_workers=2,
-                total_timeout=195,
-                default=[],
+                total_timeout=35,
+                default=None,
                 on_error=lambda job, exc: print(f"[WARN] Exa {job[0]} 异常: {redact_secrets(str(exc))}", file=sys.stderr),
             )
-            exa_catalysts = exa_res[0] or []
-            exa_macro_lines = exa_res[1] or []
+            prefetched = stage1_res[0] if isinstance(stage1_res[0], dict) else {}
+            exa_macro_lines = stage1_res[1] if isinstance(stage1_res[1], list) else []
+            if prefetched:
+                print(f"  ✓ Stage-1 Exa Finance Search 预检索命中 {len(prefetched)}/{len(exa_targets)} 个标的/板块", file=sys.stderr)
+            try:
+                agent_kwargs: dict = {"market_label": "美股", "session_date": sess, "max_entities": 12}
+                if prefetched:
+                    agent_kwargs["prefetched_evidence"] = prefetched
+                exa_catalysts = exa_agent_verify_catalysts(exa_targets, **agent_kwargs) or []
+            except Exception as exc:
+                print(f"[WARN] Exa cat 异常: {redact_secrets(str(exc))}", file=sys.stderr)
+                exa_catalysts = []
         else:
             exa_macro_lines = _exa_macro_surprise_check(sess, quotes, fin_events, news_lines)
         if exa_macro_lines:
@@ -519,33 +533,6 @@ def run_fetch() -> int:
         out.append("=== SOURCE_ALERT_END ===")
     out += ["=== CONTEXT_BEGIN ===", build_context(data), "=== CONTEXT_END ==="]
     emit_fetch_output(out, LAST_CONTEXT)
-    return 0
-
-
-def run_news_raw() -> int:
-    """只读直抓实时美股 RSS 要闻并打印到 stdout（零写入、零 Antigravity/LLM 额度）。"""
-    if not _proxy_ok():
-        print(f"=== SKIP_PROXY === {redact_secrets(_PROXY)}")
-        return 0
-    custom_wl = load_custom_watchlist()
-    custom_wl_syms = custom_wl["all_symbols"] if custom_wl else []
-    ledger = load_daily_ledger(exclude_bot="🗽 美股与加密")
-    lines = _uss.fetch_us_news_live(
-        custom_wl_syms=custom_wl_syms,
-        today_ledger_urls=ledger.get("urls") or set(),
-        sent_urls_path=SENT_URLS,
-        fetch_rss_fn=fetch_rss,
-        build_news_fn=lambda *a, **kw: _uss.build_news_context(
-            *a,
-            load_sent_urls_fn=load_sent_urls,
-            fetch_article_text_fn=fetch_article_text,
-            **{k: v for k, v in kw.items() if k not in ("load_sent_urls_fn", "fetch_article_text_fn")},
-        ),
-    )
-    if not lines:
-        print("=== NO_NEWS ===")
-        return 0
-    emit_fetch_output(["=== NEWS_RAW_OK ===", *lines], save_to=None)
     return 0
 
 
@@ -680,16 +667,14 @@ def run_send() -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="美股收盘日报")
     parser.add_argument(
-        "--mode", choices=["fetch", "news-raw", "send"], required=True,
-        help="fetch=抓取并输出 context（零 API）/ news-raw=休市日直抓实时新闻 / send=发送写好的两稿",
+        "--mode", choices=["fetch", "send"], required=True,
+        help="fetch=抓取并输出 context（零 API）/ send=发送写好的两稿",
     )
     parsed = parser.parse_args()
 
     try:
         if parsed.mode == "fetch":
             sys.exit(run_fetch())
-        if parsed.mode == "news-raw":
-            sys.exit(run_news_raw())
         sys.exit(run_send())
     except Exception:
         err = redact_secrets(traceback.format_exc().strip().splitlines()[-1])

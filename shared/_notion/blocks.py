@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from env_loader import read_env_value
+from report_prefixes import strip_heading_instructions
 from _notion import na_attr
 from _notion.rich_text import (
     _bullet_block,
@@ -308,9 +309,15 @@ def _handle_ai_news_line(
 
 def _default_embed_url(var_name: str) -> str:
     shared_dir = Path(__file__).resolve().parent.parent
+    repo_root = shared_dir.parent
+    extra = (
+        (repo_root / "us stock bot" / ".env",)
+        if var_name == "US_STOCK_NOTION_EMBED_URL"
+        else ((repo_root / "a-share-bot" / ".env",) if var_name == "A_SHARE_NOTION_EMBED_URL" else ())
+    )
     u = read_env_value(
         var_name,
-        dotenv_paths=(shared_dir / ".env", shared_dir.parent / ".env"),
+        dotenv_paths=(shared_dir / ".env", repo_root / ".env", *extra),
     )
     return u if u.lower().startswith(("http://", "https://")) else ""
 
@@ -423,7 +430,7 @@ def convert_to_blocks(
         if (is_a_share or (is_us and not in_us_news)) and plain_clean.startswith(("🎯", "🚦")) and not re.match(r"^(?:-\s+|[·•●▪]\s*)", line):
             in_sector_section = False
             h2_txt = plain_no_b if (line.startswith("<b>") and line.endswith("</b>") and line.count("<b>") == 1) else re.sub(r"^#{1,3}\s*", "", line).strip()
-            blocks.append(_h_block(2, h2_txt))
+            blocks.append(_h_block(2, strip_heading_instructions(h2_txt)))
             i += 1
             continue
 
@@ -461,6 +468,7 @@ def convert_to_blocks(
                     in_sector_section = True
                 elif h2_plain.startswith(("🔭", "🎯", "🚦", "⚡")):
                     in_sector_section = False
+                    h2_txt = strip_heading_instructions(h2_txt)
             blocks.append(_h_block(2, h2_txt))
             i += 1
             continue
@@ -491,12 +499,14 @@ def convert_to_blocks(
             continue
 
         if line.startswith("<b>") and line.endswith("</b>") and line.count("<b>") == 1 and any(plain_no_b.startswith(p) for p in _H2_PREFIXES):
+            h2_out = plain_no_b
             if is_a_share or (is_us and not in_us_news):
                 if plain_no_b.startswith(("🔥", "❄️")) or (is_a_share and plain_no_b.startswith("⚡") and "看点" in plain_no_b):
                     in_sector_section = True
                 elif plain_no_b.startswith(("🔭", "🎯", "🚦", "⚡")):
                     in_sector_section = False
-            blocks.append(_h_block(2, plain_no_b))
+                    h2_out = strip_heading_instructions(plain_no_b)
+            blocks.append(_h_block(2, h2_out))
             i += 1
             continue
 
@@ -520,6 +530,30 @@ def convert_to_blocks(
         if bullet_m:
             item_txt = line[bullet_m.end():].strip()
             item_plain = _strip_tags_plain(item_txt)
+            # Defensive fold: if a ruler bullet ends with an empty colon and is followed by
+            # bare index lines (e.g. "标普：... / 纳指：... / 罗素..."), inline them cleanly.
+            if (
+                (is_us or is_a_share)
+                and re.match(r"^📏\s*客观价位标尺[:：]$", item_plain)
+            ):
+                folded: list[str] = []
+                k = i + 1
+                while k < len(lines):
+                    nxt_raw = lines[k].strip()
+                    if not nxt_raw:
+                        break
+                    if re.match(r"^(?:-\s+|[·•●▪]\s*|#|<h|<b>\s*[🔥❄️⚡🔭🎯🚦🍰])", nxt_raw):
+                        break
+                    nxt_plain = _strip_tags_plain(nxt_raw)
+                    if re.match(r"^(?:标普|纳指|纳斯达克|罗素|上证|创业板|科创)", nxt_plain):
+                        folded.append(nxt_raw)
+                        k += 1
+                    else:
+                        break
+                if folded:
+                    item_txt = f"{item_txt}{' | '.join(folded)}"
+                    item_plain = _strip_tags_plain(item_txt)
+                    i = k - 1
             blk = _bullet_block(item_txt, color=("gray" if _is_metadata_line(item_plain) else None))
             is_indented_sub = bool(re.match(r"^(?:  +|\t+)(?:-\s+|[·•●▪]\s*)", raw))
             if is_indented_sub and blocks and blocks[-1]["type"] == "bulleted_list_item":

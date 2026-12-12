@@ -5,7 +5,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
@@ -345,61 +344,59 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
                  patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch) as mock_fetch, \
                  patch.object(run_cli, "draft_with_backend", return_value="<b>OK</b>") as mock_draft:
                 buf1 = io.StringIO()
+                trading_day = datetime(2026, 12, 10, 10, 0)
                 with redirect_stdout(buf1):
-                    rc1 = run_cli.run_terminal_view("market", ["--fresh", "--plain"], repo_root=root)
+                    rc1 = run_cli.run_terminal_view("market", ["--fresh", "--plain"], repo_root=root, now_dt=trading_day)
                 self.assertEqual(rc1, 0)
                 self.assertEqual(mock_fetch.call_count, 2)
                 self.assertEqual([c.args[0] for c in mock_fetch.call_args_list], ["us-stock", "a-share"])
                 self.assertEqual(mock_draft.call_count, 3)
 
-                mock_fetch.reset_mock()
-                buf2 = io.StringIO()
-                with redirect_stdout(buf2):
-                    rc2 = run_cli.run_terminal_view("market", ["--raw", "--fresh", "--plain"], repo_root=root)
-                self.assertEqual(rc2, 0)
-                self.assertEqual(mock_fetch.call_count, 2)
-                self.assertEqual([c.args[0] for c in mock_fetch.call_args_list], ["us-stock", "a-share"])
+    def test_find_report_text_same_day_mtime_picks_newer_fresh_draft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Same-day archive bot (ai-news): afternoon --fresh draft overrides morning Option 2 archive
+            ai_logs = root / "AI Daily News Bot" / "logs"
+            ai_arch = ai_logs / "archive"
+            ai_arch.mkdir(parents=True)
+            morning = datetime(2026, 12, 12, 9, 5)
+            afternoon = datetime(2026, 12, 12, 14, 0)
+            arch_file = ai_arch / "2026-12-12.txt"
+            draft_file = ai_logs / "report_draft.txt"
+            arch_file.write_text("<b>早间归档</b>", encoding="utf-8")
+            draft_file.write_text("<b>下午刷新草稿</b>", encoding="utf-8")
+            os.utime(arch_file, (morning.timestamp(), morning.timestamp()))
+            os.utime(draft_file, (afternoon.timestamp(), afternoon.timestamp()))
 
-    def test_format_raw_context_splits_gh_hn_and_us_news(self):
-        gh_hn_ctx = (
-            "=== CONTEXT_BEGIN ===\n\n"
-            "榜单模式：GitHub Daily + Hacker News Top 8\n\n"
-            "==========================================\n"
-            "【第一部分：GitHub Trending】\n"
-            "==========================================\n"
-            "[GitHub 新星 #1] owner/repo\n\n"
-            "==========================================\n"
-            "【第二部分：Hacker News 热榜】\n"
-            "==========================================\n"
-            "[HN #1] Some Story\n"
-            "=== CONTEXT_END ===\n"
-        )
-        gh_raw = term.format_raw_context("gh", gh_hn_ctx)
-        self.assertIn("[GitHub 新星 #1]", gh_raw)
-        self.assertNotIn("【第二部分：Hacker News", gh_raw)
-        self.assertNotIn("[HN #1]", gh_raw)
+            txt, info = term.find_report_text(root, "ai", now_dt=datetime(2026, 12, 12, 14, 5))
+            self.assertEqual(txt, "<b>下午刷新草稿</b>")
+            self.assertEqual(info["note"], "今日草稿")
 
-        hn_raw = term.format_raw_context("hn", gh_hn_ctx)
-        self.assertTrue(hn_raw.startswith("==========================================\n【第二部分：Hacker News"))
-        self.assertIn("[HN #1]", hn_raw)
-        self.assertNotIn("[GitHub 新星 #1]", hn_raw)
+            # When Option 2 archive is newer than draft, archive wins cleanly
+            later_arch = datetime(2026, 12, 12, 15, 0)
+            os.utime(arch_file, (later_arch.timestamp(), later_arch.timestamp()))
+            txt2, info2 = term.find_report_text(root, "ai", now_dt=datetime(2026, 12, 12, 15, 5))
+            self.assertEqual(txt2, "<b>早间归档</b>")
+            self.assertEqual(info2["note"], "")
 
-        us_ctx = (
-            "=== CONTEXT_BEGIN ===\n"
-            "【核心跨资产指数】\n"
-            "标普 500 7,297\n\n"
-            "----------------\n\n"
-            "[原始英文标题] Story A\n"
-            "[发布日期] 2026-12-04\n"
-            "=== CONTEXT_END ===\n"
-        )
-        us_raw = term.format_raw_context("us", us_ctx)
-        self.assertIn("【核心跨资产指数】", us_raw)
-        self.assertNotIn("[原始英文标题]", us_raw)
+            # 2. US stock (T-1 session archive written today): afternoon --fresh draft beats morning archive
+            us_logs = root / "us stock bot" / "logs"
+            us_arch = us_logs / "archive"
+            us_arch.mkdir(parents=True)
+            us_arch_file = us_arch / "2026-12-11.txt"
+            us_draft_file = us_logs / "report_market.txt"
+            us_arch_file.write_text("<b>📊 美股收盘 · 早间归档</b>", encoding="utf-8")
+            us_draft_file.write_text("<b>📊 美股收盘 · 下午新稿</b>", encoding="utf-8")
+            os.utime(us_arch_file, (morning.timestamp(), morning.timestamp()))
+            os.utime(us_draft_file, (afternoon.timestamp(), afternoon.timestamp()))
 
-        news_raw = term.format_raw_context("us-news", us_ctx)
-        self.assertTrue(news_raw.startswith("[原始英文标题] Story A"))
-        self.assertNotIn("【核心跨资产指数】", news_raw)
+            us_txt, us_info = term.find_report_text(root, "us", now_dt=datetime(2026, 12, 12, 14, 5))
+            self.assertEqual(us_txt, "<b>📊 美股收盘 · 下午新稿</b>")
+            self.assertEqual(us_info["note"], "今日草稿")
+
+            # Explicit --date still reads that archive strictly
+            us_dated, _ = term.find_report_text(root, "us", date_str="2026-12-11", now_dt=datetime(2026, 12, 12, 14, 5))
+            self.assertEqual(us_dated, "<b>📊 美股收盘 · 早间归档</b>")
 
     def test_status_ruler_heading_filters_and_notion_compatibility(self):
         import notion_archive as na
@@ -495,29 +492,6 @@ class TestDraftBackendsAndDoctor(unittest.TestCase):
             with _file_lock(dotfile):
                 self.assertTrue((Path(tmp) / ".ok_streak.json.lock").exists())
                 self.assertFalse((Path(tmp) / "..ok_streak.json.lock").exists())
-
-    def test_cn_close_raw_refetches_when_fetch_meta_session_mismatches(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cn_logs = root / "a-share-bot" / "logs"
-            cn_logs.mkdir(parents=True)
-            (cn_logs / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\npremarket ctx\n=== CONTEXT_END ===\n", encoding="utf-8")
-            (cn_logs / "fetch_meta.json").write_text(json.dumps({"metrics": {"session": "premarket"}}), encoding="utf-8")
-
-            def fake_fetch(bkey, extra=None, *, force_run=False, repo_root=root):
-                self.assertEqual(bkey, "a-share")
-                self.assertEqual(extra, ["--session", "close"])
-                (cn_logs / "last_context.txt").write_text("=== CONTEXT_BEGIN ===\nclose ctx\n=== CONTEXT_END ===\n", encoding="utf-8")
-                (cn_logs / "fetch_meta.json").write_text(json.dumps({"metrics": {"session": "close"}}), encoding="utf-8")
-                return 0, "=== FETCH_CLOSE_OK ===\n", ""
-
-            buf = io.StringIO()
-            with patch.object(run_cli, "_run_fetch_captured", side_effect=fake_fetch) as mock_fetch, \
-                 redirect_stdout(buf):
-                rc = run_cli.run_terminal_view("cn-close", ["--raw", "--plain"], repo_root=root)
-            self.assertEqual(rc, 0)
-            mock_fetch.assert_called_once()
-            self.assertIn("close ctx", buf.getvalue())
 
     def test_gh_hn_fresh_uses_weekly_prompt_on_weekly_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1002,39 +976,43 @@ class TestAuditCliAndSafetyFixes(unittest.TestCase):
                     self.assertEqual(rc, expected_rc)
                     mock_draft.assert_not_called()
 
-    def test_us_news_raw_uses_live_news_on_holiday_without_llm(self):
+    def test_market_holiday_skips_fresh_without_fetch_or_llm_and_raw_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bot_dir = root / "us stock bot"
-            (bot_dir / "logs").mkdir(parents=True)
-            ctx_path = bot_dir / "logs" / "last_context.txt"
-            ctx_path.write_text("OLD_CLOSE_CONTEXT", encoding="utf-8")
-            old_ts = time.time() - 86400 * 2
-            os.utime(ctx_path, (old_ts, old_ts))
+            (root / "us stock bot" / "logs").mkdir(parents=True)
+            (root / "a-share-bot" / "logs").mkdir(parents=True)
 
-            calls = []
-
-            def fake_mode(bot_key, mode, extra=None, *, force_run=False, repo_root=root):
-                calls.append((bot_key, mode))
-                if mode == "fetch":
-                    return 0, "=== SKIP_NO_NEW_SESSION === 2026-12-11\n", ""
-                if mode == "news-raw":
-                    return (
-                        0,
-                        "=== NEWS_RAW_OK ===\n[原始英文标题] Weekend Fed Remarks\n[发布日期] 2026-12-12\n"
-                        "[链接] https://cnbc.com/live1\n[媒体] www.cnbc.com/100003114\n[正文/摘要（正文）] Live weekend update.\n----\n",
-                        "",
-                    )
-                raise AssertionError(f"Unexpected mode: {mode}")
-
-            out_buf = io.StringIO()
-            with patch.object(run_cli, "_run_bot_mode_captured", side_effect=fake_mode), \
+            # 1. US holiday / Sunday BJT (previous US day Saturday 2026-12-12) -> skips without fetch or LLM
+            err_us = io.StringIO()
+            with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "fake-cli"}), \
+                 patch.object(run_cli, "_run_fetch_captured") as mock_fetch, \
                  patch.object(run_cli, "draft_with_backend") as mock_draft, \
-                 redirect_stdout(out_buf):
-                rc = run_cli.run_terminal_view("us-news", ["--raw", "--plain"], repo_root=root)
-            self.assertEqual(rc, 0)
-            self.assertEqual(calls, [("us-stock", "fetch"), ("us-stock", "news-raw")])
+                 redirect_stderr(err_us):
+                rc_us = run_cli.run_terminal_view(
+                    "us", ["--fresh", "--plain"], repo_root=root, now_dt=datetime(2026, 12, 13, 10, 0)
+                )
+            self.assertEqual(rc_us, 0)
+            mock_fetch.assert_not_called()
             mock_draft.assert_not_called()
-            self.assertIn("休市日实时新闻", out_buf.getvalue())
-            self.assertIn("Weekend Fed Remarks", out_buf.getvalue())
-            self.assertEqual(ctx_path.read_text(encoding="utf-8"), "OLD_CLOSE_CONTEXT")
+            self.assertIn("美股休市", err_us.getvalue())
+
+            # 2. A-share weekend Saturday 2026-12-12 -> skips without fetch or LLM
+            err_cn = io.StringIO()
+            with patch.object(run_cli, "_env_for_bot", return_value={"BOT_AGENT_CMD": "fake-cli"}), \
+                 patch.object(run_cli, "_run_fetch_captured") as mock_fetch, \
+                 patch.object(run_cli, "draft_with_backend") as mock_draft, \
+                 redirect_stderr(err_cn):
+                rc_cn = run_cli.run_terminal_view(
+                    "cn", ["--fresh", "--plain"], repo_root=root, now_dt=datetime(2026, 12, 12, 10, 0)
+                )
+            self.assertEqual(rc_cn, 0)
+            mock_fetch.assert_not_called()
+            mock_draft.assert_not_called()
+            self.assertIn("A 股休市", err_cn.getvalue())
+
+            # 3. --raw is completely removed (argparse rejects it with exit code 2)
+            with redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx_exit:
+                    run_cli.run_terminal_view("us", ["--raw"], repo_root=root)
+            self.assertEqual(ctx_exit.exception.code, 2)
+            self.assertFalse(hasattr(term, "format_raw_context"))

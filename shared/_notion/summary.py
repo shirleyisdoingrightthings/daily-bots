@@ -167,51 +167,147 @@ def _extract_us_market_brief(market_text: str) -> str:
 
         ev_short = ""
         if events_line:
-            spans_new_year = _spans_new_year(events_line)
-            def _expand_dated_items(raw_seg: str, strip_pat: str) -> list[str]:
+            _DATA_RELEASE_RE = re.compile(
+                r"(?:CPI|PCE|PPI|GDP|PMI|非农|失业率|零售销售|消费者信心)",
+                re.I,
+            )
+            _HAS_ACTION_RE = re.compile(
+                r"(?:公布|发布|数据|讲话|演讲|会议|决议|拍卖|休市|提前收盘|Speaks|Auction|Decision)",
+                re.I,
+            )
+            _ITEM_DT_RE = re.compile(
+                r"^(?P<dt>(?:\d{1,2}-\d{1,2})|(?:\d{1,2}\s*月\s*\d{1,2}\s*日))\s*(?P<sess>盘前|盘后)?\s*(?P<body>.+)$"
+            )
+
+            def _clarify_macro_item(txt: str) -> str:
+                s = re.sub(
+                    r"\bFOMC\s+Member\s+([A-Za-z.\- ]+?)\s+Speaks\b",
+                    lambda m: f"FOMC 票委 {m.group(1).strip()} 讲话",
+                    txt,
+                    flags=re.I,
+                )
+                s = re.sub(
+                    r"\bFed\s+Chair\s+([A-Za-z.\- ]+?)\s+Speaks\b",
+                    lambda m: f"美联储主席 {m.group(1).strip()} 讲话",
+                    s,
+                    flags=re.I,
+                )
+                if _DATA_RELEASE_RE.search(s) and not _HAS_ACTION_RE.search(s):
+                    s = f"{s} 公布"
+                return s
+
+            def _expand_dated_items(
+                raw_seg: str,
+                strip_pat: str,
+                *,
+                split_slash: bool = False,
+                clarify_macro: bool = False,
+            ) -> list[str]:
                 out_items: list[str] = []
                 last_dt = ""
-                for tok in re.split(r"\s*[|、]\s*", raw_seg):
-                    t = re.sub(strip_pat, "", tok).strip()
-                    if not t:
+                last_sess = ""
+                for tok in re.split(r"\s*[|｜·、;；]\s*", raw_seg):
+                    t_clean = re.sub(strip_pat, "", tok).strip()
+                    if not t_clean:
                         continue
-                    m_dt = re.match(r"^(\d{1,2}-\d{1,2})\s+(.+)$", t)
-                    if m_dt:
-                        last_dt = m_dt.group(1)
-                        out_items.append(t)
-                    elif last_dt:
-                        out_items.append(f"{last_dt} {t}")
-                    else:
-                        out_items.append(t)
+                    sub_tokens = [x.strip() for x in t_clean.split("/") if x.strip()] if split_slash else [t_clean]
+                    for sub in sub_tokens:
+                        m_dt = _ITEM_DT_RE.match(sub)
+                        if m_dt:
+                            last_dt = m_dt.group("dt").strip()
+                            last_sess = (m_dt.group("sess") or "").strip()
+                            body = m_dt.group("body").strip()
+                            if clarify_macro:
+                                body = _clarify_macro_item(body)
+                            dt_sep = "" if (last_dt.endswith("日") and last_sess) else " "
+                            sess_part = f"{last_sess} " if last_sess else ""
+                            out_items.append(f"{last_dt}{dt_sep}{sess_part}{body}".strip())
+                        else:
+                            m_sess = re.match(r"^(盘前|盘后)\s+(.+)$", sub) if split_slash else None
+                            if m_sess:
+                                last_sess = m_sess.group(1)
+                                body = m_sess.group(2).strip()
+                            else:
+                                body = sub
+                            if clarify_macro:
+                                body = _clarify_macro_item(body)
+                            if last_dt:
+                                dt_sep = "" if (last_dt.endswith("日") and last_sess) else " "
+                                sess_part = f"{last_sess} " if last_sess else ""
+                                out_items.append(f"{last_dt}{dt_sep}{sess_part}{body}".strip())
+                            else:
+                                out_items.append(body)
                 return _sort_dated_events(out_items)
 
             _ev_next = r"(?=\s*\|\s*(?:当日宏观实际|宏观日程|财报预告)[:：]|$)"
             earn_m = re.search(rf"财报预告[:：]\s*(.+?){_ev_next}", events_line)
             macro_m = re.search(rf"宏观日程[:：]\s*(.+?){_ev_next}", events_line)
-            ev_dated: list[tuple[tuple[int, int], str]] = []
+
+            macro_items: list[str] = []
             if macro_m:
                 m_raw = macro_m.group(1).strip()
                 if m_raw and "暂无" not in m_raw and "无重磅" not in m_raw:
-                    m_items = _expand_dated_items(m_raw, r"\s*[\(（][^()（）]{1,28}[\)）]")
-                    if m_items:
-                        ev_dated.append((_earliest_mmdd(m_items[0], spans_new_year=spans_new_year), _merge_same_day_events(m_items[:3])))
+                    macro_items = _expand_dated_items(
+                        m_raw,
+                        r"\s*[\(（][^()（）]{1,28}[\)）]",
+                        clarify_macro=True,
+                    )[:3]
+
+            earn_items: list[str] = []
             if earn_m:
                 e_raw = earn_m.group(1).strip()
                 if e_raw and "暂无" not in e_raw:
-                    e_items = _expand_dated_items(e_raw, r"\s*[\(（]\$[\d.,]+[BMT][\)）]")
-                    if e_items:
-                        star_e = [x for x in e_items if "★" in x]
-                        non_star_e = [x for x in e_items if "★" not in x]
-                        picked_e = _sort_dated_events((star_e + non_star_e)[:3])
-                        ev_dated.append((_earliest_mmdd(picked_e[0], spans_new_year=spans_new_year), _merge_same_day_events(picked_e)))
-            ev_dated.sort(key=lambda x: x[0])
-            ev_clean = [txt for _, txt in ev_dated]
-            if not ev_clean and "暂无" not in events_line and "无重磅" not in events_line:
-                ev_clean.append(events_line[:60])
-            if ev_clean:
-                ev_short = " ｜ ".join(ev_clean)
-                if len(ev_short) > 110:
-                    ev_short = ev_short[:108].rstrip("、，,;；｜/ ") + "…"
+                    e_all = _expand_dated_items(
+                        e_raw,
+                        r"\s*[\(（]\$[\d.,]+[BMT][\)）]",
+                        split_slash=True,
+                    )
+                    if e_all:
+                        star_e = [x for x in e_all if "★" in x]
+                        non_star_e = [x for x in e_all if "★" not in x]
+                        earn_items = _sort_dated_events((star_e + non_star_e)[:3])
+
+            spans_new_year = _spans_new_year(events_line)
+
+            def _render_ev_groups(m_list: list[str], e_list: list[str]) -> str:
+                dated_parts: list[tuple[tuple[int, int], int, str]] = []
+                if m_list:
+                    dated_parts.append((
+                        _earliest_mmdd(m_list[0], spans_new_year=spans_new_year),
+                        0,
+                        "宏观/央行：" + _merge_same_day_events(m_list),
+                    ))
+                if e_list:
+                    dated_parts.append((
+                        _earliest_mmdd(e_list[0], spans_new_year=spans_new_year),
+                        1,
+                        "财报发布：" + _merge_same_day_events(e_list),
+                    ))
+                dated_parts.sort(key=lambda x: (x[0], x[1]))
+                return " ｜ ".join(txt for _, _, txt in dated_parts)
+
+            ev_budget = 180
+            m_cur, e_cur = list(macro_items), list(earn_items)
+            ev_short = _render_ev_groups(m_cur, e_cur)
+            while len(ev_short) > ev_budget and (len(m_cur) > 1 or len(e_cur) > 1):
+                if len(e_cur) >= len(m_cur) and len(e_cur) > 1:
+                    drop_idx = next((i for i in range(len(e_cur) - 1, -1, -1) if "★" not in e_cur[i]), len(e_cur) - 1)
+                    e_cur.pop(drop_idx)
+                elif len(m_cur) > 1:
+                    m_cur.pop()
+                else:
+                    break
+                ev_short = _render_ev_groups(m_cur, e_cur)
+
+            if not ev_short and "暂无" not in events_line and "无重磅" not in events_line:
+                fallback_items = [x.strip() for x in re.split(r"\s*[|｜·;；]\s*", events_line) if x.strip()]
+                picked_fb: list[str] = []
+                for it in fallback_items:
+                    cand = "、".join([*picked_fb, it])
+                    if picked_fb and len(cand) > ev_budget:
+                        break
+                    picked_fb.append(it)
+                ev_short = "、".join(picked_fb)
 
         segs: list[str] = []
         if sig_final:

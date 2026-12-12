@@ -74,21 +74,30 @@ def exa_agent_verify_catalysts(
     market_label: str,
     session_date: str,
     effort: str | None = None,
-    max_entities: int = 6,
-    timeout_sec: int = 180,
+    max_entities: int = 12,
+    timeout_sec: int | None = None,
     poll_interval: float = 3.0,
+    prefetched_evidence: dict[str, list[dict]] | None = None,
     session: requests.Session | None = None,
 ) -> list[dict]:
-    """调用 Exa Agent 批量核查无新闻覆盖的异动股真实催化，仅返回 verdict == 'confirmed' 的条目。
+    """调用 Exa Agent 批量核查无新闻覆盖的异动股/异动板块真实催化，仅返回 verdict == 'confirmed' 的条目。
 
-    entities 每项建议含: {"symbol": "...", "name": "...", "pct_change": "...", "sector": "..."}。
+    entities 每项建议含: {"symbol": "...", "name": "...", "pct_change": "...", "sector": "...", "kind": "stock"|"sector"}。
+    支持可选 prefetched_evidence（来自 Stage-1 Exa Finance Search 预检索）以提升多标的覆盖率同时保持严格三态防幻觉。
     超时或接口错误时静默降级返回 []，绝不阻断 fetch 主流程。
     """
     time_mod = bu_attr("time", time)
     api_key = bu_attr("get_exa_api_key", get_exa_api_key)()
-    batch = [e for e in (entities or []) if isinstance(e, dict) and (e.get("symbol") or e.get("name"))][:max_entities]
+    batch = [dict(e) for e in (entities or []) if isinstance(e, dict) and (e.get("symbol") or e.get("name"))][:max_entities]
     if not api_key or not batch:
         return []
+
+    if prefetched_evidence:
+        for ent in batch:
+            sym_u = str(ent.get("symbol") or "").upper()
+            cands = prefetched_evidence.get(sym_u)
+            if cands:
+                ent["candidate_news"] = cands[:3]
 
     eff = bu_attr("_normalize_exa_effort", _normalize_exa_effort)(effort)
     headers = _exa_headers(api_key)
@@ -121,25 +130,28 @@ def exa_agent_verify_catalysts(
         )
     else:
         query = (
-            f"Verify whether there is a concrete, verifiable company-specific news catalyst explaining the stock price movement "
-            f"for each listed company in input.data around trading date {session_date} ({market_label}, within +/- 36 hours). "
-            f"Companies to check: {entity_desc}. "
-            f"Prioritize authoritative financial reports, earnings releases & earnings call transcripts, "
-            f"SEC/exchange filings (8-K/6-K/10-Q), credit rating agency actions (S&P/Moody's/Fitch CreditWatch) or CDS spread spikes / bond debt concerns, "
-            f"guidance revisions, analyst upgrades/downgrades, M&A/divestitures, share offerings/buybacks, regulatory/legal actions, "
-            f"or major contracts/product launches. Ignore routine small 10b5-1 insider sales (<$5M for mega-caps) and generic broad-market sector selloffs."
+            f"Verify whether there is a concrete, verifiable news catalyst explaining the closing price movement "
+            f"for each stock or sector in input.data around trading date {session_date} ({market_label}, within +/- 36 hours). "
+            f"Targets to check: {entity_desc}. Some items include pre-fetched `candidate_news` snippets — cross-verify them and search further when needed, "
+            f"discarding low-quality or opposite-direction hits. "
+            f"For stocks (kind!='sector'): require a concrete company-specific, analyst rating, index-inclusion, earnings/transcript, SEC filing (8-K/6-K/10-Q), "
+            f"credit/CDS, regulatory/export-control, major deal, or direct same-day peer/supply-chain contagion catalyst explicitly linked to the ticker in tier-1 reporting that MATCHES the closing price direction "
+            f"(NEVER cite an earlier opposite-direction intraday/European move to explain a US closing rally or drop). "
+            f"For sectors (kind=='sector'): verify whether a concrete same-day macro, geopolitical, commodity, or policy event drove the sector move (use catalyst_type='macro_or_sector'). "
+            f"Prioritize official IR/SEC filings, Reuters, Bloomberg, WSJ, Barron's, CNBC main news, FT, Investing.com, Yahoo Finance wire, and real MarketWatch stories. "
+            f"STRICTLY IGNORE robot recaps (MarketWatch /data-news/, Zacks, Barchart), retail opinion blogs (Seeking Alpha, Motley Fool, MarketBeat), and routine small 10b5-1 insider sales."
         )
         system_prompt = (
-            "You are a strict financial fact-verification agent. Evaluate ONLY the companies in input.data "
-            f"for news published around {session_date} (within 36 hours). "
-            "Use verdict='confirmed' ONLY when an authoritative financial news report, exchange filing (SEC/SSE/SZSE), "
-            "credit rating/CDS alert, earnings release/transcript, or broker research report directly explains the SPECIFIC company's move, "
-            "and write catalyst_summary in concise Simplified Chinese (<= 110 Chinese characters) including concrete "
-            "numbers/dates/entities from the source. "
-            "Use verdict='absent' when you found ONLY broad-market or generic sector moves (e.g., 'tech stocks fell on inflation/AI worries' with no company-specific news) "
-            "or routine immaterial 10b5-1 executive sales. "
+            "You are a strict buy-side US equity fact-verification agent. Evaluate ONLY the targets in input.data "
+            f"for authoritative news published around {session_date} (within 36 hours) that aligns with the closing move direction. "
+            "Use verdict='confirmed' ONLY when an authoritative financial report, exchange filing, earnings transcript, credit/CDS alert, "
+            "index inclusion, export-control/policy development, tier-1 broker note, or explicit same-day peer/supply-chain contagion report directly explains the target's closing move, "
+            "and write catalyst_summary in concise Simplified Chinese (<= 110 Chinese characters) with concrete dates, numbers, and institutions. "
+            "For stocks (kind!='sector'), use verdict='absent' when ONLY broad-market or generic sector rotation exists with no company-specific catalyst, "
+            "or when only robot recaps / low-tier blogs exist. "
+            "For sectors (kind=='sector'), use verdict='confirmed' with catalyst_type='macro_or_sector' ONLY for concrete macro/geopolitical/commodity/policy drivers; otherwise verdict='absent'. "
             "Use verdict='cannot_verify' when sources are inaccessible or inconclusive. "
-            "NEVER fabricate numbers, rumors, or outdated news from prior weeks. Leave optional fields null when verdict != 'confirmed'."
+            "NEVER force unrelated reasons, fabricate numbers, or contradict the closing move direction. Leave optional fields null when verdict != 'confirmed'."
         )
 
     payload = {
@@ -184,11 +196,12 @@ def exa_agent_verify_catalysts(
         file=sys.stderr,
     )
 
-    deadline = time_mod.monotonic() + max(20, int(timeout_sec))
+    eff_timeout = max(20, int(timeout_sec)) if timeout_sec is not None else (240 if eff in ("high", "xhigh") else 180)
+    deadline = time_mod.monotonic() + eff_timeout
     consecutive_poll_errs = 0
     while status not in ("completed", "failed", "cancelled"):
         if time_mod.monotonic() >= deadline:
-            print(f"[WARN] Exa Agent 轮询超时 ({timeout_sec}s, id={run_id})，平滑降级跳过", file=sys.stderr)
+            print(f"[WARN] Exa Agent 轮询超时 ({eff_timeout}s, id={run_id})，平滑降级跳过", file=sys.stderr)
             return []
         time_mod.sleep(poll_interval)
         poll_resp = req_fn(
@@ -234,52 +247,147 @@ def exa_agent_verify_catalysts(
     if not isinstance(raw_items, list):
         return []
 
+    grounding_by_idx = _index_grounding_by_item(output.get("grounding"))
+
     meta_by_sym = {
         str(e.get("symbol") or "").upper(): e for e in batch if e.get("symbol")
     }
     _UNTRUSTED_EXA_URL_RE = re.compile(
         r"(?:igu888\.com|stockask|guba\.eastmoney\.com|xueqiu\.com|baijiahao\.baidu\.com|"
         r"sohu\.com|163\.com/dy/|analystmarkets\.com|newser\.ai|newser\.com|"
-        r"marketbeat\.com|fool\.com)",
+        r"marketbeat\.com|fool\.com|zacks\.com|barchart\.com|tuncax\.com|"
+        r"kalkinemedia\.com|invezz\.com|sbhnews\.com|aktiencheck\.de|news\.jkn\.co\.kr|"
+        r"defenseworld\.net|quiverquant\.com|"
+        r"marketwatch\.com/data-news/|finance\.yahoo\.com/quote/|seekingalpha\.com/article/)",
         re.IGNORECASE,
     )
     confirmed: list[dict] = []
-    for item in raw_items:
+    dropped_grounding = 0
+    for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
             continue
         if item.get("verdict") != "confirmed":
             continue
         src_url = str(item.get("source_url") or "").strip()
+        src_title = str(item.get("source_title") or "").strip()
         if src_url and _UNTRUSTED_EXA_URL_RE.search(src_url):
             continue
         summary = _EXA_WS_RE.sub(" ", str(item.get("catalyst_summary") or "").strip())
         if len(summary) < 8:
             continue
+        ok_grounding, backfilled_url, backfilled_title = _validate_item_grounding(
+            grounding_by_idx.get(idx) or [],
+            src_url=src_url,
+            untrusted_re=_UNTRUSTED_EXA_URL_RE,
+        )
+        if not ok_grounding:
+            dropped_grounding += 1
+            continue
+        if not src_url and backfilled_url:
+            src_url = backfilled_url
+            if not src_title and backfilled_title:
+                src_title = backfilled_title
+        sym = str(item.get("symbol") or "").strip()
+        orig = meta_by_sym.get(sym.upper(), {})
+        kind = str(orig.get("kind") or "stock").strip().lower()
         ctype_raw = str(item.get("catalyst_type") or "other").strip()
-        # 过滤假阳性：摘要自身承认无公司个别公告/纯属板块跟随的 macro_or_sector 条目直接丢弃
-        if ctype_raw == "macro_or_sector" and re.search(
+        # 过滤假阳性：对个股条目，摘要自身承认无公司个别公告/纯属板块跟随的 macro_or_sector 直接丢弃
+        if kind != "sector" and ctype_raw == "macro_or_sector" and re.search(
             r"未指向(?:当日)?公司个别公告|无公司(?:独立|个别)(?:消息|公告)|仅属(?:大盘|板块)(?:抛售|跟随|轮动)",
             summary,
         ):
             continue
-        sym = str(item.get("symbol") or "").strip()
-        orig = meta_by_sym.get(sym.upper(), {})
         confirmed.append({
             "symbol": sym or orig.get("symbol", ""),
             "name": str(item.get("name") or orig.get("name") or "").strip(),
             "pct_change": str(orig.get("pct_change") or "").strip(),
             "sector": str(orig.get("sector") or "").strip(),
-            "catalyst_type": str(item.get("catalyst_type") or "other").strip(),
+            "kind": kind,
+            "catalyst_type": ctype_raw,
             "catalyst_summary": summary,
-            "source_title": str(item.get("source_title") or "").strip(),
+            "source_title": src_title,
             "source_url": src_url,
         })
 
+    drop_note = f"（grounding 拦截低置信度/低质引用 {dropped_grounding} 只）" if dropped_grounding else ""
     print(
-        f"  ✓ Exa Agent 核查完成 (id={run_id}{cost_str})：核查 {len(batch)} 只 → 确认真实催化 {len(confirmed)} 只",
+        f"  ✓ Exa Agent 核查完成 (id={run_id}{cost_str})：核查 {len(batch)} 只 → 确认真实催化 {len(confirmed)} 只{drop_note}",
         file=sys.stderr,
     )
     return confirmed
+
+
+_GROUNDING_ITEM_RE = re.compile(r"^(?:output\.|structured\.|data\.)*items(?:\[(\d+)\]|\.(\d+))(?:\.(.+))?$")
+_CONFIDENCE_RANK = {"high": 3, "medium": 2, "": 1, "low": 0}
+
+
+def _index_grounding_by_item(grounding: object) -> dict[int, list[dict]]:
+    """按 items[idx] 索引 Exa Agent 返回的 output.grounding 字段级置信度与溯源引用。"""
+    indexed: dict[int, list[dict]] = {}
+    if not isinstance(grounding, list):
+        return indexed
+    for entry in grounding:
+        if not isinstance(entry, dict):
+            continue
+        field = str(entry.get("field") or "").strip()
+        m = _GROUNDING_ITEM_RE.match(field)
+        if not m:
+            continue
+        idx = int(m.group(1) if m.group(1) is not None else m.group(2))
+        sub_field = (m.group(3) or "").strip()
+        conf = str(entry.get("confidence") or "").strip().lower()
+        cits: list[dict] = []
+        raw_cits = entry.get("citations")
+        if isinstance(raw_cits, list):
+            for cit in raw_cits:
+                if not isinstance(cit, dict):
+                    continue
+                url = str(cit.get("url") or "").strip()
+                if url.lower().startswith(("http://", "https://")):
+                    cits.append({
+                        "url": url,
+                        "title": str(cit.get("title") or "").strip(),
+                        "confidence": conf,
+                    })
+        indexed.setdefault(idx, []).append({
+            "sub_field": sub_field,
+            "confidence": conf,
+            "citations": cits,
+        })
+    return indexed
+
+
+def _validate_item_grounding(
+    entries: list[dict],
+    *,
+    src_url: str,
+    untrusted_re: re.Pattern,
+) -> tuple[bool, str, str]:
+    """校验单条确认催化对应的 output.grounding：拒绝低置信度或全为低质站的条目，并可回填合规引用 URL。"""
+    if not entries:
+        return True, "", ""
+
+    summary_entries = [e for e in entries if e["sub_field"] == "catalyst_summary"]
+    if summary_entries:
+        sum_confs = [e["confidence"] for e in summary_entries if e["confidence"]]
+        if sum_confs and all(c == "low" for c in sum_confs):
+            return False, "", ""
+
+    core_entries = [e for e in entries if e["sub_field"] in ("", "catalyst_summary", "verdict", "catalyst_type")] or entries
+    core_confs = [e["confidence"] for e in core_entries if e["confidence"]]
+    if core_confs and all(c == "low" for c in core_confs):
+        return False, "", ""
+
+    all_cits = [cit for e in entries for cit in e["citations"]]
+    trusted_cits = [cit for cit in all_cits if not untrusted_re.search(cit["url"])]
+    trusted_cits.sort(key=lambda c: _CONFIDENCE_RANK.get(c["confidence"], 1), reverse=True)
+
+    if not src_url:
+        if trusted_cits:
+            return True, trusted_cits[0]["url"], trusted_cits[0]["title"]
+        if all_cits:
+            return False, "", ""
+    return True, "", ""
 
 
 _CATALYST_TYPE_CN = {
@@ -310,7 +418,11 @@ def format_exa_catalyst_block(
         sym = it.get("symbol", "")
         name = it.get("name", "")
         pct = it.get("pct_change", "")
-        ctype = _CATALYST_TYPE_CN.get(it.get("catalyst_type", ""), "公司动态")
+        ctype = (
+            "板块催化"
+            if it.get("kind") == "sector"
+            else _CATALYST_TYPE_CN.get(it.get("catalyst_type", ""), "公司动态")
+        )
         summary = it.get("catalyst_summary", "")
         src_title = it.get("source_title", "")
         src_url = it.get("source_url", "")

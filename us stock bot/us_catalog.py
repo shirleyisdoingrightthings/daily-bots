@@ -335,7 +335,7 @@ def _apply_spot_to_perp_oi(perp: dict, spot_map: dict[str, float | None]) -> Non
 def _select_uncovered_us_movers(
     quotes: dict,
     news_lines: list,
-    max_total: int = 6,
+    max_total: int = 10,
     custom_wl: dict | None = None,
 ) -> list:
     """挑出 RSS 新闻未覆盖、但在领涨/领跌板块 Top 3、全市场权重或个人自选股中波动显著的美股标的。"""
@@ -391,8 +391,8 @@ def _select_uncovered_us_movers(
             if p is not None and ((not is_gainer and p < 0) or (is_gainer and p > 0)):
                 members.append((m_sym, p))
         members.sort(key=lambda x: x[1], reverse=is_gainer)
-        for m_sym, _ in members[:3]:
-            _consider(m_sym, f"{sec_name}({sec_sym})")
+        for m_idx, (m_sym, m_pct) in enumerate(members[:3]):
+            _consider(m_sym, f"{sec_name}({sec_sym})", priority=(m_idx == 0 and abs(m_pct) >= 2.0))
 
     mv = []
     for sym in WATCHLIST:
@@ -401,8 +401,8 @@ def _select_uncovered_us_movers(
         if p is not None:
             mv.append((sym, p))
     mv.sort(key=lambda x: -x[1])
-    for sym, _ in mv[:5] + mv[-5:]:
-        _consider(sym, "全市场焦点权重")
+    for sym, p in mv[:5] + mv[-5:]:
+        _consider(sym, "全市场焦点权重", priority=(abs(p) >= 4.0))
 
     if custom_wl:
         wl_name = custom_wl.get("name") or "自选股"
@@ -422,7 +422,9 @@ def _select_uncovered_us_movers(
     gainers = sorted([r for r in all_rows if r["pct"] > 0], key=lambda r: (not r["priority"], -r["pct"]))
     losers = sorted([r for r in all_rows if r["pct"] < 0], key=lambda r: (not r["priority"], r["pct"]))
 
-    picked = gainers[:2] + losers[:4]
+    g_cap = max(2, max_total // 2) if max_total >= 8 else min(2, max_total)
+    l_cap = max(0, max_total - g_cap)
+    picked = gainers[:g_cap] + losers[:l_cap]
     if len(picked) < max_total:
         used = {r["symbol"] for r in picked}
         rest = sorted([r for r in all_rows if r["symbol"] not in used], key=lambda r: (not r["priority"], -abs(r["pct"])))
@@ -434,9 +436,55 @@ def _select_uncovered_us_movers(
             "name": r["name"],
             "pct_change": r["pct_change"],
             "sector": r["sector"],
+            "kind": "stock",
         }
         for r in picked[:max_total]
     ]
+
+
+def _select_sharp_us_sectors(
+    quotes: dict,
+    *,
+    threshold: float = 2.0,
+    max_sectors: int = 2,
+) -> list[dict]:
+    """挑出单日大幅异动（|涨跌幅| >= threshold）的领涨/领跌美股板块 ETF，用于板块级宏观/地缘催化核查。"""
+    sec_rows = []
+    for sym, name in SECTORS:
+        qq = quotes.get(sym)
+        p = _pct(qq) if qq else None
+        if qq and p is not None:
+            sec_rows.append((name, sym, qq.get("change_pct", f"{p:+.2f}%"), p))
+    if not sec_rows:
+        return []
+    sec_rows.sort(key=lambda r: -r[3])
+    edge_secs = sec_rows[:3] + sec_rows[-3:]
+    seen: set[str] = set()
+    sharp = []
+    for name, sym, pct_s, p in sorted(edge_secs, key=lambda r: -abs(r[3])):
+        if sym in seen or abs(p) < threshold:
+            continue
+        seen.add(sym)
+        is_gainer = p > 0
+        members = []
+        for m_sym, _ in SECTOR_STOCKS.get(sym, []):
+            mq = quotes.get(m_sym)
+            mp = _pct(mq) if mq else None
+            if mp is not None and ((is_gainer and mp > 0) or (not is_gainer and mp < 0)):
+                members.append((m_sym, mq.get("change_pct", f"{mp:+.2f}%"), mp))
+        members.sort(key=lambda x: x[2], reverse=is_gainer)
+        top_desc = " / ".join(f"{ms} {mp_s}" for ms, mp_s, _ in members[:3])
+        disp_name = f"{name}板块({sym} / {top_desc})" if top_desc else f"{name}板块({sym})"
+        sharp.append({
+            "symbol": sym,
+            "name": disp_name,
+            "pct_change": pct_s,
+            "sector": f"{name}({sym})",
+            "kind": "sector",
+        })
+        if len(sharp) >= max_sectors:
+            break
+    return sharp
 
 
 def load_custom_watchlist(path: Path | None = None) -> dict | None:

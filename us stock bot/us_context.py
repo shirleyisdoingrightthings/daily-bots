@@ -247,10 +247,20 @@ def build_context(
     risk_str = " | ".join(f"{name}: {fmt_quote(q.get(sym))}" for sym, name in RISK_GAUGES) + credit_dn_str
 
     ma_trends = data.get("ma_trends") or {}
-    ma_lines = "\n".join(
-        f"{_US_MA_MAP[sym][1]} 双维度趋势与波动率: {ma_trends[sym]}"
-        for sym, _ in INDICES if ma_trends.get(sym) and sym in _US_MA_MAP
-    ) or "均线与波动率数据暂缺"
+    ma_display_lines: list[str] = []
+    ruler_parts: list[str] = []
+    for sym, _ in INDICES:
+        raw_ma = ma_trends.get(sym)
+        if not raw_ma or sym not in _US_MA_MAP:
+            continue
+        if " | 客观标尺=" in raw_ma:
+            ma_body, ruler_val = raw_ma.split(" | 客观标尺=", 1)
+            if ruler_val.strip():
+                ruler_parts.append(ruler_val.strip())
+        else:
+            ma_body = raw_ma
+        ma_display_lines.append(f"{_US_MA_MAP[sym][1]} 双维度趋势与波动率: {ma_body}")
+    ma_lines = "\n".join(ma_display_lines) or "均线与波动率数据暂缺"
 
     def _above_ma200_flag(ma_text: str) -> bool | None:
         if "年线上方" in ma_text:
@@ -273,12 +283,17 @@ def build_context(
     b30_vals = [_pct(q.get(sym) or {}) for sym in CORE_BREADTH_30]
     b30_up = sum(1 for v in b30_vals if v is not None and v > 0)
     b30_down = sum(1 for v in b30_vals if v is not None and v < 0)
+    ruler_line = (
+        f"\n客观价位标尺（脚本预计算，下档支撑 → 现价 → 上档阻力）：{' | '.join(ruler_parts)}"
+        if ruler_parts
+        else ""
+    )
     breadth_block = (
         f"11大GICS板块：{sec_up} 涨 {sec_down} 跌 | "
         f"30只全行业均衡权重：{b30_up} 涨 {b30_down} 跌 | "
         f"等权标普(RSP)：{fmt_quote(rsp)}{spread_str}{rut_spread_str}\n"
         f"行业与久期中性信用风向标：{risk_str}\n"
-        f"客观状态灯锚点（脚本预计算）：{us_regime_hint}"
+        f"客观状态灯锚点（脚本预计算）：{us_regime_hint}{ruler_line}"
     )
 
     perp_parts = []

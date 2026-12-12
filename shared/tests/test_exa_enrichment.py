@@ -12,7 +12,6 @@ sys.path.insert(0, str(ROOT / "shared"))
 sys.path.insert(0, str(ROOT / "us stock bot"))
 
 import bot_utils
-import feedparser
 import stock_report
 
 
@@ -42,8 +41,9 @@ class TestExaHelpers(unittest.TestCase):
     def test_effort_clamps_unsafe_modes(self):
         self.assertEqual(bot_utils._normalize_exa_effort("low"), "low")
         self.assertEqual(bot_utils._normalize_exa_effort("medium"), "medium")
-        self.assertEqual(bot_utils._normalize_exa_effort("auto"), "medium")
-        self.assertEqual(bot_utils._normalize_exa_effort("ultra"), "medium")
+        self.assertEqual(bot_utils._normalize_exa_effort("high"), "high")
+        self.assertEqual(bot_utils._normalize_exa_effort("auto"), "high")
+        self.assertEqual(bot_utils._normalize_exa_effort("ultra"), "high")
 
     def test_exa_enrich_enabled_switch(self):
         with patch.dict(os.environ, {"EXA_API_KEY": "test-key", "ENABLE_EXA_ENRICH": "0"}):
@@ -493,47 +493,213 @@ class TestAShareBotHelpers(unittest.TestCase):
             self.assertIn("12-17 MU", brief)
             self.assertNotIn("CPI 2.7%", brief)
 
-    def test_us_stock_run_news_raw_is_readonly_and_emits_marker(self):
-        import io
-        import tempfile
-        from contextlib import redirect_stdout
-        from datetime import datetime, timezone
+    def test_price_ruler_and_expanded_us_exa_selection_and_stage1_stage2(self):
+        from _bot_core import exa_agent
+        from quant_utils import format_price_ruler
 
-        with tempfile.TemporaryDirectory() as tmp:
-            tdir = Path(tmp)
-            fake_entry = feedparser.util.FeedParserDict(
-                title="Weekend Treasury Auction Preview",
-                link="https://www.cnbc.com/2026/12/12/treasury-preview.html",
-                summary="Investors watch next week auction sizing and Fed speeches carefully across curve.",
-                published_parsed=datetime.now(timezone.utc).timetuple(),
+        # 1. Deterministic price ruler: support -> current price -> resistance
+        bear_ruler = format_price_ruler(
+            "标普", 7066.17, lower=6977.5, upper=7557.6, ma20=7267.54, ma50=7509.7, ma200=7374.1,
+        )
+        self.assertEqual(
+            bear_ruler,
+            "标普 支撑 6,977.5(下轨) → 现价 7,066.2 → 阻力 7,267.5(MA20) / 7,374.1(年线) / 7,509.7(MA50)",
+        )
+        self.assertNotIn("上轨", bear_ruler)
+
+        break_down = format_price_ruler("标普", 6920.0, lower=6977.5, ma20=7267.5)
+        self.assertIn("现价 6,920.0(破下轨)", break_down)
+        self.assertIn("阻力 6,977.5(下轨) / 7,267.5(MA20)", break_down)
+
+        # 2. Expanded mover selection balances gainers/losers and captures sharp sectors
+        quotes = {
+            "XLC": {"change_pct": "+1.32%"},
+            "XLK": {"change_pct": "+1.21%"},
+            "XLY": {"change_pct": "+0.80%"},
+            "XLE": {"change_pct": "-4.81%"},
+            "XLU": {"change_pct": "-2.50%"},
+            "XLP": {"change_pct": "-0.70%"},
+            "AVGO": {"change_pct": "+8.72%"},
+            "MU": {"change_pct": "+6.62%"},
+            "META": {"change_pct": "+5.85%"},
+            "ASML": {"change_pct": "+5.30%"},
+            "ANT": {"change_pct": "+4.68%"},
+            "NFLX": {"change_pct": "+3.17%"},
+            "CRWV": {"change_pct": "-7.24%"},
+            "NBIS": {"change_pct": "-6.58%"},
+            "MSTR": {"change_pct": "-6.48%"},
+            "CVX": {"change_pct": "-5.53%"},
+            "NOW": {"change_pct": "-5.50%"},
+            "VST": {"change_pct": "-4.69%"},
+        }
+        custom_wl = {
+            "name": "AI 自选股",
+            "groups": [
+                {"name": "芯片层", "tickers": [{"symbol": "AVGO"}, {"symbol": "MU"}, {"symbol": "ASML"}]},
+                {"name": "模型层", "tickers": [{"symbol": "META"}, {"symbol": "ANT"}]},
+                {"name": "基建层", "tickers": [{"symbol": "CRWV"}, {"symbol": "NBIS"}]},
+                {"name": "应用层", "tickers": [{"symbol": "NOW"}]},
+            ],
+        }
+        picked = stock_report._select_uncovered_us_movers(quotes, [], max_total=10, custom_wl=custom_wl)
+        syms = [p["symbol"] for p in picked]
+        for must_have in ("AVGO", "MU", "META", "ASML", "ANT", "CRWV", "NBIS", "MSTR"):
+            self.assertIn(must_have, syms)
+
+        sectors = stock_report._select_sharp_us_sectors(quotes, threshold=2.0, max_sectors=2)
+        self.assertEqual([s["symbol"] for s in sectors], ["XLE", "XLU"])
+        self.assertTrue(all(s["kind"] == "sector" for s in sectors))
+
+        # 3. Stage-1 Finance Search filters robot recaps & quote pages
+        fake_hits = [
+            {"title": "Vistra underperforms Friday when compared to competitors", "url": "https://www.marketwatch.com/data-news/vst-123", "published_date": "2026-12-11", "highlights": ["robot"]},
+            {"title": "Booking Quote", "url": "https://finance.yahoo.com/quote/BKNG/", "published_date": "2026-12-11", "highlights": ["quote"]},
+            {"title": "Why Meta is rallying", "url": "https://www.investing.com/news/meta-rally", "published_date": "2026-12-11", "highlights": ["JPMorgan named Meta a top 2027 internet pick."]},
+        ]
+        with patch.dict(os.environ, {"EXA_API_KEY": "test-key"}), \
+             patch.object(bot_utils, "exa_search_fallback", return_value=fake_hits):
+            cands = bot_utils.exa_finance_search_candidates(
+                [{"symbol": "META", "name": "Meta", "pct_change": "+5.85%", "kind": "stock"}],
+                session_date="2026-12-11",
+            )
+        self.assertEqual(len(cands["META"]), 1)
+        self.assertIn("JPMorgan", cands["META"][0]["snippet"])
+
+        # 4. Stage-2 Exa Agent preserves verified sector catalysts & filters untrusted domains
+        create_resp = MagicMock()
+        create_resp.json.return_value = {
+            "id": "run-hybrid",
+            "status": "completed",
+            "output": {"structured": {"items": [
+                {
+                    "symbol": "XLE",
+                    "name": "能源板块",
+                    "verdict": "confirmed",
+                    "catalyst_type": "macro_or_sector",
+                    "catalyst_summary": "12月11日原油价格暴跌约6%，以色列政局变动与美国国会限制动武削弱地缘溢价。",
+                    "source_title": "CNBC",
+                    "source_url": "https://www.cnbc.com/2026/12/11/oil-price-today-wti-brent.html",
+                },
+                {
+                    "symbol": "ANT",
+                    "name": "Anthropic",
+                    "verdict": "confirmed",
+                    "catalyst_type": "other",
+                    "catalyst_summary": "低质聚合站猜测",
+                    "source_title": "Tuncax",
+                    "source_url": "https://tuncax.com/en/news/ant-up",
+                },
+            ]}},
+        }
+        captured_payload = {}
+
+        def fake_exa_req(method, url, **kwargs):
+            captured_payload.update(kwargs.get("json_body") or {})
+            return create_resp
+
+        with patch.dict(os.environ, {"EXA_API_KEY": "test-key"}), \
+             patch("bot_utils._exa_request", side_effect=fake_exa_req):
+            verified = exa_agent.exa_agent_verify_catalysts(
+                [
+                    {"symbol": "XLE", "name": "能源板块", "pct_change": "-4.81%", "kind": "sector"},
+                    {"symbol": "ANT", "name": "Anthropic", "pct_change": "+4.68%", "kind": "stock"},
+                ],
+                market_label="美股",
+                session_date="2026-12-11",
+                prefetched_evidence={"XLE": [{"title": "Oil plunges", "url": "https://cnbc.com/oil", "snippet": "Oil fell 6%"}]},
+            )
+        self.assertEqual([v["symbol"] for v in verified], ["XLE"])
+        self.assertIn("candidate_news", captured_payload["input"]["data"][0])
+        block = exa_agent.format_exa_catalyst_block(verified)
+        self.assertIn("[板块催化]", block)
+
+    def test_exa_agent_grounding_filters_low_confidence_and_backfills_trusted_url(self):
+        from _bot_core import exa_agent
+
+        create_resp = MagicMock()
+        create_resp.json.return_value = {
+            "id": "run-grounding",
+            "status": "completed",
+            "output": {
+                "structured": {
+                    "items": [
+                        {
+                            "symbol": "META",
+                            "name": "Meta",
+                            "verdict": "confirmed",
+                            "catalyst_type": "rating",
+                            "catalyst_summary": "摩根大通将 Meta 列为 2027 年互联网首选股并看好其 AI 广告变现。",
+                            "source_title": None,
+                            "source_url": None,
+                        },
+                        {
+                            "symbol": "NOW",
+                            "name": "ServiceNow",
+                            "verdict": "confirmed",
+                            "catalyst_type": "other",
+                            "catalyst_summary": "低置信度猜测该股随软件回调承压。",
+                            "source_title": "CNBC",
+                            "source_url": "https://www.cnbc.com/2026/12/11/software-dip.html",
+                        },
+                        {
+                            "symbol": "MSTR",
+                            "name": "Strategy",
+                            "verdict": "confirmed",
+                            "catalyst_type": "other",
+                            "catalyst_summary": "仅命中低质 SEO 站点，缺乏权威来源。",
+                            "source_title": None,
+                            "source_url": None,
+                        },
+                    ]
+                },
+                "grounding": [
+                    {
+                        "field": "structured.items[0].catalyst_summary",
+                        "confidence": "high",
+                        "citations": [
+                            {"url": "https://www.cnbc.com/2026/12/11/jpm-meta-top-pick.html", "title": "CNBC"}
+                        ],
+                    },
+                    {
+                        "field": "structured.items[1].catalyst_summary",
+                        "confidence": "low",
+                        "citations": [
+                            {"url": "https://www.cnbc.com/2026/12/11/software-dip.html", "title": "CNBC"}
+                        ],
+                    },
+                    {
+                        "field": "structured.items[2].catalyst_summary",
+                        "confidence": "medium",
+                        "citations": [
+                            {"url": "https://www.zacks.com/stock/news/mstr-moves", "title": "Zacks"}
+                        ],
+                    },
+                ],
+            },
+        }
+        captured_payload = {}
+
+        def fake_exa_req(method, url, **kwargs):
+            captured_payload.update(kwargs.get("json_body") or {})
+            return create_resp
+
+        with patch.dict(os.environ, {"EXA_API_KEY": "test-key"}, clear=False), \
+             patch("bot_utils._exa_request", side_effect=fake_exa_req):
+            os.environ.pop("EXA_AGENT_EFFORT", None)
+            verified = exa_agent.exa_agent_verify_catalysts(
+                [
+                    {"symbol": "META", "name": "Meta", "pct_change": "+5.85%", "kind": "stock"},
+                    {"symbol": "NOW", "name": "ServiceNow", "pct_change": "-5.50%", "kind": "stock"},
+                    {"symbol": "MSTR", "name": "Strategy", "pct_change": "-6.48%", "kind": "stock"},
+                ],
+                market_label="美股",
+                session_date="2026-12-11",
             )
 
-            stdout_buf = io.StringIO()
-            with patch.object(stock_report, "_proxy_ok", return_value=True), \
-                 patch.object(stock_report, "load_custom_watchlist", return_value=None), \
-                 patch.object(stock_report, "load_daily_ledger", return_value={"urls": set()}), \
-                 patch.object(stock_report, "SENT_URLS", tdir / "sent_urls.json"), \
-                 patch.object(stock_report, "LAST_SESSION", tdir / ".last_session"), \
-                 patch.object(stock_report, "FETCH_META", tdir / "fetch_meta.json"), \
-                 patch.object(stock_report, "LAST_CONTEXT", tdir / "last_context.txt"), \
-                 patch.object(stock_report, "ZERO_STREAK", tdir / ".zero_streak.json"), \
-                 patch.object(stock_report, "LOG_FILE", tdir / "run.log"), \
-                 patch.object(stock_report, "fetch_rss", side_effect=[[fake_entry], [], [], [], [], []]), \
-                 patch.object(
-                     stock_report,
-                     "fetch_article_text",
-                     return_value="Detailed live weekend market update covering Treasury auction sizing, curve steepening, and upcoming Federal Reserve remarks.",
-                 ), \
-                 redirect_stdout(stdout_buf):
-                rc = stock_report.run_news_raw()
-            self.assertEqual(rc, 0)
-            out = stdout_buf.getvalue()
-            self.assertIn("=== NEWS_RAW_OK ===", out)
-            self.assertIn("Weekend Treasury Auction Preview", out)
-            self.assertFalse((tdir / ".last_session").exists())
-            self.assertFalse((tdir / "fetch_meta.json").exists())
-            self.assertFalse((tdir / "last_context.txt").exists())
-            self.assertFalse((tdir / "run.log").exists())
+        self.assertEqual(captured_payload.get("effort"), "high")
+        self.assertEqual([v["symbol"] for v in verified], ["META"])
+        self.assertEqual(verified[0]["source_url"], "https://www.cnbc.com/2026/12/11/jpm-meta-top-pick.html")
+        self.assertEqual(verified[0]["source_title"], "CNBC")
 
 
 if __name__ == "__main__":

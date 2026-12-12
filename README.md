@@ -51,7 +51,7 @@ daily-bots/
 ├── github-hn-bot/          # 09:00 Stage 3: GitHub Trending + Hacker News Top 8
 ├── us stock bot/           # 09:05 Stage 1: US Close + 24h Crypto (`us_catalog` / `us_sources` / `us_context` / `market_events`)
 ├── a-share-bot/            # 09:05 Stage 2 & 16:15: A-Share Premarket & Close (`cn_catalog` / `cn_sources` / `market_context_cn`)
-├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 258 Python + 5 JS tests)
+├── shared/                 # Modular runtime (_bot_core, _notion, quant_utils, SKILL.md, 260 Python + 5 JS tests)
 └── docs/                   # Setup guide (SETUP.md), architecture SVGs, showcase captures & chart widgets
 ```
 
@@ -63,7 +63,7 @@ Pick the workflow that fits your setup:
 
 | Setup | Best For | Output Channel | Extra API / LLM Needs | Setup Time |
 | :--- | :--- | :--- | :--- | :--- |
-| **Option 1 · Terminal CLI (`dbot`)** | Reading briefings directly in your terminal with zero Feishu / Notion setup | Terminal (ANSI + OSC 8 links / `--plain` / `--json`) | `0` keys for archives & `--raw`; optional `BOT_AGENT_CMD` or `BOT_LLM_API_KEY` for `--fresh` Chinese drafts | ~30s |
+| **Option 1 · Terminal CLI (`dbot`)** | Reading briefings directly in your terminal with zero Feishu / Notion setup | Terminal (ANSI + OSC 8 links / `--plain` / `--json`) | `0` keys for local archives; `BOT_AGENT_CMD` or `BOT_LLM_API_KEY` for `--fresh` Chinese drafts | ~30s |
 | **Option 2 · Agent Scheduled Setup** | Automated daily delivery to Feishu groups & a Notion archive database | Feishu Card 2.0 + Notion 6-property database | Feishu webhook (`+` optional Notion / `twitterapi.io` / `EXA_API_KEY`) driven by your AI coding agent | ~5 min |
 
 ### Option 1 — Terminal CLI (`dbot`, No Feishu / Notion Required)
@@ -90,10 +90,9 @@ Pick the workflow that fits your setup:
 | `dbot ai-daily` / `dbot market` / `dbot today` | AI 3-in-1 (`ai` + `x` + `gh-hn`) / Market Chain / All 5 Channels | Composite batch terminal views |
 | `dbot status` / `dbot doctor` | 5-Bot daily run & archive table / tiered config check (`--online`) | Prints built-in command cheat sheet; never prints secrets |
 
-3. **Three Running Modes** *(replace `<cmd>` with `us`, `cn`, `ai`, `x`, `gh-hn`, `ai-daily`, etc.)*:
-   - **`dbot <cmd>` (Default — Instant Local Archive)**: zero network, zero LLM; reads today's archive/draft (or latest archive) in milliseconds. Ideal after Option 2 scheduled runs or to re-read today's `--fresh` output.
-   - **`dbot <cmd> --raw` (Zero-Key Live Data)**: `0` LLM / `0` Antigravity quota / `0` API keys (except `dbot x`); fetches live quotes, quant metrics, headlines, or trending lists straight to your terminal. On market holidays, `dbot us --raw` and `dbot cn --raw` display the prior session's cached close quotes, while `dbot us-news --raw` fetches live US financial RSS headlines read-only (`--mode news-raw`).
-   - **`dbot <cmd> --fresh` (On-Demand Fetch + Live Chinese Briefing)**: skips old archives, scrapes fresh data and writes a complete Chinese briefing directly in your terminal (saves the local draft only — does not push to Feishu, archive to Notion, or write the cross-bot ledger). Configure **either** backend in `.env`:
+3. **Two Running Modes** *(replace `<cmd>` with `us`, `cn`, `ai`, `x`, `gh-hn`, `ai-daily`, etc.)*:
+   - **`dbot <cmd>` (Default — Instant Local Briefing)**: zero network, zero LLM; reads today's newest local briefing in milliseconds (compares today's Option 2 archive vs. any newer `--fresh` draft by file `mtime`, and falls back to the latest historical archive if none exists today).
+   - **`dbot <cmd> --fresh` (On-Demand Fetch + Live Chinese Briefing)**: skips old archives, scrapes fresh data, and writes a complete Chinese briefing directly in your terminal (overwrites the local draft only — does not push to Feishu, archive to Notion, or write cross-bot/cross-day state; automatically skips US/A-share market holidays with zero network or token spend). Configure **either** backend in `.env`:
      - **Reuse a local CLI subscription (no extra API fee)**: set `BOT_AGENT_CMD` — e.g. `"claude -p --output-format json"`, `"codex exec"`, `'gemini -p "Follow the instructions from stdin" --output-format json'`, or `"agy --disable-slash-commands --output-format json -p {prompt}"` (optional `BOT_AGENT_CMD_COMPOSITE` routes `ai-daily` / `market` / `today` to a stronger orchestrator while single channels stay fast; `--output-format json` surfaces exact tokens);
      - **Direct LLM REST (no CLI required)**: set `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_MODEL_COMPOSITE` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`; reports exact API token usage).
    - *Optional modifiers*: `--full` (expand status ruler & watchlist), `--date YYYY-MM-DD`, `--plain` (plain text with visible URLs), `--json`.
@@ -124,10 +123,10 @@ Pick the workflow that fits your setup:
 | <img src="./docs/assets/screenshots/terminal-ai-news-preview.webp" alt="Terminal CLI dbot ai --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-ai-builder-preview.webp" alt="Terminal CLI dbot x --fresh Preview" width="100%"> |
 | [View full capture](./docs/assets/screenshots/terminal-ai-news-full.webp) | [View full capture](./docs/assets/screenshots/terminal-ai-builder-full.webp) |
 
-| 🐙 GitHub & HN (`dbot gh-hn --fresh`) | 🗽 US Stock & Crypto (`dbot us --fresh` & `--full`) |
+| 🐙 GitHub & HN (`dbot gh-hn --fresh`) | 🗽 US Stock & Crypto (`dbot us` & `--full`) |
 | :---: | :---: |
-| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="Terminal CLI dbot us --fresh Preview" width="100%"> |
-| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture (`--fresh` + `--full`)](./docs/assets/screenshots/terminal-us-stock-full.webp) |
+| <img src="./docs/assets/screenshots/terminal-github-hn-preview.webp" alt="Terminal CLI dbot gh-hn --fresh Preview" width="100%"> | <img src="./docs/assets/screenshots/terminal-us-stock-preview.webp" alt="Terminal CLI dbot us Preview" width="100%"> |
+| [View full capture](./docs/assets/screenshots/terminal-github-hn-full.webp) | [View full capture (`dbot us` + `--full`)](./docs/assets/screenshots/terminal-us-stock-full.webp) |
 
 | 📋 US Market Headlines (`dbot us-news --fresh`) | 🇨🇳 China A-Share Close (`dbot cn -close --fresh` & `--full`) |
 | :---: | :---: |
@@ -198,7 +197,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 | Layer | Zero-Key / Free Path | Optional Keys & Paid Sources |
 | :--- | :--- | :--- |
 | **Fetch Layer** | `ai-news`, `gh`/`hn`, `us-stock`, `a-share` (`4/5` bots use 100% free public feeds/APIs) | `TWITTERAPI_IO_KEY` + `X_LIST_ID` (only `ai-builder` / `dbot x`); optional `EXA_API_KEY` + `ENABLE_EXA_ENRICH=1` for US/A-share uncovered mover verification |
-| **Drafting Layer** | Existing archives & `dbot <cmd> --raw` require `0` LLM keys; `BOT_AGENT_CMD` reuses local CLI subscriptions (`claude -p` / `codex exec` / `gemini -p "..."` / `agy -p {prompt}`) | `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`) via pure `requests` REST |
+| **Drafting Layer** | Existing archives require `0` LLM keys; `BOT_AGENT_CMD` reuses local CLI subscriptions (`claude -p` / `codex exec` / `gemini -p "..."` / `agy -p {prompt}`) for `--fresh` | `BOT_LLM_API_KEY` (+ optional `BOT_LLM_MODEL` / `BOT_LLM_BASE_URL` / `BOT_LLM_PROVIDER`) via pure `requests` REST |
 | **Delivery Layer** | `run.py <bot> send --local-only` skips Feishu & Notion cleanly | `FEISHU_WEBHOOK` / `FEISHU_WEBHOOK_CN` (+ optional HMAC secrets), `NOTION_ARCHIVE_API_KEY` + `NOTION_ARCHIVE_DATABASE_ID` |
 
 > Full environment reference, Notion 6-property schema, custom LLM adapter, and operations commands: **[Setup & Operations Guide](./docs/SETUP.md)** · **[Scheduler `SKILL.md` Specs](./shared/scheduled-tasks/README.md)**
@@ -209,7 +208,7 @@ Wire unattended `UTC+8` pipelines into your team's Feishu groups and Notion know
 
 - **Core Engineering Highlights & Shared Runtime** → [`shared/README.md#key-engineering-highlights`](./shared/README.md#key-engineering-highlights) *(concurrent prefetch, atomic cross-bot ledger locking, freshness & secret-redaction gates, Feishu Card 2.0 pagination/HMAC, idempotent Notion sync, Exa 3-state verification)*
 - **Setup, Env Vars & Notion Schema** → [`docs/SETUP.md`](./docs/SETUP.md) · [`.env.example`](./.env.example) *(agent-guided checklist, Feishu webhooks, `twitterapi.io` + X List, 6-property Notion DB, custom LLM adapter)*
-- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(258 offline Python unit tests + 5 Node dashboard tests, `compileall`, `check_repo_hygiene.py`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
+- **Testing & Daily Operations** → [`docs/SETUP.md#testing-and-operations`](./docs/SETUP.md#testing-and-operations) *(260 offline Python unit tests + 5 Node dashboard tests, `compileall`, `check_repo_hygiene.py`, `doctor`, `prefetch`/`render`, `reconcile`, `chain-health`)*
 - **Agent Scheduling (`SKILL.md`) & Interactive Dashboards** → [`shared/scheduled-tasks/README.md`](./shared/scheduled-tasks/README.md) · [`docs/tv-dashboard.html`](./docs/tv-dashboard.html) · [`docs/cn-dashboard.html`](./docs/cn-dashboard.html)
 - **Cross-Agent Engineering Rules** → [`AGENTS.md`](./AGENTS.md)
 

@@ -20,7 +20,6 @@ from bot_utils import (  # noqa: E402
     exa_fetch_contents,
     exa_search_fallback,
     fetch_article_text,
-    fetch_rss,
     get_thread_session,
     load_sent_urls,
     parallel_map,
@@ -36,11 +35,11 @@ from quant_utils import (  # noqa: E402
     calc_hv60,
     calc_wilder_rsi,
     fetch_gtimg_kline_bars,
+    format_price_ruler,
     format_vol_regime,
 )
 from us_catalog import (  # noqa: E402
     CNBC_QUOTE_URL,
-    RSS_SOURCES,
     WATCHLIST,
     _MACRO_EVENT_RE,
     _MACRO_NOISE_RE,
@@ -54,7 +53,6 @@ from us_catalog import (  # noqa: E402
     _match_watchlist_hits,
     _num,
     _pct,
-    _rss_source_label,
 )
 
 
@@ -726,6 +724,21 @@ def fetch_us_ma_trends_detail(
                 else:
                     bb_lbl = "中轨区间"
                 extra_parts.append(f"布林%B={pct_b_r:.2f}({bb_lbl}, 上轨{upper:,.1f}/下轨{lower:,.1f})")
+            else:
+                upper = lower = None
+
+            short_lbl = {".SPX": "标普", ".IXIC": "纳指", ".RUT": "罗素 2000 (IWM)"}.get(cnbc_sym, label)
+            ruler = format_price_ruler(
+                short_lbl,
+                cur,
+                lower=lower,
+                upper=upper,
+                ma20=ma20,
+                ma50=ma50,
+                ma200=ma200,
+            )
+            if ruler:
+                extra_parts.append(f"客观标尺={ruler}")
 
             extra_str = (" | " + " | ".join(extra_parts)) if extra_parts else ""
             text_val = f"{date_warn}{mid_trend} | MA20={ma20:,.2f}({bias20:+.2f}%{z_str}){extra_str}"
@@ -984,39 +997,3 @@ def _exa_macro_surprise_check(
         if h.get("text") and len(h["text"].strip()) >= 120:
             out.append(f"· [Exa当日宏观冲击补查] {h['title']}：{h['text'][:450]} ({h['url']})")
     return out
-
-
-def fetch_us_news_live(
-    *,
-    custom_wl_syms: list[str] | None = None,
-    today_ledger_urls: set | None = None,
-    sent_urls_path: Path | None = None,
-    fetch_rss_fn: Callable[..., list] | None = None,
-    build_news_fn: Callable[..., tuple] | None = None,
-) -> list[str]:
-    """Fetch live US/global financial RSS news read-only (zero disk writes, zero LLM quota)."""
-    rss_fn = fetch_rss_fn or fetch_rss
-    news_fn = build_news_fn or build_news_context
-    rss_lists = parallel_map(
-        lambda src_item: rss_fn(src_item[0], src_item[1]),
-        RSS_SOURCES,
-        max_workers=6,
-        total_timeout=25,
-        default=[],
-    )
-    entries = []
-    for (url, _limit), es in zip(RSS_SOURCES, rss_lists):
-        domain = _rss_source_label(url)
-        for e in (es or []):
-            e["__src"] = domain
-        entries.extend(es or [])
-
-    lines, _kept, _drops = news_fn(
-        entries,
-        custom_wl_syms=custom_wl_syms,
-        today_ledger_urls=today_ledger_urls,
-        session_str="",
-        sent_urls_path=sent_urls_path,
-        exa_enrich_enabled_fn=lambda: False,
-    )
-    return lines

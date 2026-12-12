@@ -216,7 +216,15 @@ def _circled(idx: int) -> str:
     return _CIRCLED_NUMS[idx] if 0 <= idx < len(_CIRCLED_NUMS) else f"{idx + 1}."
 
 
-_MMDD_RE = re.compile(r"(?<![\d.\-])(\d{1,2})-(\d{1,2})(?![\d.％%\-])")
+_MMDD_RE = re.compile(r"(?<![\d.\-])(\d{1,2})(?:-|(?:\s*月\s*))(\d{1,2})(?:\s*日)?(?![\d.％%\-])")
+_DATE_PREFIX_RE = re.compile(r"^(?P<dt>(?:\d{1,2}-\d{1,2})|(?:\d{1,2}\s*月\s*\d{1,2}\s*日))\s*(?P<body>.+)$")
+
+
+def _normalize_date_prefix(dt: str) -> str:
+    m_cn = re.match(r"^(\d{1,2})\s*月\s*(\d{1,2})\s*日$", dt.strip())
+    if m_cn:
+        return f"{int(m_cn.group(1))} 月 {int(m_cn.group(2))} 日"
+    return dt.strip()
 
 
 def _event_dates(text: str):
@@ -257,9 +265,9 @@ def _merge_same_day_events(items: list[str], *, inner_sep: str = "、", group_se
     for raw in ordered:
         txt = re.sub(r"([\u4e00-\u9fff])\s*\bCore\s+PCE(?:\s+Price\s+Index|\s+Prices)?\b", r"\1核心 PCE", raw.strip(), flags=re.I)
         txt = re.sub(r"\bCore\s+PCE(?:\s+Price\s+Index|\s+Prices)?\b", "核心 PCE", txt, flags=re.I)
-        m = re.match(r"^(\d{1,2}-\d{1,2})\s+(.+)$", txt)
+        m = _DATE_PREFIX_RE.match(txt)
         if m:
-            dt, body = m.group(1), m.group(2).strip()
+            dt, body = _normalize_date_prefix(m.group("dt")), m.group("body").strip()
             if groups and groups[-1][0] == dt:
                 groups[-1][1].append(body)
             else:
@@ -274,13 +282,14 @@ def _merge_same_day_events(items: list[str], *, inner_sep: str = "、", group_se
             merged_bodies = []
             prev_sess = ""
             for b in bodies:
-                ms = re.match(r"^(盘前|盘后)\s+(.+)$", b)
+                ms = re.match(r"^(盘前|盘后)\s*(.+)$", b)
                 if ms and ms.group(1) == prev_sess:
                     merged_bodies.append(ms.group(2).strip())
                 else:
                     prev_sess = ms.group(1) if ms else ""
                     merged_bodies.append(b)
-            rendered.append(f"{dt} {inner_sep.join(merged_bodies)}")
+            sep_after_dt = "" if (dt.endswith("日") and merged_bodies and merged_bodies[0].startswith(("盘前", "盘后"))) else " "
+            rendered.append(f"{dt}{sep_after_dt}{inner_sep.join(merged_bodies)}")
     return group_sep.join(rendered)
 
 

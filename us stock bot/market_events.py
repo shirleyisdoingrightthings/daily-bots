@@ -51,6 +51,12 @@ def _canonical_macro_name(ev_name: str) -> tuple[str, str]:
     if "auction" in low_ev:
         return re.sub(r"\s+", " ", low_ev), ev_name
     if "fomc" in low_ev or "federal funds" in low_ev or "fed interest rate" in low_ev or "fed chair" in low_ev:
+        m_fomc = re.match(r"^fomc\s+member\s+([A-Za-z.\- ]+?)\s+speaks\b", ev_name.strip(), flags=re.I)
+        if m_fomc:
+            return re.sub(r"\s+", " ", low_ev), f"FOMC 票委 {m_fomc.group(1).strip()} 讲话"
+        m_chair = re.match(r"^fed\s+chair\s+([A-Za-z.\- ]+?)\s+speaks\b", ev_name.strip(), flags=re.I)
+        if m_chair:
+            return re.sub(r"\s+", " ", low_ev), f"美联储主席 {m_chair.group(1).strip()} 讲话"
         return re.sub(r"\s+", " ", low_ev), ev_name
     key = re.sub(r"\s*\([^)]*\)|\b(?:MoM|YoY|QoQ|s\.a\.|n\.s\.a\.|Prelim|Final|Rev)\b", "", low_ev, flags=re.I).strip()
     return key, ev_name
@@ -90,16 +96,21 @@ def _format_financial_events_block(events: dict | None) -> str:
     else:
         lines.append("即将到来的重大财报：未来5个交易日暂无市值≥500亿美元或自选股财报")
     if macro_items:
+        _data_rel_re = re.compile(r"(?:CPI|PCE|PPI|GDP|PMI|非农|失业率|零售销售|消费者信心)", re.I)
+        _has_verb_re = re.compile(r"(?:公布|发布|讲话|会议|决议|拍卖|Speaks|Auction|Decision)", re.I)
         m_strs = []
         for m in macro_items:
             mmdd = m["date"][5:]
+            ev_disp = m["event"]
+            if _data_rel_re.search(ev_disp) and not _has_verb_re.search(ev_disp):
+                ev_disp = f"{ev_disp} 公布"
             extra = []
             if m.get("consensus"):
                 extra.append(f"预期{m['consensus']}")
             if m.get("previous"):
                 extra.append(f"前值{m['previous']}")
             ex_s = f"（{'/'.join(extra)}）" if extra else ""
-            m_strs.append(f"{mmdd} {m['event']}{ex_s}")
+            m_strs.append(f"{mmdd} {ev_disp}{ex_s}")
         lines.append("美国核心宏观日程：" + " | ".join(m_strs))
     else:
         lines.append("美国核心宏观日程：未来5个交易日暂无 FOMC/CPI/PCE/非农/GDP/ISM/长债拍卖 公布")

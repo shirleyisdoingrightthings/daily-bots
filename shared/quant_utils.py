@@ -100,6 +100,72 @@ def format_vol_regime(hv20: float | None, hv60: float | None) -> str:
     return f"HV60={hv60:.1f}% · HV20/60={ratio:.2f}({lbl})"
 
 
+def format_price_ruler(
+    label: str,
+    cur: float | None,
+    *,
+    lower: float | None = None,
+    upper: float | None = None,
+    ma20: float | None = None,
+    ma50: float | None = None,
+    ma200: float | None = None,
+) -> str:
+    """以现价为锚生成直观的「下档支撑 → 现价 → 上档阻力」单行客观价位标尺（纯客观点位，无下单指令）。"""
+    if cur is None or not math.isfinite(cur) or cur <= 0:
+        return ""
+
+    raw_levels: list[tuple[float, str]] = []
+    for val, role in (
+        (lower, "下轨"),
+        (ma20, "MA20"),
+        (ma50, "MA50"),
+        (ma200, "年线"),
+        (upper, "上轨"),
+    ):
+        if val is not None and math.isfinite(val) and val > 0:
+            raw_levels.append((float(val), role))
+    if not raw_levels:
+        return ""
+
+    def _fmt(v: float) -> str:
+        return f"{v:,.1f}"
+
+    supports = sorted([(v, r) for v, r in raw_levels if v < cur * 0.9995], key=lambda x: x[0])
+    resistances = sorted([(v, r) for v, r in raw_levels if v > cur * 1.0005], key=lambda x: x[0])
+
+    # 下档支撑保留距现价最近的 2 个有效参考位；若年线在下档且被挤出，优先保留最近 1 位 + 年线
+    if len(supports) > 2:
+        picked_sup = supports[-2:]
+        ma200_sup = next((x for x in supports if x[1] == "年线"), None)
+        if ma200_sup and ma200_sup not in picked_sup:
+            picked_sup = sorted([ma200_sup, supports[-1]], key=lambda x: x[0])
+        supports = picked_sup
+
+    # 上档阻力保留距现价最近的 3 个关键修复位；当 3 条均线均压在上方时省略更远端的布林上轨，减少视觉噪音
+    if len(resistances) > 3:
+        non_upper = [x for x in resistances if x[1] != "上轨"]
+        if len(non_upper) >= 3:
+            resistances = non_upper[:3]
+        else:
+            resistances = resistances[:3]
+
+    sup_str = " / ".join(f"{_fmt(v)}({r})" for v, r in supports)
+    res_str = " / ".join(f"{_fmt(v)}({r})" for v, r in resistances)
+    cur_note = ""
+    if not supports and lower is not None and cur <= lower:
+        cur_note = "(破下轨)"
+    elif not resistances and upper is not None and cur >= upper:
+        cur_note = "(破上轨)"
+
+    parts: list[str] = []
+    if sup_str:
+        parts.append(f"支撑 {sup_str}")
+    parts.append(f"现价 {_fmt(cur)}{cur_note}")
+    if res_str:
+        parts.append(f"阻力 {res_str}")
+    return f"{label} " + " → ".join(parts)
+
+
 def classify_signal_color(signal_text: str) -> str:
     """将状态灯文本归类为 green / yellow / red。"""
     s = str(signal_text or "")

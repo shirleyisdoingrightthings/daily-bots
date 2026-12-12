@@ -16,5 +16,31 @@ MARKET_METRIC_LABELS = {
     "💸": (),
 }
 
+import re
+
 STORY_METADATA_PREFIXES = ("🏷️", "🛠️", "👤", "Original:", "Original：")
 SOURCE_LINK_PREFIXES = ("原帖：", "原帖:", "原推：", "原推:")
+
+_HEADING_INSTRUCTION_RE = re.compile(
+    r"(?:≤\s*\d+\s*字|禁止仓位|下单指令|不重复上方|仅列硬催化|核心标的|严禁)",
+)
+_TRAILING_PAREN_RE = re.compile(r"^(?P<head>.+?)\s*(?P<open>[（(])(?P<inner>[^()（）]+)(?P<close>[）)])\s*$")
+
+
+def strip_heading_instructions(text: str) -> str:
+    """Strip leaked agent-prompt instructions from market section headings while preserving dates."""
+    if not text:
+        return text
+    s = text.strip()
+    m = _TRAILING_PAREN_RE.match(s)
+    if not m or not _HEADING_INSTRUCTION_RE.search(m.group("inner")):
+        return text
+    kept = [
+        seg.strip()
+        for seg in re.split(r"\s*[·•]\s*", m.group("inner"))
+        if seg.strip() and not _HEADING_INSTRUCTION_RE.search(seg)
+    ]
+    head = m.group("head").rstrip()
+    if not kept:
+        return head
+    return f"{head}{m.group('open')}{' · '.join(kept)}{m.group('close')}"

@@ -14,7 +14,12 @@ from html.parser import HTMLParser
 
 import requests
 
-from report_prefixes import MARKET_METRIC_LABELS, SOURCE_LINK_PREFIXES, STORY_METADATA_PREFIXES
+from report_prefixes import (
+    MARKET_METRIC_LABELS,
+    SOURCE_LINK_PREFIXES,
+    STORY_METADATA_PREFIXES,
+    strip_heading_instructions,
+)
 from _bot_core import bu_attr
 from _bot_core.delivery_state import send_cards
 from _bot_core.runtime import redact_secrets, with_retry
@@ -199,6 +204,10 @@ def html_to_lark_md(text: str) -> list:
             continue
 
         if curr_is_sec_header:
+            if res_line.startswith("**") and res_line.endswith("**") and res_line.count("**") == 2:
+                res_line = f"**{strip_heading_instructions(res_line[2:-2])}**"
+            else:
+                res_line = strip_heading_instructions(res_line)
             if lines and lines[-1].strip():
                 lines.append("")
             lines.append(res_line)

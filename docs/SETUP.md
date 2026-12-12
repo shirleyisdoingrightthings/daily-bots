@@ -17,7 +17,7 @@ When onboarding a builder from this repository URL, an AI coding agent (Antigrav
 5. **Optional charts, watchlists, Exa, proxy & schedulers**:
    - Interactive Notion chart toggles: set `US_STOCK_NOTION_EMBED_URL` (`./tv-dashboard.html`) and/or `A_SHARE_NOTION_EMBED_URL` (`./cn-dashboard.html`).
    - Private US AI watchlist: copy [`../us stock bot/watchlist.example.json`](../us%20stock%20bot/watchlist.example.json) to `us stock bot/watchlist.json` (git-ignored) or set `WATCHLIST_FILE`.
-   - Selective stock catalyst verification: set `EXA_API_KEY` and `ENABLE_EXA_ENRICH=1` (`EXA_AGENT_EFFORT=medium`).
+   - Selective stock catalyst verification: set `EXA_API_KEY` and `ENABLE_EXA_ENRICH=1` (`EXA_AGENT_EFFORT=high`).
    - Network proxy: set `HTTP_PROXY` / `HTTPS_PROXY` if outbound access to GitHub, X, or US feeds requires a local proxy.
    - Scheduler wiring: point `SKILL.md`-compatible schedulers at [`../shared/scheduled-tasks/README.md`](../shared/scheduled-tasks/README.md) (on macOS, optional plist template: [`./launchd-env.plist.example`](./launchd-env.plist.example)).
 
@@ -55,7 +55,7 @@ If you enable `NOTION_ARCHIVE_API_KEY` and `NOTION_ARCHIVE_DATABASE_ID`, create 
 | `A_SHARE_NOTION_EMBED_URL` | Optional (A-Share) | Hosted `docs/cn-dashboard.html` URL auto-embedded in a collapsed Toggle under A-Share H1 |
 | `WATCHLIST_FILE` | Optional (US Stock) | Custom path to private stratified `watchlist.json` |
 | `EXA_API_KEY` / `ENABLE_EXA_ENRICH` | Optional (Stock bots) | Set `ENABLE_EXA_ENRICH=1` to verify uncovered stock catalysts via Exa |
-| `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` (default) / `high` |
+| `EXA_AGENT_EFFORT` | Optional (Exa) | Fixed effort tier: `minimal` / `low` / `medium` / `high` (default) |
 | `COINGECKO_API_KEY` | Optional (US Stock) | Optional CoinGecko Demo key for crypto quote requests |
 | `HTTP_PROXY` / `HTTPS_PROXY` | Optional (all bots) | Local proxy URL if direct outbound access is restricted |
 | `BOT_LOG_RETENTION_DAYS` | Optional (all bots) | Rolling retention days for `run.log` and `run.jsonl` (default: `15`) |

@@ -8,19 +8,48 @@ import re
 import ssl
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import requests
 
 from _bot_core import bu_attr
-from _bot_core.network import remaining_timeout
+from _bot_core.network import parallel_map, remaining_timeout
 from _bot_core.runtime import redact_secrets
 
 EXA_API_BASE = "https://api.exa.ai"
 EXA_ALLOWED_EFFORTS = ("minimal", "low", "medium", "high")
-_EXA_DEFAULT_EFFORT = "medium"
+_EXA_DEFAULT_EFFORT = "high"
 _EXA_MCP_CONFIG_PATH = Path.home() / ".gemini" / "config" / "mcp_config.json"
 _EXA_WS_RE = re.compile(r"\s+")
+
+EXA_FINANCE_NOISE_DOMAINS = [
+    "analystmarkets.com",
+    "newser.ai",
+    "newser.com",
+    "marketbeat.com",
+    "fool.com",
+    "zacks.com",
+    "barchart.com",
+    "tuncax.com",
+    "kalkinemedia.com",
+    "invezz.com",
+    "sbhnews.com",
+    "aktiencheck.de",
+    "news.jkn.co.kr",
+    "defenseworld.net",
+    "quiverquant.com",
+    "stocktwits.com",
+    "reddit.com",
+    "quora.com",
+]
+_EXA_ROBOT_RECAP_RE = re.compile(
+    r"(?:/data-news/|/quote/|underperforms\s+\w+\s+when\s+compared\s+to\s+competitors|"
+    r"outperforms\s+\w+\s+when\s+compared\s+to\s+competitors|"
+    r"stock\s+drops\s+despite\s+market\s+gains:\s+important\s+facts\s+to\s+note|"
+    r"is\s+.+?\s+stock\s+underperforming\s+the\s+(?:dow|s&p))",
+    re.IGNORECASE,
+)
 
 
 def _resolve_proxy_cached(configured: str | None, timeout: int = 4):
@@ -399,29 +428,38 @@ def exa_search_fallback(
     max_chars: int = 1000,
     category: str | None = None,
     start_published_date: str | None = None,
+    end_published_date: str | None = None,
     include_domains: list[str] | None = None,
     exclude_domains: list[str] | None = None,
+    highlights: dict | None = None,
     timeout: int = 20,
     session: requests.Session | None = None,
 ) -> list[dict]:
-    """轻量调用 Exa /search（含正文摘录），用于补齐付费墙短摘要、财报/公告原文或缺失的当日宏观日程结果。
+    """轻量调用 Exa /search（支持正文摘录或 highlights），用于补齐付费墙短摘要、财报/公告原文、宏观日程或金融市场异动初筛。
 
-    支持可选 category（如 Exa Financial Markets 的 'financial report' 或 'news'）与 exclude_domains。"""
+    支持可选 category（如 Exa Financial Markets 的 'financial report' 或 'news'）、end_published_date、highlights 与 exclude_domains。"""
     api_key = bu_attr("get_exa_api_key", get_exa_api_key)()
     q = (query or "").strip()
     if not api_key or not q:
         return []
 
+    contents_cfg: dict = (
+        {"highlights": dict(highlights)}
+        if highlights is not None
+        else {"text": {"maxCharacters": int(max_chars)}}
+    )
     payload: dict = {
         "query": q,
         "numResults": max(1, min(int(num_results), 5)),
         "type": "auto",
-        "contents": {"text": {"maxCharacters": int(max_chars)}},
+        "contents": contents_cfg,
     }
     if category:
         payload["category"] = str(category).strip()
     if start_published_date:
         payload["startPublishedDate"] = start_published_date
+    if end_published_date:
+        payload["endPublishedDate"] = end_published_date
     if include_domains:
         payload["includeDomains"] = list(include_domains)
     if exclude_domains:
@@ -451,13 +489,111 @@ def exa_search_fallback(
         if not isinstance(row, dict):
             continue
         txt = _EXA_WS_RE.sub(" ", (row.get("text") or "").strip())
+        hls = [
+            _EXA_WS_RE.sub(" ", str(h).strip())
+            for h in (row.get("highlights") or [])
+            if str(h).strip()
+        ]
         title = (row.get("title") or "").strip()
         url = (row.get("url") or "").strip()
-        if txt or title:
-            results.append({
+        if txt or hls or title:
+            entry = {
                 "title": title,
                 "url": url,
                 "published_date": (row.get("publishedDate") or "").strip(),
-                "text": txt[:max_chars],
-            })
+                "text": (txt or " ".join(hls))[:max_chars],
+            }
+            if highlights is not None:
+                entry["highlights"] = hls
+            results.append(entry)
     return results
+
+
+def exa_finance_search_candidates(
+    entities: list[dict],
+    *,
+    session_date: str,
+    market_label: str = "美股",
+    max_workers: int = 4,
+    num_results: int = 3,
+    timeout: int = 20,
+    session: requests.Session | None = None,
+) -> dict[str, list[dict]]:
+    """Stage-1 Exa Financial Markets /search (type='auto' + highlights) 并发预检索异动标的与板块候补证据。
+
+    严格限制在 [session_date - 2d, session_date + 1d] 窗口并剔除低质 SEO/机器人行情简报域名，
+    返回的候补证据专供 Stage-2 Exa Agent 做三态严格交叉核实（不直接裸注正文以防漂移）。"""
+    api_key = bu_attr("get_exa_api_key", get_exa_api_key)()
+    batch = [e for e in (entities or []) if isinstance(e, dict) and (e.get("symbol") or e.get("name"))]
+    if not api_key or not batch or not session_date:
+        return {}
+
+    try:
+        sess_dt = datetime.strptime(session_date[:10], "%Y-%m-%d")
+        start_iso = (sess_dt - timedelta(days=2)).strftime("%Y-%m-%dT00:00:00.000Z")
+        end_iso = (sess_dt + timedelta(days=1)).strftime("%Y-%m-%dT23:59:59.000Z")
+        date_en = f"{sess_dt.strftime('%B')} {sess_dt.day} {sess_dt.year}"
+    except ValueError:
+        start_iso, end_iso, date_en = session_date, None, session_date
+
+    search_fn = bu_attr("exa_search_fallback", exa_search_fallback)
+    is_cn = ("A股" in market_label or "中国" in market_label)
+
+    def _query_one(entity: dict) -> tuple[str, list[dict]]:
+        sym = str(entity.get("symbol") or "").strip().upper()
+        name = str(entity.get("name") or sym).strip()
+        kind = str(entity.get("kind") or "stock").strip().lower()
+        pct = str(entity.get("pct_change") or "").strip()
+        direction = "rally rise surge" if pct.startswith("+") else ("drop slide fall" if pct.startswith("-") else "move")
+        if is_cn:
+            q = f"{name} {sym} {session_date} 公告 异动 研报 催化"
+            hl_q = f"{name} {sym} {session_date} 涨跌原因 公司公告 催化"
+        elif kind == "sector":
+            prefix = "" if name.upper().startswith("US ") else "US "
+            q = f"{prefix}{name} {sym} sector stocks {direction} catalyst news {date_en}"
+            hl_q = f"Why did {name} {sym} sector move on {date_en} macro oil rates catalyst"
+        else:
+            q = f"{name} ${sym} stock {direction} catalyst earnings rating filing news {date_en}"
+            hl_q = f"Why is {name} {sym} stock moving on {date_en} catalyst numbers"
+
+        hits = search_fn(
+            q,
+            num_results=num_results,
+            max_chars=480,
+            start_published_date=start_iso,
+            end_published_date=end_iso,
+            exclude_domains=EXA_FINANCE_NOISE_DOMAINS,
+            highlights={"query": hl_q, "numSentences": 3, "highlightsPerUrl": 2},
+            timeout=timeout,
+            session=session,
+        )
+        cleaned: list[dict] = []
+        for h in hits:
+            title = (h.get("title") or "").strip()
+            url = (h.get("url") or "").strip()
+            if _EXA_ROBOT_RECAP_RE.search(url) or _EXA_ROBOT_RECAP_RE.search(title):
+                continue
+            snippet = " ".join(h.get("highlights") or []) or (h.get("text") or "")
+            snippet = _EXA_WS_RE.sub(" ", snippet).strip()[:360]
+            if not (title or snippet):
+                continue
+            cleaned.append({
+                "published_date": (h.get("published_date") or "")[:10],
+                "title": title[:160],
+                "url": url,
+                "snippet": snippet,
+            })
+        return sym, cleaned[:3]
+
+    rows = parallel_map(
+        _query_one,
+        batch,
+        max_workers=max(1, min(int(max_workers), len(batch))),
+        total_timeout=max(25, timeout + 10),
+        default=None,
+    )
+    out: dict[str, list[dict]] = {}
+    for row in rows:
+        if row and row[0] and row[1]:
+            out[row[0]] = row[1]
+    return out

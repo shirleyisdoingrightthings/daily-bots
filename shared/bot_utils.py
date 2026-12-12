@@ -36,6 +36,7 @@ from _bot_core.delivery import (  # noqa: E402, F401
 from _bot_core.exa import (  # noqa: E402, F401
     EXA_ALLOWED_EFFORTS,
     EXA_API_BASE,
+    EXA_FINANCE_NOISE_DOMAINS,
     _EXA_DEFAULT_EFFORT,
     _EXA_MCP_CONFIG_PATH,
     _exa_headers,
@@ -45,6 +46,7 @@ from _bot_core.exa import (  # noqa: E402, F401
     _resolve_exa_proxy_candidates,
     exa_enrich_enabled,
     exa_fetch_contents,
+    exa_finance_search_candidates,
     exa_search_fallback,
     get_exa_api_key,
 )

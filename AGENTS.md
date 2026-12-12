@@ -19,6 +19,7 @@
 - **Strict HTML whitelist**: Drafts must use ONLY `<b>...</b>` and `<a href="URL">...</a>`. Avoid Markdown `**bold**`, `[text](url)`, `<br>`, `<i>`, or `<code>` so `shared/_bot_core/feishu.py` (`sanitize_html`) and `shared/_notion/blocks.py` render cleanly without stripping or leaking raw asterisks.
 - **No divergent compact exceptions**: Never introduce single-line abbreviated formatting exceptions (e.g., "use 1 line when a sector has no catalyst"). Uniform 3-line structure across all sections ensures Notion auto-conversion (`heading_3` + bullets) and Feishu cards stay 100% consistent.
 - **Dual-end visual check on format edits**: Any edit to `prompt*.md` or `_notion/blocks.py` / `feishu.py` layout logic requires checking BOTH Feishu Card 2.0 and Notion output parity, including clickable titles with adjacent bold text and the first body section after the summary.
+- **Clean reader-facing headings & item-level summaries**: Never embed agent instructions (word caps, dedup rules) in output template headings (`prompt*.md`), and budget structured Notion summaries by whole items instead of mid-phrase `…` slicing; keep defensive heading stripping consistent across Feishu and Notion.
 - **Facade compatibility across invocation modes**: Helpers behind `shared/bot_utils.py` (`bu_attr`) and `shared/notion_archive.py` (`na_attr`) MUST work identically whether imported normally, executed as `__main__` (e.g. `--async-notion`), or imported directly from submodules.
 
 ## 4. Concurrency, Atomicity & Tool Hygiene
@@ -46,5 +47,6 @@
 ## 6. Workflow Upgrade Self-Evolution (Ratchet Loop)
 
 Whenever upgrading a workflow, revising prompts, or fixing a production edge case:
-1. Encode the concrete guardrail in the authoritative project file (`prompt*.md`, `shared/scheduled-tasks/*/SKILL.md`, and an offline regression test in `shared/tests/`).
-2. If the lesson establishes a durable cross-bot invariant, distill it in 1–2 crisp lines into this `AGENTS.md` in the same commit—and prune or merge superseded lines so this file stays under 150 lines.
+1. **Empirical A/B evaluation before tuning**: Validate retrieval, model, effort, or prompt changes with a controlled A/B test on the same real session inputs rather than judging by intuition.
+2. Encode the concrete guardrail in the authoritative project file (`prompt*.md`, `shared/scheduled-tasks/*/SKILL.md`, and an offline regression test in `shared/tests/`).
+3. If the lesson establishes a durable cross-bot invariant, distill it in 1–2 crisp lines into this `AGENTS.md` in the same commit—and prune or merge superseded lines so this file stays under 150 lines.

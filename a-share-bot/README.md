@@ -109,4 +109,4 @@ dbot cn [-pre|-close]
 - `prompt_premarket.md` — `09:05` 开盘前瞻写稿规范（1,700–2,100 字增量策略与 `🚦 早盘状态定档与观察标尺`）
 - `prompt_close.md` — `16:15` 收盘复盘写稿规范（量化复盘、`🚦 状态定档与观察标尺` 与 6 大主线统一三行格式）
 - **必填环境变量**：`FEISHU_WEBHOOK_CN`（专用 A 股群飞书推送必填，不会回退至 `FEISHU_WEBHOOK`；仅跑 `dbot` 或 `--local-only` 时可选）
-- **可选环境变量**：`FEISHU_SECRET_CN`、`A_SHARE_NOTION_EMBED_URL`、`ENABLE_EXA_ENRICH`（`0`/`1`）、`EXA_API_KEY`、`EXA_AGENT_EFFORT`（`medium`）、`NOTION_ARCHIVE_API_KEY`、`NOTION_ARCHIVE_DATABASE_ID`、`HTTPS_PROXY`。
+- **可选环境变量**：`FEISHU_SECRET_CN`、`A_SHARE_NOTION_EMBED_URL`、`ENABLE_EXA_ENRICH`（`0`/`1`）、`EXA_API_KEY`、`EXA_AGENT_EFFORT`（`high`）、`NOTION_ARCHIVE_API_KEY`、`NOTION_ARCHIVE_DATABASE_ID`、`HTTPS_PROXY`。

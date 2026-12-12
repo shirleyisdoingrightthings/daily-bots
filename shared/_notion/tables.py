@@ -133,11 +133,11 @@ def _format_us_metric_cell(label: str, val: str) -> str:
         if act_m:
             blocks_dated.append(((0, 0), f"当日实际与休市：{act_m.group(1).strip()}"))
         if macro_m:
-            m_items = [x.strip() for x in macro_m.group(1).split("|") if x.strip()]
+            m_items = [x.strip() for x in re.split(r"\s*[|｜·]\s*", macro_m.group(1)) if x.strip()]
             m_str = _merge_same_day_events(m_items, inner_sep="、", group_sep=" | ")
             blocks_dated.append((_earliest_mmdd(m_str, spans_new_year=spans_new_year), f"宏观日程：{m_str}"))
         if earn_m:
-            e_items = [x.strip() for x in earn_m.group(1).split("|") if x.strip()]
+            e_items = [x.strip() for x in re.split(r"\s*[|｜·]\s*", earn_m.group(1)) if x.strip()]
             e_str = _merge_same_day_events(e_items, inner_sep="、", group_sep=" | ")
             blocks_dated.append((_earliest_mmdd(e_str, spans_new_year=spans_new_year), f"财报预告：{e_str}"))
         if len(blocks_dated) >= 2:

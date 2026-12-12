@@ -452,7 +452,7 @@ def _collect_raw_payload(session_mode: str, now: datetime) -> tuple[dict[str, An
                     market_label="中国A股", session_date=today_str, max_entities=5,
                 ))
         exa_results = parallel_map(
-            lambda job: job(), exa_jobs, max_workers=2, total_timeout=195, default=[],
+            lambda job: job(), exa_jobs, max_workers=2, total_timeout=255, default=[],
             on_error=lambda _, exc: print(f"[WARN] Exa 补盲失败: {redact_secrets(str(exc))}", file=sys.stderr),
         )
         exa_macro_lines = exa_results[0]

@@ -517,7 +517,10 @@ class TestExtractSummaryBySource(unittest.TestCase):
         self.assertIn("布油 +0.77%", us_sum)
         self.assertIn("BTC $60,795 (+3.09%) 恐贪 11", us_sum)
         self.assertIn("\n③ AI 自选股：应用领涨 (+0.85%)、芯片承压 (-2.10%)", us_sum)
-        self.assertIn("\n④ 近期预告：11-26 美国核心 PCE、美国 GDP ｜ 12-01 BHP、盘后 ★MRVL、12-02 盘后 ★CRM", us_sum)
+        self.assertIn(
+            "\n④ 近期预告：宏观/央行：11-26 美国核心 PCE 公布、美国 GDP 公布 ｜ 财报发布：12-01 BHP、盘后 ★MRVL、12-02 盘后 ★CRM",
+            us_sum,
+        )
         self.assertIn("\n⑤ 核心要闻：美国拟对 14 个经济体加征新关税 ｜ 纳指深 V 反弹收跌 0.62%", us_sum)
 
     def test_a_share_only_premarket_table_and_circled_summary(self):
@@ -595,6 +598,85 @@ class TestExtractSummaryBySource(unittest.TestCase):
         us_sum = na.extract_summary(doc, source="🗽 美股与加密")
         self.assertTrue(us_sum.startswith("① 信号灯：🟡 震荡分化\n② 核心资产：标普 -0.25% ｜ 纳指 -0.62%"))
         self.assertIn("伦敦金 -0.22%", us_sum)
+
+    def test_us_summary_upcoming_events_chinese_dates_dot_sep_no_ellipsis(self):
+        doc = """<b>📊 美股收盘 & 加密行情 · 2026-12-11</b>
+📈 <b>核心指数</b>：标普 500 7,066.17 (+0.28%) | 纳斯达克 23,587.962 (+1.09%) | 10 年期美债 4.895% (-3.4bp) | VIX 23.25 (-11.36%) | 伦敦金 (24h 实时) 3,729.54 (UNCH) | 布伦特原油 (24h 实时) 84.77 (UNCH) | 比特币 (24h 实时) $47,376.00 (+0.68%)
+📅 <b>Financial Events</b>：当日宏观实际：美国 11 月核心 CPI 环比 0.2% · 30 年期美债拍卖 5.300% | 宏观日程：12 月 16 日 FOMC 票委 Bowman 讲话 · 美国 PPI (前值 0.3%) · FOMC 票委 Williams 讲话 | 财报预告：12 月 14 日盘后 ★ORCL ($293B) · 12 月 15 日 BHP ($190B) · 12 月 17 日盘前 ACN ($161B) / CTAS ($87B) · 12 月 17 日盘后 ★MU ($804B) / NKE ($51B)
+<b>🚦 状态定档与观察标尺</b>
+· <b>信号灯与 Regime</b>：🔴 防守观察 — 得分 -4
+"""
+        us_sum = na.extract_summary(doc, source="🗽 美股与加密")
+        ev_line = next(line for line in us_sum.splitlines() if "近期预告：" in line)
+        self.assertIn("宏观/央行：", ev_line)
+        self.assertIn("财报发布：", ev_line)
+        self.assertIn("美国 PPI 公布", ev_line)
+        self.assertIn("★ORCL", ev_line)
+        self.assertIn("★MU", ev_line)
+        self.assertNotIn("…", ev_line)
+        self.assertNotIn("...", ev_line)
+        self.assertNotIn("30 年期美债拍卖", ev_line)
+
+    def test_heading_instructions_stripped_in_notion_feishu_and_prompts(self):
+        import bot_utils
+
+        draft = """<b>📊 美股收盘 & 加密行情 · 2026-12-11</b>
+
+<b>🚦 状态定档与观察标尺（≤ 160 字 · 禁止仓位比例与下单指令）</b>
+· <b>信号灯与 Regime</b>：🔴 防守观察 — 得分 -4
+· <b>📏 客观价位标尺</b>：标普 支撑 6,977.5(下轨) → 现价 7,066.2 → 阻力 7,267.5(MA20) / 7,374.1(年线) / 7,509.7(MA50)
+
+<b>⚡ 焦点异动个股（不重复上方板块 Top 3 已详述标的 · 仅列硬催化或 |涨跌幅| ≥ 2.5% 核心标的）</b>
+· <b>CRWV (-7.24%)</b> — 评级下调。
+"""
+        blocks = na.convert_to_blocks(draft, source="🗽 美股与加密", us_embed_url="")
+        h2_texts = [_block_plain(b) for b in blocks if b["type"] == "heading_2"]
+        self.assertEqual(h2_texts, ["🚦 状态定档与观察标尺", "⚡ 焦点异动个股"])
+        bullets = [_block_plain(b) for b in blocks if b["type"] == "bulleted_list_item"]
+        self.assertTrue(any(b.startswith("📏 客观价位标尺：标普 支撑 6,977.5") for b in bullets))
+
+        feishu_lines = bot_utils.html_to_lark_md(draft)
+        self.assertIn("**🚦 状态定档与观察标尺**", feishu_lines)
+        self.assertIn("**⚡ 焦点异动个股**", feishu_lines)
+        self.assertFalse(any("禁止仓位比例" in ln or "不重复上方" in ln for ln in feishu_lines))
+
+        # Preserve legitimate date parentheticals on A-share close headings
+        cn_draft = "<b>🚦 状态定档与观察标尺（12 月 14 日 周一 · ≤ 160 字 · 禁止仓位比例与下单指令）</b>\n"
+        cn_blocks = na.convert_to_blocks(cn_draft, source="🇨🇳 A股", cn_embed_url="")
+        self.assertEqual(_block_plain(cn_blocks[0]), "🚦 状态定档与观察标尺（12 月 14 日 周一）")
+
+        # Legacy multiline ruler lines under an empty "📏 客观价位标尺：" bullet fold inline cleanly
+        legacy_ruler = (
+            "<b>📊 美股收盘 & 加密行情 · 2026-12-09</b>\n"
+            "<b>🚦 状态定档与观察标尺</b>\n"
+            "· <b>📏 客观价位标尺</b>：\n"
+            "标普：7,006.2 下轨 → 7,322.5 MA20\n"
+            "纳指：23,025.6 下轨 → 24,305.8 MA20\n"
+            "罗素 2000(IWM)：260.5 下轨 → 272.0 MA20\n"
+        )
+        legacy_blocks = na.convert_to_blocks(legacy_ruler, source="🗽 美股与加密", us_embed_url="")
+        legacy_bullets = [_block_plain(b) for b in legacy_blocks if b["type"] == "bulleted_list_item"]
+        self.assertEqual(len(legacy_bullets), 1)
+        self.assertIn("标普：7,006.2", legacy_bullets[0])
+        self.assertIn(" | 纳指：23,025.6", legacy_bullets[0])
+        self.assertIn(" | 罗素 2000", legacy_bullets[0])
+        self.assertFalse(any(b["type"] == "paragraph" for b in legacy_blocks))
+
+        # Verify tracked market prompts never bake agent constraints into <b>...</b> output headings
+        repo_root = SHARED_DIR.parent
+        for rel in (
+            "us stock bot/prompt_market.md",
+            "a-share-bot/prompt_premarket.md",
+            "a-share-bot/prompt_close.md",
+        ):
+            text = (repo_root / rel).read_text(encoding="utf-8")
+            for ln in text.splitlines():
+                s = ln.strip()
+                if s.startswith("<b>") and s.endswith("</b>"):
+                    self.assertNotIn("禁止仓位", s, msg=f"Leaked instruction in {rel}: {s}")
+                    self.assertNotIn("不重复上方", s, msg=f"Leaked instruction in {rel}: {s}")
+                    self.assertNotIn("≤ 160", s, msg=f"Leaked instruction in {rel}: {s}")
+                    self.assertNotIn("≤ 150", s, msg=f"Leaked instruction in {rel}: {s}")
 
 
 class TestArchiveToNotionHttp(unittest.TestCase):

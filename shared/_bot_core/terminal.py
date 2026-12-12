@@ -19,7 +19,9 @@ import requests
 from bot_registry import BOTS, load_jsonl_rows, notion_status_for_dates
 from env_loader import build_bot_env, read_env_value
 from market_holidays import CN_HOLIDAYS, NYSE_HOLIDAYS
+from report_prefixes import strip_heading_instructions
 from _notion import NOTION_VERSION
+from _bot_core.exa import EXA_ALLOWED_EFFORTS, _EXA_DEFAULT_EFFORT
 from _bot_core.network import proxy_ok
 from _bot_core.progress import as_int, estimate_tokens
 from _bot_core.runtime import redact_secrets
@@ -143,7 +145,7 @@ def format_quick_commands(*, color: bool = False) -> str:
         padded = f"{cmd:<22}"
         cmd_disp = f"{_CYAN}{padded}{_RESET}" if color else padded
         lines.append(f"  {cmd_disp}  {desc}")
-    lines.append("  常用参数: --raw（0 Key 实时原始数据）· --fresh（现场出中文稿）· --full（含状态标尺/明细）· --date YYYY-MM-DD · --plain · --json")
+    lines.append("  常用参数: --fresh（现抓现写最新中文稿）· --full（含状态标尺/明细）· --date YYYY-MM-DD · --plain · --json")
     lines.append("  卸载 CLI: python3 -m pip uninstall daily-bots（不安装也可直接 python3 run.py <指令>）")
     return "\n".join(lines)
 
@@ -372,7 +374,7 @@ def render_html_for_terminal(text: str, *, color: bool = True, hyperlinks: bool 
     for ln in out.splitlines():
         m_sec = _STANDALONE_BOLD_RE.match(ln)
         if m_sec and _is_top_section_heading(ln):
-            inner = html.unescape(_ANY_TAG_RE.sub("", m_sec.group(1))).strip()
+            inner = strip_heading_instructions(html.unescape(_ANY_TAG_RE.sub("", m_sec.group(1))).strip())
             lines_out.append(f"{_BOLD_YELLOW}{inner}{_RESET}" if color else inner)
             continue
 
@@ -402,14 +404,16 @@ def _latest_matching_archive(archive_dir: Path, suffix: str = ".txt") -> tuple[s
     return cands[0]
 
 
-def _read_fresh_draft(path: Path, today_str: str) -> str | None:
+def _read_fresh_draft_with_mtime(path: Path, today_str: str) -> tuple[str, float] | None:
     if not path.is_file() or path.stat().st_size == 0:
         return None
     try:
-        mdate = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+        st = path.stat()
+        mdate = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
         if mdate != today_str:
             return None
-        return path.read_text(encoding="utf-8").strip() or None
+        txt = path.read_text(encoding="utf-8").strip()
+        return (txt, st.st_mtime) if txt else None
     except OSError:
         return None
 
@@ -421,7 +425,7 @@ def find_report_text(
     date_str: str | None = None,
     now_dt: datetime | None = None,
 ) -> tuple[str | None, dict[str, str]]:
-    """查找指定视图与日期的已成稿内容，缺省时回退到最近期归档。"""
+    """查找指定视图与日期的已成稿内容；未指定日期时同日内按修改时间 mtime 取最新稿，否则回退最近归档。"""
     resolved_view, _ = resolve_view(view, now_dt=now_dt)
     spec = SINGLE_VIEW_SPECS[resolved_view]
     bot_key = spec["bot"]
@@ -447,74 +451,75 @@ def find_report_text(
         draft_validator = None
 
     exact = archive_dir / f"{target_date}{archive_suffix}"
+    if date_str is not None:
+        if exact.is_file():
+            return exact.read_text(encoding="utf-8"), {
+                "bot": bot_key,
+                "view": resolved_view,
+                "date": target_date,
+                "source_file": str(exact),
+                "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
+            }
+        return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
+
+    best_draft: tuple[str, float, Path] | None = None
+    for cand_name in draft_candidates:
+        cand_path = logs_dir / cand_name
+        res = _read_fresh_draft_with_mtime(cand_path, today_str)
+        if res and (draft_validator is None or draft_validator(res[0])):
+            if best_draft is None or res[1] > best_draft[1]:
+                best_draft = (res[0], res[1], cand_path)
+
+    archive_cand: tuple[str, Path, float, str] | None = None
     if exact.is_file():
-        return exact.read_text(encoding="utf-8"), {
-            "bot": bot_key,
-            "view": resolved_view,
-            "date": target_date,
-            "source_file": str(exact),
-            "note": "" if target_date == today_str else f"指定日期归档 ({target_date})",
-        }
-    if date_str is None:
-        for cand_name in draft_candidates:
-            fresh = _read_fresh_draft(logs_dir / cand_name, today_str)
-            if fresh and (draft_validator is None or draft_validator(fresh)):
-                return fresh, {
-                    "bot": bot_key,
-                    "view": resolved_view,
-                    "date": today_str,
-                    "source_file": str(logs_dir / cand_name),
-                    "note": "今日草稿",
-                }
+        try:
+            archive_cand = (today_str, exact, exact.stat().st_mtime, "")
+        except OSError:
+            archive_cand = None
+    else:
         latest = _latest_matching_archive(archive_dir, archive_suffix)
         if latest:
             ldate, lpath = latest
-            return lpath.read_text(encoding="utf-8"), {
-                "bot": bot_key,
-                "view": resolved_view,
-                "date": ldate,
-                "source_file": str(lpath),
-                "note": "" if ldate == today_str else f"最近归档 ({ldate})",
-            }
+            try:
+                lmtime = lpath.stat().st_mtime
+                archive_cand = (ldate, lpath, lmtime, "" if ldate == today_str else f"最近归档 ({ldate})")
+            except OSError:
+                archive_cand = None
+
+    if best_draft is not None:
+        draft_txt, draft_mtime, draft_path = best_draft
+        if archive_cand is not None:
+            adate, apath, amtime, anote = archive_cand
+            archive_written_today = (adate == today_str) or (
+                datetime.fromtimestamp(amtime).strftime("%Y-%m-%d") == today_str
+            )
+            if archive_written_today and amtime >= draft_mtime:
+                return apath.read_text(encoding="utf-8"), {
+                    "bot": bot_key,
+                    "view": resolved_view,
+                    "date": adate,
+                    "source_file": str(apath),
+                    "note": anote,
+                }
+        return draft_txt, {
+            "bot": bot_key,
+            "view": resolved_view,
+            "date": today_str,
+            "source_file": str(draft_path),
+            "note": "今日草稿",
+        }
+
+    if archive_cand is not None:
+        adate, apath, _amtime, anote = archive_cand
+        return apath.read_text(encoding="utf-8"), {
+            "bot": bot_key,
+            "view": resolved_view,
+            "date": adate,
+            "source_file": str(apath),
+            "note": anote,
+        }
+
     return None, {"bot": bot_key, "view": resolved_view, "date": target_date, "source_file": "", "note": "未找到"}
-
-
-def format_raw_context(view: str, context_text: str) -> str:
-    """从 logs/last_context.txt 剥除协议标记与跨 Bot 去重账本，直出可读原始素材。"""
-    txt = context_text or ""
-    if "=== CONTEXT_BEGIN ===" in txt:
-        txt = txt.split("=== CONTEXT_BEGIN ===", 1)[1]
-    if "=== CONTEXT_END ===" in txt:
-        txt = txt.split("=== CONTEXT_END ===", 1)[0]
-
-    for tag in ("TODAY_LEDGER", "RECENT_SELF_HEADLINES", "SOURCE_ALERT"):
-        txt = re.sub(rf"(?s)===\s*{tag}_BEGIN\s*===.*?===\s*{tag}_END\s*===", "", txt)
-    txt = re.sub(r"(?m)^#\s*fetch 生成于.*$", "", txt)
-
-    cleaned = re.sub(r"\n{3,}", "\n\n", txt).strip()
-    hn_match = re.search(r"(?m)^(?:={6,}\n)?【(?:第二部分[：:]\s*)?Hacker News", cleaned)
-    if view == "gh":
-        if hn_match and hn_match.start() > 0:
-            return cleaned[:hn_match.start()].strip()
-    elif view == "hn":
-        if hn_match:
-            return cleaned[hn_match.start():].strip()
-    elif view == "us":
-        m_news = re.search(r"(?m)^-{8,}\s*\n+\[原始英文标题\]", cleaned)
-        if m_news and m_news.start() > 0:
-            return cleaned[:m_news.start()].strip()
-    elif view == "us-news":
-        for marker in ("【美股/宏观新闻", "【财经要闻", "【新闻线索"):
-            pos = cleaned.find(marker)
-            if pos >= 0:
-                return cleaned[pos:].strip()
-        m_news = re.search(r"(?m)^-{8,}\s*\n+(?=\[原始英文标题\])", cleaned)
-        if m_news:
-            return cleaned[m_news.end():].strip()
-        pos_item = cleaned.find("[原始英文标题]")
-        if pos_item >= 0:
-            return cleaned[pos_item:].strip()
-    return cleaned
 
 
 def _strip_outer_code_fence(text: str) -> str:
@@ -856,7 +861,7 @@ def draft_with_backend(
         raise RuntimeError(
             "现场写稿需要配置 BOT_AGENT_CMD（如 'claude -p' / 'codex exec' / "
             "'gemini -p \"按输入规范输出\"' / 'agy --disable-slash-commands --output-format json -p {prompt}'）"
-            "或 BOT_LLM_API_KEY；若只想零 API Key 看原始行情与热榜，请追加 --raw。"
+            "或 BOT_LLM_API_KEY。"
         )
 
     provider = (env.get("BOT_LLM_PROVIDER") or "").strip().lower()
@@ -1121,8 +1126,19 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
         print(f"  {_tag('OK')} ai-builder (X List): TWITTERAPI_IO_KEY 与 X_LIST_ID 已配置")
     else:
         print(f"  {_tag('OPTIONAL')} ai-builder (dbot x): 未配置 TWITTERAPI_IO_KEY / X_LIST_ID（不影响其余 4 个 Bot）")
+    exa_env_paths = (root / "us stock bot" / ".env", root / "a-share-bot" / ".env", root / "shared" / ".env", root / ".env")
+    exa_key_ok = bool(read_env_value("EXA_API_KEY", env=shared_env, dotenv_paths=exa_env_paths))
+    exa_flag = read_env_value("ENABLE_EXA_ENRICH", env=shared_env, dotenv_paths=exa_env_paths).strip().lower()
+    exa_eff_raw = read_env_value("EXA_AGENT_EFFORT", env=shared_env, dotenv_paths=exa_env_paths).strip().lower()
+    exa_eff = exa_eff_raw if exa_eff_raw in EXA_ALLOWED_EFFORTS else _EXA_DEFAULT_EFFORT
+    if exa_key_ok and exa_flag in ("1", "true", "yes", "on"):
+        print(f"  {_tag('OK')} Exa 异动核查: 已启用 (effort={exa_eff})")
+    elif exa_key_ok:
+        print(f"  {_tag('OPTIONAL')} Exa 异动核查: 已配 Key 但未启用 (ENABLE_EXA_ENRICH={exa_flag or '0'}, effort={exa_eff})")
+    else:
+        print(f"  {_tag('OPTIONAL')} Exa 异动核查: 未配置（可选配 EXA_API_KEY + ENABLE_EXA_ENRICH=1）")
 
-    print(f"\n{_section('[2] 终端写稿层（方案 1 · 已有归档与 --raw 无需配置）:')}")
+    print(f"\n{_section('[2] 终端写稿层（方案 1 · 读已有归档无需配置，--fresh 需配置以下二选一）:')}")
     agent_cmd = (shared_env.get("BOT_AGENT_CMD") or "").strip()
     composite_cmd = (shared_env.get("BOT_AGENT_CMD_COMPOSITE") or "").strip()
     llm_key = (shared_env.get("BOT_LLM_API_KEY") or "").strip()
@@ -1157,7 +1173,7 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
         comp_note = f", composite={llm_composite}" if llm_composite else ""
         print(f"  {_tag('OK')} 外部 LLM REST 已配置 (BOT_LLM_API_KEY, model={model}{comp_note})")
     else:
-        print(f"  {_tag('OPTIONAL')} 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常用 dbot <cmd> --raw 或读已有归档）")
+        print(f"  {_tag('OPTIONAL')} 未配置 BOT_AGENT_CMD 或 BOT_LLM_API_KEY（可正常读已有归档；运行 --fresh 需配置其一）")
 
     print(f"\n{_section('[3] 推送与归档层（方案 2 · 纯终端使用可全部留空）:')}")
     feishu_bots = ("ai-news", "ai-builder", "github-hn", "us-stock")
@@ -1187,9 +1203,26 @@ def run_doctor(repo_root: Path, *, online: bool = False, color: bool | None = No
     feishu_cn_ok = bool((a_share_env.get("FEISHU_WEBHOOK_CN") or "").strip())
     notion_key = read_env_value("NOTION_ARCHIVE_API_KEY", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
     notion_db = read_env_value("NOTION_ARCHIVE_DATABASE_ID", env=shared_env, dotenv_paths=(root / "shared" / ".env", root / ".env"))
+    us_embed = read_env_value(
+        "US_STOCK_NOTION_EMBED_URL",
+        env=shared_env,
+        dotenv_paths=(root / "shared" / ".env", root / ".env", root / "us stock bot" / ".env"),
+    )
+    cn_embed = read_env_value(
+        "A_SHARE_NOTION_EMBED_URL",
+        env=shared_env,
+        dotenv_paths=(root / "shared" / ".env", root / ".env", root / "a-share-bot" / ".env"),
+    )
     print(f"  {_tag('OK' if feishu_ok else 'OPTIONAL')} FEISHU_WEBHOOK: {feishu_desc}")
     print(f"  {_tag('OK' if feishu_cn_ok else 'OPTIONAL')} FEISHU_WEBHOOK_CN (A股): {'已配置' if feishu_cn_ok else '未配置'}")
     print(f"  {_tag('OK' if (notion_key and notion_db) else 'OPTIONAL')} Notion 归档: {'Token 与 Database ID 已配置' if (notion_key and notion_db) else '未配置'}")
+    if notion_key and notion_db:
+        embed_parts = [
+            f"美股{'已配置' if us_embed.lower().startswith(('http://', 'https://')) else '未配置'}",
+            f"A股{'已配置' if cn_embed.lower().startswith(('http://', 'https://')) else '未配置'}",
+        ]
+        all_embeds = all("已配置" in p for p in embed_parts)
+        print(f"  {_tag('OK' if all_embeds else 'OPTIONAL')} Notion 交互看板: {' / '.join(embed_parts)}")
 
     proxy_cfg = ""
     for candidate_env in (shared_env, builder_env, a_share_env, *bot_envs):
